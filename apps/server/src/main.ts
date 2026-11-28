@@ -8,6 +8,17 @@ const log = createLogger({ level: config.logLevel, ring: logRing });
 
 process.on('unhandledRejection', (err) => log.error({ err }, 'Promise rifiutata non gestita'));
 
+/**
+ * Uscita dopo lo svuotamento di stdout. Quando stdout è una pipe (Docker, Umbrel) le
+ * scritture sono asincrone: process.exit() immediato può perdere le ultime righe di log
+ * (trovato dalla CI: "Arresto completato" mancante in modo intermittente).
+ */
+function exitAfterFlush(code: number): void {
+  const t = setTimeout(() => process.exit(code), 1000);
+  t.unref();
+  process.stdout.write('', () => process.exit(code));
+}
+
 let current: StreamForge | null = null;
 let stopping = false;
 
@@ -20,7 +31,7 @@ const shutdown = async (signal: string) => {
   force.unref();
   await current?.close();
   log.info('Arresto completato');
-  process.exit(0);
+  exitAfterFlush(0);
 };
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
@@ -38,5 +49,5 @@ try {
   }
 } catch (err) {
   log.fatal({ err }, 'Avvio fallito');
-  process.exit(1);
+  exitAfterFlush(1);
 }

@@ -81,7 +81,9 @@ docker stop -t 10 "$NAME" >/dev/null
 STOP_MS=$(( ($(date +%s%N) - START) / 1000000 ))
 CODE="$(docker inspect -f '{{.State.ExitCode}}' "$NAME")"
 echo "arresto in ${STOP_MS} ms, exit code ${CODE}"
-docker logs "$NAME" 2>&1 | grep -q 'Arresto completato' || { echo "manca il log di arresto completato" >&2; exit 1; }
+# Il log driver di Docker può consegnare le ultime righe con un piccolo ritardo dopo l'uscita.
+for _ in $(seq 1 25); do docker logs "$NAME" 2>&1 | grep -q 'Arresto completato' && break; sleep 0.2; done
+docker logs "$NAME" 2>&1 | grep -q 'Arresto completato' || { docker logs --tail 20 "$NAME"; echo "manca il log di arresto completato" >&2; exit 1; }
 [ "$CODE" = 0 ] || { echo "exit code diverso da 0" >&2; exit 1; }
 [ "$STOP_MS" -lt 10000 ] || { echo "arresto oltre il periodo di grazia" >&2; exit 1; }
 
