@@ -1,0 +1,201 @@
+name: Prova su umbrelOS (dallo store)
+
+# Installa StreamForge dal Community App Store pubblico dentro umbrelOS containerizzato
+# (procedura della skill ufficiale `umbrel-test-app` di getumbrel/umbrel-apps), su runner
+# nativi amd64 e arm64: aggiunta dello store, installazione, routing e login dell'app gateway,
+# WebSocket dell'overlay, persistenza dopo riavvio dell'app, stop/start e riavvio di umbrelOS,
+# disinstallazione. Nessuna credenziale GitHub: lo store e l'immagine sono pubblici.
+# Non sostituisce la prova su un Umbrel reale né quella con OBS.
+
+on:
+  workflow_dispatch:
+    inputs:
+      store_url:
+        description: URL del Community App Store
+        default: https://github.com/MichaelPiu/umbrel-store-michaelpiu
+      app_id:
+        description: ID dell'app
+        default: michaelpiu-streamforge
+      version:
+        description: Versione attesa nello store
+        default: 0.1.0
+      index_digest:
+        description: Digest dell'indice multi-arch atteso nel compose
+        default: sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+      umbrelos:
+        description: Versione dell'immagine ghcr.io/getumbrel/umbrelos
+        default: 2.0.2
+
+permissions: {}
+
+jobs:
+  umbrel:
+    name: umbrelOS ${{ inputs.umbrelos }} ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      APP: ${{ inputs.app_id }}
+      C: ${{ inputs.app_id }}_web_1
+      DATA: /home/umbrel/umbrel/app-data/${{ inputs.app_id }}/data
+    steps:
+      - name: Sorgenti per lo script di prova (clone anonimo)
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 https://github.com/MichaelPiu/StreamForge.git .
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Funzioni di supporto
+        run: |
+          cat > "$RUNNER_TEMP/u.sh" <<'EOF'
+          U() { docker exec umbrelos-test umbreld client "$@"; }
+          D() { docker exec umbrelos-test docker "$@"; }
+          wait_state() { # wait_state <stato> <secondi>
+            for _ in $(seq 1 $(( $2 / 5 ))); do
+              S=$(U apps.state.query --appId "$APP" 2>/dev/null | jq -r .state || true)
+              [ "$S" = "$1" ] && { echo "stato: $S"; return 0; }
+              sleep 5
+            done
+            echo "::error::stato atteso $1, trovato ${S:-?}"; return 1
+          }
+          wait_healthy() {
+            for _ in $(seq 1 60); do
+              [ "$(D inspect -f '{{.State.Health.Status}}' "$C" 2>/dev/null)" = healthy ] && { echo "container healthy"; return 0; }
+              sleep 3
+            done
+            echo "::error::container non healthy"; return 1
+          }
+          EOF
+
+      - name: Avvio di umbrelOS ${{ inputs.umbrelos }} (container privilegiato, systemd)
+        run: |
+          sudo ss -ltn | awk 'NR>1{print $4}' | sort -u > "$RUNNER_TEMP/ports-before.txt"
+          docker run -d -t --name umbrelos-test --privileged --network host \
+            --volume umbrelos-test:/data "ghcr.io/getumbrel/umbrelos:${{ inputs.umbrelos }}" /sbin/init
+          . "$RUNNER_TEMP/u.sh"
+          for i in $(seq 1 120); do U user.exists.query >/dev/null 2>&1 && break; sleep 5; done
+          echo "utente registrato: $(U user.exists.query)"
+          echo "architettura: $(docker exec umbrelos-test uname -m)"
+
+      - name: Account Umbrel di prova
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          UP="ci-$(openssl rand -hex 16)"; echo "::add-mask::$UP"; echo "UMBREL_PASSWORD=$UP" >> "$GITHUB_ENV"
+          U user.register.mutate --name CI --password "$UP" >/dev/null && echo "account creato"
+
+      - name: Aggiunta del Community App Store
+        env:
+          STORE_URL: ${{ inputs.store_url }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U appStore.addRepository.mutate --url "$STORE_URL" >/dev/null
+          U appStore.registry.query > "$RUNNER_TEMP/registry.json"
+          jq --arg id "$APP" '[..|objects|select(.id? == $id)] | .[0] | {id, name, version, port, category, icon}' "$RUNNER_TEMP/registry.json" | tee "$RUNNER_TEMP/app.json"
+          [ "$(jq -r .version "$RUNNER_TEMP/app.json")" = "$VERSION" ] || { echo "::error::app non trovata nello store o versione diversa"; exit 1; }
+          echo "Store letto da umbreld: $APP $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Installazione dallo store
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          START=$(date +%s)
+          U apps.install.mutate --appId "$APP"
+          wait_state ready 900
+          wait_healthy
+          echo "installazione in $(( $(date +%s) - START )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Credenziali mostrate da Umbrel
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U apps.details.query --appId "$APP" > "$RUNNER_TEMP/details.json"
+          AP=$(jq -r .credentials.password "$RUNNER_TEMP/details.json"); echo "::add-mask::$AP"
+          echo "APP_PASSWORD=$AP" >> "$GITHUB_ENV"
+          echo "utente predefinito: $(jq -r .credentials.username "$RUNNER_TEMP/details.json")"
+          [ "$(jq -r .credentials.username "$RUNNER_TEMP/details.json")" = admin ]
+          [ -n "$AP" ] && [ "$AP" != null ]
+          rm -f "$RUNNER_TEMP/details.json"
+
+      - name: Immagine, architettura, porte, utente e dati
+        env:
+          INDEX_DIGEST: ${{ inputs.index_digest }}
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          D ps --format '{{.Names}}  {{.Image}}  porte=[{{.Ports}}]' | grep -i "$APP" || true
+          IMG=$(D inspect "$C" --format '{{.Config.Image}}'); echo "immagine nel compose: $IMG"
+          case "$IMG" in *"@$INDEX_DIGEST") ;; *) echo "::error::digest diverso da quello atteso"; exit 1 ;; esac
+          ID=$(D inspect "$C" --format '{{.Image}}')
+          D image inspect "$ID" --format 'architettura={{.Os}}/{{.Architecture}} versione={{index .Config.Labels "org.opencontainers.image.version"}}'
+          [ "$(D image inspect "$ID" --format '{{.Architecture}}')" = "${{ matrix.arch }}" ]
+          D inspect "$C" --format 'utente={{.Config.User}} restart={{.HostConfig.RestartPolicy.Name}} init={{.HostConfig.Init}}'
+          [ "$(D exec "$C" id -u)" = 1000 ]
+          [ -z "$(D port "$C")" ] || { echo "::error::il container pubblica porte proprie"; exit 1; }
+          echo "nessuna porta pubblicata dal container: si passa solo dall'app gateway"
+          sudo ss -ltn | awk 'NR>1{print $4}' | sort -u > "$RUNNER_TEMP/ports-after.txt"
+          echo "porte in ascolto aggiunte da umbrelOS + app:"; comm -13 "$RUNNER_TEMP/ports-before.txt" "$RUNNER_TEMP/ports-after.txt"
+          docker exec umbrelos-test sh -c "ls -la '$DATA' '$DATA/keys' && stat -c '%a %u:%g %n' '$DATA/streamforge.db' '$DATA/keys/master.key'"
+          D logs "$C" 2>&1 | grep 'in ascolto'
+
+      - name: Routing, login e WebSocket attraverso l'app gateway
+        run: node scripts/umbrel-e2e.mjs
+
+      - name: Prova end-to-end dentro il container e stato per la persistenza
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node smoke.mjs
+          docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node persistence-check.mjs write /data/sf-check.json
+
+      - name: Riavvio dell'app da Umbrel e persistenza
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U apps.restart.mutate --appId "$APP"
+          wait_state ready 300
+          wait_healthy
+          docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node persistence-check.mjs verify /data/sf-check.json
+          node scripts/umbrel-e2e.mjs
+
+      - name: Stop e start da Umbrel e persistenza
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node persistence-check.mjs write /data/sf-check.json
+          U apps.stop.mutate --appId "$APP"
+          wait_state stopped 300
+          LAST=$(D logs --tail 3 "$C" 2>&1); case "$LAST" in *'Arresto completato'*) echo "arresto pulito: Arresto completato" ;; *) echo "::warning::log di arresto non trovato" ;; esac
+          U apps.start.mutate --appId "$APP"
+          wait_state ready 300
+          wait_healthy
+          docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node persistence-check.mjs verify /data/sf-check.json
+
+      - name: Riavvio di umbrelOS e persistenza
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node persistence-check.mjs write /data/sf-check.json
+          docker restart umbrelos-test >/dev/null
+          for i in $(seq 1 120); do U user.exists.query >/dev/null 2>&1 && break; sleep 5; done
+          wait_state ready 600
+          wait_healthy
+          docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node persistence-check.mjs verify /data/sf-check.json
+          node scripts/umbrel-e2e.mjs
+          D exec "$C" rm -f /data/sf-check.json
+          D stats --no-stream --format 'CPU {{.CPUPerc}}  RAM {{.MemUsage}}' "$C"
+
+      - name: Disinstallazione da Umbrel
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U apps.uninstall.mutate --appId "$APP"
+          wait_state not-installed 300
+          [ -z "$(D ps -a --filter "name=$C" -q)" ] && echo "container rimosso"
+          docker exec umbrelos-test test ! -e "/home/umbrel/umbrel/app-data/$APP" && echo "cartella dati rimossa (comportamento documentato: la disinstallazione cancella i dati)"
+          echo "${{ matrix.arch }}: installazione dallo store, routing, login, WebSocket, persistenza, riavvii e disinstallazione superati" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log in caso di errore
+        if: failure()
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U apps.logs.query --appId "$APP" 2>&1 | tail -80 || true
+          D ps -a 2>&1 | head -30 || true
+          docker exec umbrelos-test journalctl -u umbrel --no-pager -n 120 2>&1 || docker logs --tail 120 umbrelos-test 2>&1 || true
