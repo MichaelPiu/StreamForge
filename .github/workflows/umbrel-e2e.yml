@@ -95,7 +95,10 @@ jobs:
         run: |
           . "$RUNNER_TEMP/u.sh"
           U appStore.addRepository.mutate --url "$STORE_URL" >/dev/null
-          U appStore.registry.query > "$RUNNER_TEMP/registry.json"
+          # Su una pipe la CLI può uscire prima di aver scritto tutto: il registro va su file dentro umbrelOS.
+          docker exec umbrelos-test sh -c 'umbreld client appStore.registry.query > /tmp/registry.json'
+          docker exec umbrelos-test cat /tmp/registry.json > "$RUNNER_TEMP/registry.json"
+          jq -e . "$RUNNER_TEMP/registry.json" >/dev/null && echo "registro: JSON completo, $(wc -c < "$RUNNER_TEMP/registry.json") byte"
           jq --arg id "$APP" '[..|objects|select(.id? == $id)] | .[0] | {id, name, version, port, category, icon}' "$RUNNER_TEMP/registry.json" | tee "$RUNNER_TEMP/app.json"
           [ "$(jq -r .version "$RUNNER_TEMP/app.json")" = "$VERSION" ] || { echo "::error::app non trovata nello store o versione diversa"; exit 1; }
           echo "Store letto da umbreld: $APP $VERSION" >> "$GITHUB_STEP_SUMMARY"
