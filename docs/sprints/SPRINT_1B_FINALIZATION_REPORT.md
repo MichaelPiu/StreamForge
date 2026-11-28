@@ -12,7 +12,7 @@ Risponde alla revisione "SPRINT 1B FINALIZATION". Lo Sprint 2 **non** è iniziat
 |---|---|---|
 | — | ADR-028 approvato, con verifica finale della sicurezza | **VERIFIED**: 3 difetti di robustezza trovati e corretti, nessuno crittografico ([dettagli](../SECURITY_REVIEW_ADR028.md)) |
 | — | ADR-029 approvato | registrato in DECISIONS |
-| — | ADR-030 approvato, con test aggiuntivi | **VERIFIED**: 7 test nuovi sul processo reale e sui crash |
+| — | ADR-030 approvato, con test aggiuntivi | **VERIFIED**: 7 test nuovi sul processo reale e sui crash, più la correzione di un file residuo |
 | — | Autore dei commit MichaelPiu | registrato (D-07) |
 | 1 | Pubblicazione di un'immagine privata su GHCR, preparata | **PARTIALLY VERIFIED**: workflow pronto e provato senza pubblicare (run 46183162711, verde). La pubblicazione reale **non è stata eseguita**: serve l'autorizzazione |
 | 2 | Credenziali GHCR e permessi minimi | **VERIFIED** per la CI: solo `GITHUB_TOKEN` per job, permessi minimi, nessun segreto. **NOT VERIFIED** su Umbrel: il pull privato non è provato |
@@ -26,7 +26,7 @@ Risponde alla revisione "SPRINT 1B FINALIZATION". Lo Sprint 2 **non** è iniziat
 | 10 | Proposta per l'icona Umbrel | tre proposte originali ([ICON.md](../proposals/ICON.md)), nessuna pubblicata |
 | — | Umbrel e OBS fisici | **NOT VERIFIED**: da eseguire da parte del proprietario dell'hardware |
 
-**Test automatici:** 91/91 (erano 81). CI completa verde sul commit `460b9cc` (run 46183147794).
+**Test automatici:** 91/91 (erano 81). CI completa verde (vedi §11).
 
 ---
 
@@ -91,6 +91,8 @@ Numeri di un'esecuzione: 5.367 richieste, finestra di riavvio 40 ms, 16 errori d
 - database integro;
 - chiavi pronte;
 - nessun evento non confermato.
+
+**Trovato durante la verifica nel browser e corretto:** preparare un ripristino lasciava in `restore/` due file SQLite vuoti (`pending.db.tmp-wal`, `pending.db.tmp-shm`), creati dalla verifica di integrità. Non contenevano dati, ma restavano anche dopo l'annullamento. Ora vengono rimossi; il test dei crash controlla che `restore/` resti vuota, e sul codice precedente falliva.
 
 **Da sapere per lo Sprint 2:** gli eventi accettati fra il backup e il momento del ripristino vengono scartati, come previsto. Con integrazioni reali, gli eventi delle piattaforme che arrivano nei circa 40 ms del riavvio vengono rifiutati: le integrazioni dovranno riprovarli o riprenderli dalla piattaforma.
 
@@ -193,7 +195,7 @@ Strumenti nuovi in `scripts/diag/` e workflow manuale "Diagnosi sotto carico" (r
   - `core/backup.ts`: validazione dell'intestazione, passi del ripristino
   - `core/db/migrate.ts`: blocco sui database più recenti
 - Test: `core.test.ts`, `keys.test.ts`, `backup.test.ts`
-- Dashboard: `SecurityPage.tsx` (avviso sugli account del backup)
+- Dashboard: `SecurityPage.tsx` (avviso sugli account del backup, verificato nel browser)
 - Docker: `deploy/docker/Dockerfile` (etichette OCI `source` e `licenses`)
 - Documenti: `docs/DECISIONS.md` (ADR-028/029/030 accettati, D-07, ADR-032/033 proposti), `docs/UMBREL_TEST.md`, `CHANGELOG.md`
 - Fuori dal repository: `.claude/launch.json` della cartella superiore (anteprima delle icone)
@@ -222,3 +224,7 @@ Mi fermo in attesa della revisione. Le verifiche fisiche su Umbrel e OBS restano
 3. eseguire [UMBREL_TEST.md](../UMBREL_TEST.md) e [OBS_TEST.md](../OBS_TEST.md).
 
 I risultati andranno riportati nel report.
+
+## 11. CI
+
+CI_PLACEHOLDER

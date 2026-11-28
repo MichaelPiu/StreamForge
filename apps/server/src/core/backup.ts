@@ -245,10 +245,12 @@ export function stageRestore(opts: { dataDir: string; buf: Buffer; recoveryKey?:
       check.close();
     }
   } catch (e) {
-    rmSync(tmpDb, { force: true });
+    for (const f of [tmpDb, `${tmpDb}-wal`, `${tmpDb}-shm`]) rmSync(f, { force: true });
     if (e instanceof BackupError) throw e;
     throw new BackupError('invalid_db', 'Il contenuto del backup non è un database valido');
   }
+  // La verifica apre il database (in modalità WAL): i file -wal/-shm, vuoti, non vanno lasciati in giro.
+  for (const f of [`${tmpDb}-wal`, `${tmpDb}-shm`]) rmSync(f, { force: true });
   renameSync(tmpDb, join(dir, 'pending.db'));
   const stamp = new Date(now()).toISOString().replace(/[:.]/g, '-');
   const pending: PendingRestore = {
@@ -277,7 +279,7 @@ export function pendingRestore(dataDir: string): { backupCreatedAt: string; stag
 
 export function cancelRestore(dataDir: string): void {
   const dir = restoreDir(dataDir);
-  for (const f of ['pending.json', 'pending.db', 'pending.db.tmp', 'upload.sfbak']) rmSync(join(dir, f), { force: true });
+  for (const f of ['pending.json', 'pending.db', 'pending.db.tmp', 'pending.db.tmp-wal', 'pending.db.tmp-shm', 'upload.sfbak']) rmSync(join(dir, f), { force: true });
 }
 
 const move = (from: string, to: string) => {

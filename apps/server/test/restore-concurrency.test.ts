@@ -101,6 +101,7 @@ describe('ripristino interrotto a metà (crash simulato dopo ogni passo)', () =>
           expect(names.filter((n) => n.startsWith('Prima'))).toHaveLength(5);
           expect(names.some((n) => n.startsWith('Dopo'))).toBe(false);
           expect(existsSync(join(dataDir, 'restore', 'pending.json'))).toBe(false);
+          expect(readdirSync(join(dataDir, 'restore'))).toEqual([]); // nessun file residuo (es. -wal/-shm della verifica)
           const ov = await call<OverlayDto[]>(s.base, sess, 'GET', '/api/v1/overlays');
           expect(ov.body[0]!.url).toMatch(/\/overlay\/events\//); // il token si decifra: chiave giusta
           // Il database sostituito è conservato per tornare indietro a mano.
