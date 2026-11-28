@@ -1,5 +1,7 @@
 # Report Sprint 1b — Hardware Validation, GitHub & Release Infrastructure
 
+> Aggiornamento dopo la revisione: vedi [SPRINT_1B_FINALIZATION_REPORT.md](SPRINT_1B_FINALIZATION_REPORT.md).
+
 Data: 2026-11-28 · Repository: https://github.com/MichaelPiu/StreamForge (**privato**) · Ultimo commit verificato in CI: run 46180846079, verde in due tentativi consecutivi.
 
 ## Sintesi

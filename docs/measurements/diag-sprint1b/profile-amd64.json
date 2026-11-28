@@ -1,0 +1,440 @@
+{
+  "totalMs": 44120,
+  "busyMs": 22260,
+  "categories": [
+    {
+      "k": "idle",
+      "pct": 49.5,
+      "busyPct": null,
+      "ms": 21860
+    },
+    {
+      "k": "sqlite (chiamate native, misurate dal preload)",
+      "pct": 27.2,
+      "busyPct": 53.8,
+      "ms": 11981
+    },
+    {
+      "k": "node core",
+      "pct": 6.7,
+      "busyPct": 13.3,
+      "ms": 2967
+    },
+    {
+      "k": "streamforge",
+      "pct": 3.4,
+      "busyPct": 6.7,
+      "ms": 1487
+    },
+    {
+      "k": "program (native/V8)",
+      "pct": 2.5,
+      "busyPct": 5,
+      "ms": 1119
+    },
+    {
+      "k": "other deps",
+      "pct": 2.4,
+      "busyPct": 4.7,
+      "ms": 1045
+    },
+    {
+      "k": "fastify",
+      "pct": 2.3,
+      "busyPct": 4.5,
+      "ms": 1008
+    },
+    {
+      "k": "native: writeUtf8String",
+      "pct": 2.1,
+      "busyPct": 4.2,
+      "ms": 930
+    },
+    {
+      "k": "gc",
+      "pct": 1.2,
+      "busyPct": 2.3,
+      "ms": 515
+    },
+    {
+      "k": "ws",
+      "pct": 0.8,
+      "busyPct": 1.6,
+      "ms": 364
+    },
+    {
+      "k": "native: writev",
+      "pct": 0.6,
+      "busyPct": 1.2,
+      "ms": 273
+    },
+    {
+      "k": "native: (anon)",
+      "pct": 0.3,
+      "busyPct": 0.6,
+      "ms": 128
+    },
+    {
+      "k": "native: sqlite",
+      "pct": 0.2,
+      "busyPct": 0.3,
+      "ms": 67
+    },
+    {
+      "k": "pino",
+      "pct": 0.1,
+      "busyPct": 0.2,
+      "ms": 51
+    },
+    {
+      "k": "native: now",
+      "pct": 0.1,
+      "busyPct": 0.2,
+      "ms": 48
+    },
+    {
+      "k": "native: RegExp: [^\\t\\x20-\\x7e\\x80-\\xff]",
+      "pct": 0.1,
+      "busyPct": 0.2,
+      "ms": 34
+    },
+    {
+      "k": "native: RegExp: [A-Z]",
+      "pct": 0.1,
+      "busyPct": 0.1,
+      "ms": 27
+    },
+    {
+      "k": "native: utf8Slice",
+      "pct": 0.1,
+      "busyPct": 0.1,
+      "ms": 26
+    },
+    {
+      "k": "native: validate15",
+      "pct": 0.1,
+      "busyPct": 0.1,
+      "ms": 23
+    },
+    {
+      "k": "native: RegExp: ^[\\^_`a-zA-Z\\-0-9!#$%&'*+.|~]+$",
+      "pct": 0.1,
+      "busyPct": 0.1,
+      "ms": 23
+    },
+    {
+      "k": "native: RegExp: ^\\s*(INSERT|UPDATE|DELETE|COMMIT|BEGIN|PRAGMA wal_checkpoint)",
+      "pct": 0,
+      "busyPct": 0.1,
+      "ms": 16
+    },
+    {
+      "k": "native: enqueueMicrotask",
+      "pct": 0,
+      "busyPct": 0.1,
+      "ms": 15
+    },
+    {
+      "k": "native: RegExp: ^[a-z](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "pct": 0,
+      "busyPct": 0.1,
+      "ms": 13
+    },
+    {
+      "k": "native: RegExp: ^\\s*COMMIT",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 9
+    },
+    {
+      "k": "native: RegExp: \"(?:_|\\\\u005[Ff])(?:_|\\\\u005[Ff])(?:p|\\\\u0070)(?:r|\\\\u0072)(?:o|\\\\u006[Ff])(?:t|\\\\u0074)(?:o|\\\\u006[Ff])(?:_|\\\\u005[Ff])(?:_|\\\\u005[Ff])\"\\s*:",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 9
+    },
+    {
+      "k": "native: internalModuleStat",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 9
+    },
+    {
+      "k": "native: RegExp: ^[A-Za-z0-9_-]+$",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 8
+    },
+    {
+      "k": "native: close",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 8
+    },
+    {
+      "k": "native: RegExp: \"(?:c|\\\\u0063)(?:o|\\\\u006[Ff])(?:n|\\\\u006[Ee])(?:s|\\\\u0073)(?:t|\\\\u0074)(?:r|\\\\u0072)(?:u|\\\\u0075)(?:c|\\\\u0063)(?:t|\\\\u0074)(?:o|\\\\u006[Ff])(?:r|\\\\u0072)\"\\s*:",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 8
+    },
+    {
+      "k": "native: RegExp: ^[a-z][a-z0-9_.:-]{0,63}$",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 6
+    },
+    {
+      "k": "native: read",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 6
+    },
+    {
+      "k": "native: readFileUtf8",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 5
+    },
+    {
+      "k": "native: compileFunctionForCJSLoader",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 4
+    },
+    {
+      "k": "native: readPackageJSON",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 4
+    },
+    {
+      "k": "native: toggleImmediateRef",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 3
+    },
+    {
+      "k": "native: open",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: ModuleWrap",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: toggleTimerRef",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: RegExp: ;|,",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: parse",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "typebox",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: link",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: lstat",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: writeFileUtf8",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: pathToFileURL",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: _createParamsObject",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: loopIdleTime",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    }
+  ],
+  "topSelf": [
+    {
+      "k": "proto.<computed> file:///home/runner/work/StreamForge/StreamForge/scripts/diag/preload.mjs:28",
+      "busyPct": 53.3,
+      "ms": 11859
+    },
+    {
+      "k": "(program) :0",
+      "busyPct": 5,
+      "ms": 1119
+    },
+    {
+      "k": "writeUtf8String :0",
+      "busyPct": 4.2,
+      "ms": 930
+    },
+    {
+      "k": "(garbage collector) :0",
+      "busyPct": 2.3,
+      "ms": 515
+    },
+    {
+      "k": "writev :0",
+      "busyPct": 1.2,
+      "ms": 273
+    },
+    {
+      "k": "publish dist/main.js:385",
+      "busyPct": 0.9,
+      "ms": 199
+    },
+    {
+      "k": "Hash node:internal/crypto/hash:105",
+      "busyPct": 0.8,
+      "ms": 186
+    },
+    {
+      "k": "dashify node_modules/helmet/index.cjs:5",
+      "busyPct": 0.8,
+      "ms": 182
+    },
+    {
+      "k": "parseDirectives node_modules/helmet/index.cjs:44",
+      "busyPct": 0.8,
+      "ms": 177
+    },
+    {
+      "k": "_parse node_modules/secure-json-parse/index.js:17",
+      "busyPct": 0.7,
+      "ms": 167
+    },
+    {
+      "k": "rowToEvent dist/main.js:339",
+      "busyPct": 0.7,
+      "ms": 157
+    },
+    {
+      "k": "setHeader node:_http_outgoing:806",
+      "busyPct": 0.7,
+      "ms": 147
+    },
+    {
+      "k": "ulid dist/main.js:270",
+      "busyPct": 0.6,
+      "ms": 131
+    },
+    {
+      "k": "randomFillSync node:internal/crypto/random:166",
+      "busyPct": 0.5,
+      "ms": 121
+    },
+    {
+      "k": "(anon) :0",
+      "busyPct": 0.5,
+      "ms": 114
+    },
+    {
+      "k": "serialize node_modules/fastify/lib/reply.js:1086",
+      "busyPct": 0.5,
+      "ms": 103
+    },
+    {
+      "k": "_addHeaderLine node:_http_incoming:503",
+      "busyPct": 0.4,
+      "ms": 97
+    },
+    {
+      "k": "(anon) dist/main.js:2173",
+      "busyPct": 0.4,
+      "ms": 91
+    },
+    {
+      "k": "digest node:internal/crypto/hash:197",
+      "busyPct": 0.4,
+      "ms": 87
+    },
+    {
+      "k": "transaction dist/main.js:168",
+      "busyPct": 0.4,
+      "ms": 86
+    },
+    {
+      "k": "emit node:events:489",
+      "busyPct": 0.4,
+      "ms": 85
+    },
+    {
+      "k": "checkInvalidHeaderChar node:_http_common:281",
+      "busyPct": 0.4,
+      "ms": 80
+    },
+    {
+      "k": "dispatch dist/main.js:498",
+      "busyPct": 0.4,
+      "ms": 80
+    },
+    {
+      "k": "(anon) dist/main.js:390",
+      "busyPct": 0.3,
+      "ms": 70
+    },
+    {
+      "k": "deliver dist/main.js:535",
+      "busyPct": 0.3,
+      "ms": 69
+    },
+    {
+      "k": "(anon) file:///home/runner/work/StreamForge/StreamForge/scripts/diag/preload.mjs:58",
+      "busyPct": 0.3,
+      "ms": 68
+    },
+    {
+      "k": "consume node_modules/ws/lib/receiver.js:127",
+      "busyPct": 0.3,
+      "ms": 66
+    },
+    {
+      "k": "validate dist/main.js:1875",
+      "busyPct": 0.3,
+      "ms": 66
+    },
+    {
+      "k": "websocketUnmask node:http:252",
+      "busyPct": 0.3,
+      "ms": 65
+    },
+    {
+      "k": "validate dist/main.js:444",
+      "busyPct": 0.3,
+      "ms": 63
+    }
+  ]
+}

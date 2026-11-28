@@ -457,6 +457,7 @@ export function SecurityPage() {
                     <Field label="Password del tuo account attuale">
                       <Input type="password" autoComplete="current-password" value={restorePassword} onChange={(e) => setRestorePassword(e.target.value)} required />
                     </Field>
+                    <p className="text-xs text-faint">Dopo il ripristino valgono gli account e le password <strong>del backup</strong>, e tutte le sessioni vengono chiuse: tieni a portata di mano la password che usavi quando hai creato il backup.</p>
                     {restoreError && <p className="text-sm text-bad">{restoreError}</p>}
                     <div className="flex gap-2">
                       <Button type="submit" variant="danger" loading={busy === 'restore'}>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Proposta C "Incudine": incudine stilizzata con un pulsante "play" che ne esce come scintilla. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#26213a"/>
+      <stop offset="1" stop-color="#141220"/>
+    </linearGradient>
+    <linearGradient id="hot" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#f97316"/>
+      <stop offset="1" stop-color="#facc15"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <path d="M52 132 H196 C196 152 180 160 164 162 L150 162 L164 196 H92 L106 162 L92 162 C70 160 56 150 52 132 Z" fill="#cbd5e1"/>
+  <rect x="80" y="196" width="96" height="14" rx="4" fill="#94a3b8"/>
+  <path d="M112 54 L112 118 L166 86 Z" fill="url(#hot)"/>
+  <g stroke="url(#hot)" stroke-width="8" stroke-linecap="round">
+    <line x1="182" y1="66" x2="200" y2="52"/>
+    <line x1="188" y1="96" x2="210" y2="98"/>
+    <line x1="88" y1="70" x2="70" y2="56"/>
+  </g>
+</svg>

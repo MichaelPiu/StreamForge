@@ -161,12 +161,13 @@ Gli eventi di test servono a collaudare overlay e code. Sono sempre `platform: "
 | **D-04** | Database: **SQLite tramite `node:sqlite`** | ADR-020 |
 | **D-05** | Cifratura delle credenziali: **chiave casuale dedicata + recovery key** | ADR-009, ADR-028 |
 | **D-06** | Distribuzione iniziale: **repository privato**, successivamente **Umbrel Community App Store** | ADR-017, ADR-029 |
+| **D-07** | Autore dei commit: **MichaelPiu** (indirizzo noreply di GitHub). Approvato nella revisione dello Sprint 1b | — |
 
 L'approvazione comunica anche che "le decisioni architetturali sono state approvate". Le altre proposte dello Sprint 1 (ADR-021 argon2id integrato, ADR-022 npm workspaces, ADR-024 sicurezza dei plugin a strati, ADR-026 token overlay cifrato) sono quindi considerate approvate in blocco; se il responsabile intendeva approvare solo le sei voci sopra, vanno riconfermate singolarmente.
 
 ## Decisioni dello Sprint 1b
 
-### ADR-028 — Gerarchia delle chiavi, recovery key, backup — *Implementata (D-05)*
+### ADR-028 — Gerarchia delle chiavi, recovery key, backup — *Accettata (revisione Sprint 1b, con verifica finale di sicurezza: [SECURITY_REVIEW_ADR028.md](SECURITY_REVIEW_ADR028.md))*
 **Contesto**: D-05 chiede una chiave casuale dedicata più una recovery key, con prima configurazione, visualizzazione una tantum, conferma, backup, ripristino, rotazione, gestione di chiave errata e di backup senza chiave. Vincoli: primitive consolidate, nessuna chiave nel database, nei log, nel repository o nella dashboard.
 **Decisione**:
 - **Master key (MK)**: 32 byte da `crypto.randomBytes`, in `DATA_DIR/keys/master.key` (cartella 0700, file 0600, scrittura atomica con fsync). Il database contiene solo il suo identificativo pubblico (HMAC-SHA256 con etichetta fissa, 64 bit).
@@ -179,11 +180,17 @@ L'approvazione comunica anche che "le decisioni architetturali sono state approv
 **Alternative scartate**: chiave derivata dalla password (cambierebbe con la password, e su Umbrel la password iniziale è di sistema); cifratura asimmetrica della busta (permetterebbe la rotazione senza RK, ma aggiunge primitive senza un bisogno reale ora); KDF lenta sulla RK (inutile: ha già 256 bit di entropia).
 **Conseguenze**: se si perdono sia la RK sia la cartella dati, i backup `.sfbak` non sono decifrabili da nessuno. Comunicato in dashboard, `SECURITY.md` e `SECURITY_PLAN.md`. `backups/pre-restore-*` contiene anche la master key sostituita (stessi permessi della cartella `keys/`): va eliminato a mano quando non serve più.
 
-### ADR-029 — CI senza pubblicazione delle immagini — *Proposta*
+### ADR-029 — CI senza pubblicazione delle immagini — *Accettata (revisione Sprint 1b)*
 La CI costruisce e prova l'immagine su runner **nativi** amd64 e arm64, ma non pubblica nulla finché il sistema di distribuzione non è approvato. Il job `publish` dello Sprint 1 è stato rimosso. Per installare su Umbrel servirà un passo di pubblicazione approvato (GHCR privato o pubblico, digest fissato nel compose).
 
-### ADR-030 — Riavvio nello stesso processo — *Proposta*
+### ADR-030 — Riavvio nello stesso processo — *Accettata (revisione Sprint 1b, con test aggiuntivi in `restore-concurrency.test.ts`)*
 Dopo la preparazione di un ripristino il server chiude e ricostruisce l'applicazione nello stesso processo Node (`main.ts`), invece di uscire e affidarsi alla restart policy: funziona allo stesso modo in Docker, su Umbrel (`restart: on-failure`, che non riavvierebbe dopo un'uscita con codice 0) e in sviluppo.
+
+### ADR-032 — Pubblicazione manuale dell'immagine su GHCR privato — *Proposta*
+Workflow `release-image.yml`, solo a mano, solo da `main`; il predefinito è una prova senza pubblicazione. Per pubblicare servono `publish = true` e la conferma testuale `PUBBLICA PRIVATA`. Le credenziali sono solo il `GITHUB_TOKEN` del job, con `packages: write` limitato ai job che pubblicano. Le versioni non si sovrascrivono. Dopo il push il workflow verifica che la lettura anonima sia rifiutata, altrimenti fallisce, e riprova l'immagine pubblicata su amd64 e arm64. Su Umbrel serve un token classico con solo `read:packages`, a scadenza breve, rimosso dopo il pull ([GHCR.md](GHCR.md)). **Non ancora eseguito in modalità pubblicazione.**
+
+### ADR-033 — Una versione vecchia non si avvia su un database più recente — *Proposta*
+Se il database contiene migrazioni sconosciute al codice (rollback dell'immagine), l'avvio si ferma con un messaggio che rimanda a [ROLLBACK.md](ROLLBACK.md), invece di scrivere su uno schema che il codice non conosce. Il rollback dei dati passa dal backup `.sfbak` o dalla copia automatica `pre-migration`.
 
 ### ADR-031 — Recupero completo degli eventi persi — *Accettata (correzione)*
 Alla riconnessione l'overlay riceve **tutti** gli eventi persi entro la finestra di replay (5 minuti), letti a pagine da 500, con un limite di sicurezza di 20.000. Prima ne riceveva al massimo 100 e il resto andava perso: bug trovato in questo sprint e coperto da un test. **Da decidere con l'Alert Engine**: l'overlay attuale mostra gli eventi in fila, 5 secondi ciascuno, quindi un recupero di centinaia di eventi produce una coda molto lunga. Il protocollo li consegna tutti; la politica di visualizzazione (raggruppare, saltare, limitare) è una scelta del futuro Alert Engine, non di questo sprint.

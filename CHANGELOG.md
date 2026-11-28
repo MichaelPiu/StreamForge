@@ -4,6 +4,20 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
+### Sprint 1b — Finalizzazione (2026-11-28)
+
+#### Aggiunto
+- Workflow manuale per l'immagine privata su GHCR (prova senza pubblicazione come predefinito, verifica di riservatezza, nessuna sovrascrittura delle versioni); istruzioni per Umbrel e procedura di rollback.
+- Una versione vecchia si ferma su un database aggiornato da una più recente (rollback sicuro).
+- Strumenti di diagnosi del carico (`scripts/diag/`) e workflow manuale sui runner Linux.
+- Test del ripristino con richieste e connessioni concorrenti, crash a ogni passo, SIGTERM e SIGKILL durante il riavvio.
+
+#### Corretto
+- Un backup con intestazione manomessa produceva un errore 500 invece di un errore di formato.
+- Una busta di recupero con tag malformato produceva un errore interno.
+- Permessi troppo larghi su cartella e file delle chiavi già esistenti non venivano corretti.
+
+
 ### Sprint 1b — Verifica delle fondamenta (2026-11-28)
 
 #### Aggiunto

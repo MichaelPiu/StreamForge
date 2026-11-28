@@ -1,0 +1,434 @@
+{
+  "totalMs": 43724,
+  "busyMs": 25460,
+  "categories": [
+    {
+      "k": "idle",
+      "pct": 41.8,
+      "busyPct": null,
+      "ms": 18264
+    },
+    {
+      "k": "sqlite (chiamate native, misurate dal preload)",
+      "pct": 36.4,
+      "busyPct": 62.5,
+      "ms": 15910
+    },
+    {
+      "k": "node core",
+      "pct": 5.9,
+      "busyPct": 10.1,
+      "ms": 2570
+    },
+    {
+      "k": "streamforge",
+      "pct": 3.1,
+      "busyPct": 5.4,
+      "ms": 1374
+    },
+    {
+      "k": "native: writeUtf8String",
+      "pct": 2.9,
+      "busyPct": 4.9,
+      "ms": 1251
+    },
+    {
+      "k": "fastify",
+      "pct": 2.4,
+      "busyPct": 4.1,
+      "ms": 1041
+    },
+    {
+      "k": "native: writev",
+      "pct": 2.3,
+      "busyPct": 4,
+      "ms": 1016
+    },
+    {
+      "k": "other deps",
+      "pct": 1.6,
+      "busyPct": 2.7,
+      "ms": 693
+    },
+    {
+      "k": "program (native/V8)",
+      "pct": 1.1,
+      "busyPct": 1.9,
+      "ms": 482
+    },
+    {
+      "k": "gc",
+      "pct": 0.8,
+      "busyPct": 1.4,
+      "ms": 365
+    },
+    {
+      "k": "ws",
+      "pct": 0.6,
+      "busyPct": 1,
+      "ms": 253
+    },
+    {
+      "k": "native: sqlite",
+      "pct": 0.2,
+      "busyPct": 0.3,
+      "ms": 67
+    },
+    {
+      "k": "pino",
+      "pct": 0.1,
+      "busyPct": 0.2,
+      "ms": 64
+    },
+    {
+      "k": "native: (anon)",
+      "pct": 0.1,
+      "busyPct": 0.2,
+      "ms": 48
+    },
+    {
+      "k": "native: now",
+      "pct": 0.1,
+      "busyPct": 0.2,
+      "ms": 46
+    },
+    {
+      "k": "native: utf8Slice",
+      "pct": 0.1,
+      "busyPct": 0.2,
+      "ms": 46
+    },
+    {
+      "k": "native: internalModuleStat",
+      "pct": 0.1,
+      "busyPct": 0.1,
+      "ms": 29
+    },
+    {
+      "k": "native: RegExp: [^\\t\\x20-\\x7e\\x80-\\xff]",
+      "pct": 0.1,
+      "busyPct": 0.1,
+      "ms": 25
+    },
+    {
+      "k": "native: validate15",
+      "pct": 0.1,
+      "busyPct": 0.1,
+      "ms": 23
+    },
+    {
+      "k": "native: RegExp: ^[\\^_`a-zA-Z\\-0-9!#$%&'*+.|~]+$",
+      "pct": 0,
+      "busyPct": 0.1,
+      "ms": 14
+    },
+    {
+      "k": "native: RegExp: ^[a-z][a-z0-9_.:-]{0,63}$",
+      "pct": 0,
+      "busyPct": 0.1,
+      "ms": 13
+    },
+    {
+      "k": "native: readFileUtf8",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 12
+    },
+    {
+      "k": "native: RegExp: ^\\s*(INSERT|UPDATE|DELETE|COMMIT|BEGIN|PRAGMA wal_checkpoint)",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 10
+    },
+    {
+      "k": "native: RegExp: ;|,",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 10
+    },
+    {
+      "k": "native: lstat",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 10
+    },
+    {
+      "k": "native: parse",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 9
+    },
+    {
+      "k": "native: RegExp: [A-Z]",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 9
+    },
+    {
+      "k": "native: RegExp: \"(?:_|\\\\u005[Ff])(?:_|\\\\u005[Ff])(?:p|\\\\u0070)(?:r|\\\\u0072)(?:o|\\\\u006[Ff])(?:t|\\\\u0074)(?:o|\\\\u006[Ff])(?:_|\\\\u005[Ff])(?:_|\\\\u005[Ff])\"\\s*:",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 8
+    },
+    {
+      "k": "native: close",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 8
+    },
+    {
+      "k": "native: read",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 7
+    },
+    {
+      "k": "native: pathToFileURL",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 6
+    },
+    {
+      "k": "native: RegExp: \"(?:c|\\\\u0063)(?:o|\\\\u006[Ff])(?:n|\\\\u006[Ee])(?:s|\\\\u0073)(?:t|\\\\u0074)(?:r|\\\\u0072)(?:u|\\\\u0075)(?:c|\\\\u0063)(?:t|\\\\u0074)(?:o|\\\\u006[Ff])(?:r|\\\\u0072)\"\\s*:",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 6
+    },
+    {
+      "k": "native: RegExp: ^[a-z](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 5
+    },
+    {
+      "k": "native: enqueueMicrotask",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 5
+    },
+    {
+      "k": "native: readPackageJSON",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 3
+    },
+    {
+      "k": "native: open",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 3
+    },
+    {
+      "k": "native: validate0",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 3
+    },
+    {
+      "k": "native: toggleTimerRef",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 3
+    },
+    {
+      "k": "native: fstat",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: RegExp: ^[A-Za-z0-9_-]+$",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: rss",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 2
+    },
+    {
+      "k": "native: fsync",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: readStart",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: RegExp: ^\\s*COMMIT",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: existsSync",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    },
+    {
+      "k": "native: update",
+      "pct": 0,
+      "busyPct": 0,
+      "ms": 1
+    }
+  ],
+  "topSelf": [
+    {
+      "k": "proto.<computed> file:///home/runner/work/StreamForge/StreamForge/scripts/diag/preload.mjs:28",
+      "busyPct": 62.1,
+      "ms": 15822
+    },
+    {
+      "k": "writeUtf8String :0",
+      "busyPct": 4.9,
+      "ms": 1251
+    },
+    {
+      "k": "writev :0",
+      "busyPct": 4,
+      "ms": 1016
+    },
+    {
+      "k": "(program) :0",
+      "busyPct": 1.9,
+      "ms": 482
+    },
+    {
+      "k": "(garbage collector) :0",
+      "busyPct": 1.4,
+      "ms": 365
+    },
+    {
+      "k": "rowToEvent dist/main.js:339",
+      "busyPct": 0.7,
+      "ms": 184
+    },
+    {
+      "k": "Hash node:internal/crypto/hash:105",
+      "busyPct": 0.7,
+      "ms": 179
+    },
+    {
+      "k": "parseDirectives node_modules/helmet/index.cjs:44",
+      "busyPct": 0.5,
+      "ms": 125
+    },
+    {
+      "k": "randomFillSync node:internal/crypto/random:166",
+      "busyPct": 0.5,
+      "ms": 125
+    },
+    {
+      "k": "publish dist/main.js:385",
+      "busyPct": 0.5,
+      "ms": 118
+    },
+    {
+      "k": "deliver dist/main.js:535",
+      "busyPct": 0.4,
+      "ms": 112
+    },
+    {
+      "k": "serialize node_modules/fastify/lib/reply.js:1086",
+      "busyPct": 0.4,
+      "ms": 98
+    },
+    {
+      "k": "setHeader node:_http_outgoing:806",
+      "busyPct": 0.4,
+      "ms": 97
+    },
+    {
+      "k": "send node_modules/ws/lib/sender.js:354",
+      "busyPct": 0.4,
+      "ms": 96
+    },
+    {
+      "k": "_parse node_modules/secure-json-parse/index.js:17",
+      "busyPct": 0.4,
+      "ms": 96
+    },
+    {
+      "k": "dashify node_modules/helmet/index.cjs:5",
+      "busyPct": 0.4,
+      "ms": 89
+    },
+    {
+      "k": "ulid dist/main.js:270",
+      "busyPct": 0.3,
+      "ms": 87
+    },
+    {
+      "k": "wrapSafe node:internal/modules/cjs/loader:1858",
+      "busyPct": 0.3,
+      "ms": 73
+    },
+    {
+      "k": "dispatch dist/main.js:498",
+      "busyPct": 0.3,
+      "ms": 71
+    },
+    {
+      "k": "_addHeaderLine node:_http_incoming:503",
+      "busyPct": 0.3,
+      "ms": 70
+    },
+    {
+      "k": "broadcast dist/main.js:1672",
+      "busyPct": 0.3,
+      "ms": 66
+    },
+    {
+      "k": "digest node:internal/crypto/hash:197",
+      "busyPct": 0.3,
+      "ms": 65
+    },
+    {
+      "k": "(anon) dist/main.js:2173",
+      "busyPct": 0.2,
+      "ms": 61
+    },
+    {
+      "k": "transaction dist/main.js:168",
+      "busyPct": 0.2,
+      "ms": 58
+    },
+    {
+      "k": "enqueue dist/main.js:2449",
+      "busyPct": 0.2,
+      "ms": 58
+    },
+    {
+      "k": "runMicrotasks :0",
+      "busyPct": 0.2,
+      "ms": 57
+    },
+    {
+      "k": "update node:internal/crypto/hash:179",
+      "busyPct": 0.2,
+      "ms": 57
+    },
+    {
+      "k": "validate dist/main.js:1875",
+      "busyPct": 0.2,
+      "ms": 57
+    },
+    {
+      "k": "(anon) dist/main.js:390",
+      "busyPct": 0.2,
+      "ms": 57
+    },
+    {
+      "k": "writevGeneric node:internal/stream_base_commons:72",
+      "busyPct": 0.2,
+      "ms": 56
+    }
+  ]
+}

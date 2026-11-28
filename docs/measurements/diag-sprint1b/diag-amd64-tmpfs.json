@@ -1,0 +1,797 @@
+{
+  "when": "2026-11-28T19:49:47.572Z",
+  "machine": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v26.13.1",
+    "cpus": 2,
+    "cpuModel": "AMD EPYC 9V45 96-Core Processor",
+    "ramGb": 8,
+    "dataFs": "tmpfs"
+  },
+  "variant": {
+    "dataDir": "/dev/shm",
+    "serverCpus": null,
+    "loaderAffinity": "0,1",
+    "cpuProfile": false
+  },
+  "phases": [
+    {
+      "phase": "idle",
+      "server": {
+        "phase": "idle",
+        "label": null,
+        "wallMs": 2635,
+        "elu": 0.07,
+        "cpu": {
+          "userPct": 17.19,
+          "systemPct": 2.93
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 1.27,
+          "max": 57.48
+        },
+        "sqlite": {
+          "calls": 59,
+          "ms": 25.42,
+          "writeCalls": 34,
+          "writeMs": 0.98,
+          "commits": 7,
+          "commitMs": 0.26,
+          "maxMs": 23.23,
+          "slow": [
+            {
+              "ms": 23.2,
+              "sql": "PRAGMA journal_mode = WAL;\n      PRAGMA synchronous = NORMAL"
+            }
+          ]
+        },
+        "http": {
+          "n": 3,
+          "p50": 36.86,
+          "p95": 56.21,
+          "p99": 56.21,
+          "max": 56.21
+        },
+        "ws": {
+          "sends": 1,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 121,
+        "heapUsedMb": 21
+      }
+    },
+    {
+      "phase": "rate-50",
+      "targetRate": 50,
+      "planned": 200,
+      "sent": 200,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3979,
+      "allDeliveredMs": 3984,
+      "drained": true,
+      "achievedRate": 50,
+      "loaderCpuPct": 9,
+      "endToEnd": {
+        "n": 200,
+        "p50": 1.7,
+        "p95": 3,
+        "p99": 4.3,
+        "max": 6
+      },
+      "httpResponse": {
+        "n": 200,
+        "p50": 1.6,
+        "p95": 2.7,
+        "p99": 4.1,
+        "max": 5
+      },
+      "savedToOverlay": {
+        "n": 200,
+        "p50": 0.2,
+        "p95": 0.5,
+        "p99": 1.4,
+        "max": 2
+      },
+      "server": {
+        "phase": "rate-50",
+        "label": null,
+        "wallMs": 3995,
+        "elu": 0.08,
+        "cpu": {
+          "userPct": 8.16,
+          "systemPct": 1.27
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 2.38,
+          "max": 4.87
+        },
+        "sqlite": {
+          "calls": 3402,
+          "ms": 98.48,
+          "writeCalls": 1600,
+          "writeMs": 44.13,
+          "commits": 200,
+          "commitMs": 6.92,
+          "maxMs": 1.09,
+          "slow": []
+        },
+        "http": {
+          "n": 200,
+          "p50": 0.83,
+          "p95": 1.27,
+          "p99": 1.54,
+          "max": 2.58
+        },
+        "ws": {
+          "sends": 200,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 128,
+        "heapUsedMb": 25
+      }
+    },
+    {
+      "phase": "rate-100",
+      "targetRate": 100,
+      "planned": 400,
+      "sent": 400,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3990,
+      "allDeliveredMs": 3996,
+      "drained": true,
+      "achievedRate": 100,
+      "loaderCpuPct": 11.9,
+      "endToEnd": {
+        "n": 400,
+        "p50": 0.9,
+        "p95": 2.1,
+        "p99": 3.6,
+        "max": 6.6
+      },
+      "httpResponse": {
+        "n": 400,
+        "p50": 0.8,
+        "p95": 1.9,
+        "p99": 3.1,
+        "max": 5.2
+      },
+      "savedToOverlay": {
+        "n": 400,
+        "p50": 0.1,
+        "p95": 0.4,
+        "p99": 0.7,
+        "max": 5.1
+      },
+      "server": {
+        "phase": "rate-100",
+        "label": null,
+        "wallMs": 4006,
+        "elu": 0.11,
+        "cpu": {
+          "userPct": 10.57,
+          "systemPct": 2.27
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 2.26,
+          "max": 8.57
+        },
+        "sqlite": {
+          "calls": 6802,
+          "ms": 148.58,
+          "writeCalls": 3200,
+          "writeMs": 72.84,
+          "commits": 400,
+          "commitMs": 11.81,
+          "maxMs": 0.37,
+          "slow": []
+        },
+        "http": {
+          "n": 400,
+          "p50": 0.55,
+          "p95": 0.91,
+          "p99": 1.16,
+          "max": 4.38
+        },
+        "ws": {
+          "sends": 400,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 148,
+        "heapUsedMb": 34
+      }
+    },
+    {
+      "phase": "rate-200",
+      "targetRate": 200,
+      "planned": 800,
+      "sent": 800,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3994,
+      "allDeliveredMs": 3999,
+      "drained": true,
+      "achievedRate": 200,
+      "loaderCpuPct": 11.8,
+      "endToEnd": {
+        "n": 800,
+        "p50": 0.3,
+        "p95": 1.2,
+        "p99": 8.7,
+        "max": 36.2
+      },
+      "httpResponse": {
+        "n": 800,
+        "p50": 0.3,
+        "p95": 1,
+        "p99": 8.5,
+        "max": 35
+      },
+      "savedToOverlay": {
+        "n": 800,
+        "p50": 0.1,
+        "p95": 0.3,
+        "p99": 0.6,
+        "max": 5.2
+      },
+      "server": {
+        "phase": "rate-200",
+        "label": null,
+        "wallMs": 4010,
+        "elu": 0.14,
+        "cpu": {
+          "userPct": 13.06,
+          "systemPct": 2.91
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 1.95,
+          "max": 4.6
+        },
+        "sqlite": {
+          "calls": 13586,
+          "ms": 237.36,
+          "writeCalls": 6400,
+          "writeMs": 117.28,
+          "commits": 800,
+          "commitMs": 22.11,
+          "maxMs": 0.38,
+          "slow": []
+        },
+        "http": {
+          "n": 800,
+          "p50": 0.3,
+          "p95": 0.46,
+          "p99": 0.75,
+          "max": 0.91
+        },
+        "ws": {
+          "sends": 801,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 151,
+        "heapUsedMb": 28
+      }
+    },
+    {
+      "phase": "rate-400",
+      "targetRate": 400,
+      "planned": 1600,
+      "sent": 1600,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3996,
+      "allDeliveredMs": 4002,
+      "drained": true,
+      "achievedRate": 400,
+      "loaderCpuPct": 20.1,
+      "endToEnd": {
+        "n": 1600,
+        "p50": 0.2,
+        "p95": 1.2,
+        "p99": 7.5,
+        "max": 11.3
+      },
+      "httpResponse": {
+        "n": 1600,
+        "p50": 0.2,
+        "p95": 1.1,
+        "p99": 5.3,
+        "max": 11.3
+      },
+      "savedToOverlay": {
+        "n": 1600,
+        "p50": 0.1,
+        "p95": 0.2,
+        "p99": 0.9,
+        "max": 9.5
+      },
+      "server": {
+        "phase": "rate-400",
+        "label": null,
+        "wallMs": 4013,
+        "elu": 0.24,
+        "cpu": {
+          "userPct": 20.07,
+          "systemPct": 6.65
+        },
+        "loopDelayMs": {
+          "p50": 1.12,
+          "p99": 1.93,
+          "max": 6.96
+        },
+        "sqlite": {
+          "calls": 27086,
+          "ms": 442.87,
+          "writeCalls": 12800,
+          "writeMs": 218.53,
+          "commits": 1600,
+          "commitMs": 41.03,
+          "maxMs": 0.22,
+          "slow": []
+        },
+        "http": {
+          "n": 1600,
+          "p50": 0.27,
+          "p95": 0.38,
+          "p99": 0.56,
+          "max": 1.07
+        },
+        "ws": {
+          "sends": 1600,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 182,
+        "heapUsedMb": 49
+      }
+    },
+    {
+      "phase": "rate-800",
+      "targetRate": 800,
+      "planned": 3200,
+      "sent": 3200,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3998,
+      "allDeliveredMs": 4005,
+      "drained": true,
+      "achievedRate": 799,
+      "loaderCpuPct": 34.9,
+      "endToEnd": {
+        "n": 3200,
+        "p50": 0.4,
+        "p95": 6.6,
+        "p99": 18.8,
+        "max": 43
+      },
+      "httpResponse": {
+        "n": 3200,
+        "p50": 0.3,
+        "p95": 3.8,
+        "p99": 11.7,
+        "max": 23.6
+      },
+      "savedToOverlay": {
+        "n": 3200,
+        "p50": 0.1,
+        "p95": 1.5,
+        "p99": 9.3,
+        "max": 36
+      },
+      "server": {
+        "phase": "rate-800",
+        "label": null,
+        "wallMs": 4015,
+        "elu": 0.43,
+        "cpu": {
+          "userPct": 36.4,
+          "systemPct": 10.2
+        },
+        "loopDelayMs": {
+          "p50": 1.07,
+          "p99": 2.77,
+          "max": 9.8
+        },
+        "sqlite": {
+          "calls": 52190,
+          "ms": 832.45,
+          "writeCalls": 25600,
+          "writeMs": 431.8,
+          "commits": 3200,
+          "commitMs": 82.35,
+          "maxMs": 4.11,
+          "slow": []
+        },
+        "http": {
+          "n": 3200,
+          "p50": 0.24,
+          "p95": 0.41,
+          "p99": 0.6,
+          "max": 4.73
+        },
+        "ws": {
+          "sends": 3200,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 183,
+        "heapUsedMb": 31
+      }
+    },
+    {
+      "phase": "rate-1600",
+      "targetRate": 1600,
+      "planned": 6400,
+      "sent": 6400,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3999,
+      "allDeliveredMs": 4007,
+      "drained": true,
+      "achievedRate": 1597,
+      "loaderCpuPct": 61.9,
+      "endToEnd": {
+        "n": 6400,
+        "p50": 2.7,
+        "p95": 33.1,
+        "p99": 47.9,
+        "max": 59.9
+      },
+      "httpResponse": {
+        "n": 6400,
+        "p50": 0.7,
+        "p95": 14,
+        "p99": 27.5,
+        "max": 41.4
+      },
+      "savedToOverlay": {
+        "n": 6400,
+        "p50": 1.5,
+        "p95": 21.9,
+        "p99": 31.7,
+        "max": 37.7
+      },
+      "server": {
+        "phase": "rate-1600",
+        "label": null,
+        "wallMs": 4017,
+        "elu": 0.82,
+        "cpu": {
+          "userPct": 61.32,
+          "systemPct": 20.8
+        },
+        "loopDelayMs": {
+          "p50": 1.03,
+          "p99": 6.32,
+          "max": 17.53
+        },
+        "sqlite": {
+          "calls": 97768,
+          "ms": 1602.39,
+          "writeCalls": 51200,
+          "writeMs": 889.3,
+          "commits": 6400,
+          "commitMs": 178.89,
+          "maxMs": 4.92,
+          "slow": []
+        },
+        "http": {
+          "n": 6400,
+          "p50": 0.23,
+          "p95": 0.43,
+          "p99": 0.78,
+          "max": 6.73
+        },
+        "ws": {
+          "sends": 6400,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 184,
+        "heapUsedMb": 42
+      }
+    },
+    {
+      "phase": "rate-3200",
+      "targetRate": 3200,
+      "planned": 12800,
+      "sent": 12262,
+      "skippedByLoader": 538,
+      "errors": 0,
+      "sendWindowMs": 3999,
+      "allDeliveredMs": 5382,
+      "drained": true,
+      "achievedRate": 2279,
+      "loaderCpuPct": 77.9,
+      "endToEnd": {
+        "n": 12262,
+        "p50": 2406.9,
+        "p95": 3417.1,
+        "p99": 3522.2,
+        "max": 3716.4
+      },
+      "httpResponse": {
+        "n": 12262,
+        "p50": 38.5,
+        "p95": 154.7,
+        "p99": 1178.8,
+        "max": 1503.3
+      },
+      "savedToOverlay": {
+        "n": 12262,
+        "p50": 2357.6,
+        "p95": 3332.8,
+        "p99": 3395.3,
+        "max": 3406.8
+      },
+      "server": {
+        "phase": "rate-3200",
+        "label": null,
+        "wallMs": 5392,
+        "elu": 1,
+        "cpu": {
+          "userPct": 71.59,
+          "systemPct": 25.66
+        },
+        "loopDelayMs": {
+          "p50": 1.01,
+          "p99": 36.9,
+          "max": 156.89
+        },
+        "sqlite": {
+          "calls": 183936,
+          "ms": 2747.12,
+          "writeCalls": 98096,
+          "writeMs": 1639.06,
+          "commits": 12262,
+          "commitMs": 427.85,
+          "maxMs": 8.26,
+          "slow": []
+        },
+        "http": {
+          "n": 12262,
+          "p50": 0.22,
+          "p95": 0.31,
+          "p99": 2.2,
+          "max": 20.05
+        },
+        "ws": {
+          "sends": 12263,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 205,
+        "heapUsedMb": 29
+      }
+    },
+    {
+      "phase": "burst-1000",
+      "events": 1000,
+      "acceptedMs": 341,
+      "allDeliveredMs": 417,
+      "acceptRate": 2928,
+      "deliveredRate": 2397,
+      "loaderCpuPct": 83.4,
+      "endToEnd": {
+        "n": 1000,
+        "p50": 210.7,
+        "p95": 257.8,
+        "p99": 263.8,
+        "max": 269.5
+      },
+      "httpResponse": {
+        "n": 1000,
+        "p50": 8.2,
+        "p95": 32.6,
+        "p99": 44.2,
+        "max": 46.6
+      },
+      "savedToOverlay": {
+        "n": 1000,
+        "p50": 198.2,
+        "p95": 247.9,
+        "p99": 254,
+        "max": 256.5
+      },
+      "server": {
+        "phase": "burst-1000",
+        "label": null,
+        "wallMs": 428,
+        "elu": 0.97,
+        "cpu": {
+          "userPct": 68.04,
+          "systemPct": 24.66
+        },
+        "loopDelayMs": {
+          "p50": 1.04,
+          "p99": 9.96,
+          "max": 12.71
+        },
+        "sqlite": {
+          "calls": 15002,
+          "ms": 225.73,
+          "writeCalls": 8000,
+          "writeMs": 133.52,
+          "commits": 1000,
+          "commitMs": 32.18,
+          "maxMs": 2.06,
+          "slow": []
+        },
+        "http": {
+          "n": 1000,
+          "p50": 0.24,
+          "p95": 0.29,
+          "p99": 0.87,
+          "max": 3.87
+        },
+        "ws": {
+          "sends": 1000,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 206,
+        "heapUsedMb": 32
+      }
+    },
+    {
+      "phase": "burst-5000",
+      "events": 5000,
+      "acceptedMs": 1593,
+      "allDeliveredMs": 2083,
+      "acceptRate": 3139,
+      "deliveredRate": 2401,
+      "loaderCpuPct": 79.8,
+      "endToEnd": {
+        "n": 5000,
+        "p50": 844.2,
+        "p95": 1178.8,
+        "p99": 1213.1,
+        "max": 1222.4
+      },
+      "httpResponse": {
+        "n": 5000,
+        "p50": 8.2,
+        "p95": 23.1,
+        "p99": 29.4,
+        "max": 42.2
+      },
+      "savedToOverlay": {
+        "n": 5000,
+        "p50": 829.2,
+        "p95": 1169.4,
+        "p99": 1204.6,
+        "max": 1210
+      },
+      "server": {
+        "phase": "burst-5000",
+        "label": null,
+        "wallMs": 2093,
+        "elu": 0.99,
+        "cpu": {
+          "userPct": 69.9,
+          "systemPct": 25.36
+        },
+        "loopDelayMs": {
+          "p50": 1.03,
+          "p99": 11.67,
+          "max": 16.4
+        },
+        "sqlite": {
+          "calls": 75002,
+          "ms": 1134.2,
+          "writeCalls": 40000,
+          "writeMs": 688.91,
+          "commits": 5000,
+          "commitMs": 171.34,
+          "maxMs": 7.05,
+          "slow": []
+        },
+        "http": {
+          "n": 5000,
+          "p50": 0.23,
+          "p95": 0.28,
+          "p99": 0.53,
+          "max": 6.64
+        },
+        "ws": {
+          "sends": 5000,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 206,
+        "heapUsedMb": 47
+      }
+    }
+  ],
+  "lagMsByPhase": {
+    "rate-50": {
+      "n": 200,
+      "p50": 1,
+      "p95": 1,
+      "p99": 1,
+      "max": 2
+    },
+    "rate-100": {
+      "n": 400,
+      "p50": 0,
+      "p95": 1,
+      "p99": 1,
+      "max": 3
+    },
+    "rate-200": {
+      "n": 800,
+      "p50": 0,
+      "p95": 1,
+      "p99": 1,
+      "max": 3
+    },
+    "rate-400": {
+      "n": 1600,
+      "p50": 0,
+      "p95": 1,
+      "p99": 1,
+      "max": 2
+    },
+    "rate-800": {
+      "n": 3200,
+      "p50": 0,
+      "p95": 2,
+      "p99": 7,
+      "max": 26
+    },
+    "rate-1600": {
+      "n": 6400,
+      "p50": 2,
+      "p95": 23,
+      "p99": 32,
+      "max": 43
+    },
+    "rate-3200": {
+      "n": 12262,
+      "p50": 2358,
+      "p95": 3333,
+      "p99": 3384,
+      "max": 3407
+    },
+    "burst-1000": {
+      "n": 1000,
+      "p50": 202,
+      "p95": 227,
+      "p99": 233,
+      "max": 234
+    },
+    "burst-5000": {
+      "n": 5000,
+      "p50": 836,
+      "p95": 1173,
+      "p99": 1203,
+      "max": 1209
+    }
+  },
+  "checks": {
+    "events": 30862,
+    "overlayMessages": 30862,
+    "duplicates": 0,
+    "notDone": 0
+  }
+}

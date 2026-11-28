@@ -8,10 +8,10 @@ Tempo stimato: 45 minuti. Serve: accesso SSH al server Umbrel, il repository `um
 
 La CI non pubblica immagini (ADR-029). Per Umbrel serve un'immagine scaricabile dal server. Due strade, **da approvare**:
 
-- **A. GHCR** (come twitch-first-chat): `docker buildx build --platform linux/amd64,linux/arm64 -f deploy/docker/Dockerfile --build-arg VERSION=0.1.0 -t ghcr.io/michaelpiu/streamforge:0.1.0 --push .`, poi rendere il pacchetto leggibile da Umbrel (pubblico, oppure login di Docker sul server).
+- **A. GHCR privato** (preparato nello Sprint 1b, finalizzazione): workflow manuale `release-image.yml` ([GHCR.md](GHCR.md)), poi installazione con un token di sola lettura seguendo [UMBREL_INSTALL.md](UMBREL_INSTALL.md). Il workflow riporta la riga `image:` con il digest dell'indice.
 - **B. Solo locale, senza registro**: copiare il repository sul server Umbrel e costruire lì `docker build -f deploy/docker/Dockerfile -t streamforge:test .`, poi usare `image: streamforge:test` nel compose di prova. Non pubblica nulla, ma non prova il flusso dello store.
 
-Dopo la pubblicazione: `docker buildx imagetools inspect ghcr.io/michaelpiu/streamforge:0.1.0` e copiare il **digest dell'indice** nel compose (`image: …:0.1.0@sha256:…`).
+Con la strada A il digest dell'indice è nel riepilogo del workflow: va copiato nel compose (`image: …:0.1.0@sha256:…`).
 
 ## 1. Pacchetto dell'app (controllo statico, prima di copiarlo nello store)
 

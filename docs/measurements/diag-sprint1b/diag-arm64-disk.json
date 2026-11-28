@@ -1,0 +1,1316 @@
+{
+  "when": "2026-11-28T19:49:48.765Z",
+  "machine": {
+    "platform": "linux",
+    "arch": "arm64",
+    "node": "v26.13.1",
+    "cpus": 2,
+    "cpuModel": "unknown",
+    "ramGb": 8,
+    "dataFs": "ext2/ext3"
+  },
+  "variant": {
+    "dataDir": "/tmp",
+    "serverCpus": null,
+    "loaderAffinity": "0,1",
+    "cpuProfile": true
+  },
+  "phases": [
+    {
+      "phase": "idle",
+      "server": {
+        "phase": "idle",
+        "label": null,
+        "wallMs": 2738,
+        "elu": 0.06,
+        "cpu": {
+          "userPct": 22.16,
+          "systemPct": 5.14
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 1.32,
+          "max": 73.14
+        },
+        "sqlite": {
+          "calls": 59,
+          "ms": 65.04,
+          "writeCalls": 34,
+          "writeMs": 1.23,
+          "commits": 7,
+          "commitMs": 0.45,
+          "maxMs": 60.98,
+          "slow": [
+            {
+              "ms": 61,
+              "sql": "PRAGMA journal_mode = WAL;\n      PRAGMA synchronous = NORMAL"
+            }
+          ]
+        },
+        "http": {
+          "n": 3,
+          "p50": 9.22,
+          "p95": 29.96,
+          "p99": 29.96,
+          "max": 29.96
+        },
+        "ws": {
+          "sends": 1,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 130,
+        "heapUsedMb": 22
+      }
+    },
+    {
+      "phase": "rate-50",
+      "targetRate": 50,
+      "planned": 200,
+      "sent": 200,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3979,
+      "allDeliveredMs": 3987,
+      "drained": true,
+      "achievedRate": 50,
+      "loaderCpuPct": 8.8,
+      "endToEnd": {
+        "n": 200,
+        "p50": 2,
+        "p95": 79.6,
+        "p99": 229,
+        "max": 264.3
+      },
+      "httpResponse": {
+        "n": 200,
+        "p50": 1.7,
+        "p95": 79.3,
+        "p99": 228.9,
+        "max": 254.8
+      },
+      "savedToOverlay": {
+        "n": 200,
+        "p50": 0.2,
+        "p95": 0.9,
+        "p99": 2.5,
+        "max": 27.5
+      },
+      "server": {
+        "phase": "rate-50",
+        "label": null,
+        "wallMs": 3997,
+        "elu": 0.18,
+        "cpu": {
+          "userPct": 8.92,
+          "systemPct": 3.07
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 2.98,
+          "max": 265.68
+        },
+        "sqlite": {
+          "calls": 3370,
+          "ms": 429.36,
+          "writeCalls": 1600,
+          "writeMs": 370.73,
+          "commits": 200,
+          "commitMs": 286.96,
+          "maxMs": 253.64,
+          "slow": [
+            {
+              "ms": 253.6,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 27.2,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21.3,
+              "sql": "COMMIT"
+            }
+          ]
+        },
+        "http": {
+          "n": 200,
+          "p50": 0.94,
+          "p95": 1.59,
+          "p99": 3.1,
+          "max": 255.15
+        },
+        "ws": {
+          "sends": 200,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 139,
+        "heapUsedMb": 27
+      }
+    },
+    {
+      "phase": "rate-100",
+      "targetRate": 100,
+      "planned": 400,
+      "sent": 400,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3990,
+      "allDeliveredMs": 3996,
+      "drained": true,
+      "achievedRate": 100,
+      "loaderCpuPct": 13.1,
+      "endToEnd": {
+        "n": 400,
+        "p50": 1.2,
+        "p95": 3.8,
+        "p99": 16.2,
+        "max": 23.2
+      },
+      "httpResponse": {
+        "n": 400,
+        "p50": 1,
+        "p95": 2.3,
+        "p99": 13.7,
+        "max": 22.5
+      },
+      "savedToOverlay": {
+        "n": 400,
+        "p50": 0.2,
+        "p95": 0.7,
+        "p99": 4.6,
+        "max": 18
+      },
+      "server": {
+        "phase": "rate-100",
+        "label": null,
+        "wallMs": 4006,
+        "elu": 0.19,
+        "cpu": {
+          "userPct": 13.44,
+          "systemPct": 4.72
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 2.95,
+          "max": 24.28
+        },
+        "sqlite": {
+          "calls": 6780,
+          "ms": 334.82,
+          "writeCalls": 3200,
+          "writeMs": 231.12,
+          "commits": 400,
+          "commitMs": 59.82,
+          "maxMs": 21.48,
+          "slow": [
+            {
+              "ms": 21.5,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.4,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            }
+          ]
+        },
+        "http": {
+          "n": 400,
+          "p50": 0.72,
+          "p95": 1.12,
+          "p99": 1.5,
+          "max": 22.18
+        },
+        "ws": {
+          "sends": 400,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 155,
+        "heapUsedMb": 35
+      }
+    },
+    {
+      "phase": "rate-200",
+      "targetRate": 200,
+      "planned": 800,
+      "sent": 800,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3995,
+      "allDeliveredMs": 4001,
+      "drained": true,
+      "achievedRate": 200,
+      "loaderCpuPct": 17.1,
+      "endToEnd": {
+        "n": 800,
+        "p50": 1,
+        "p95": 13.2,
+        "p99": 21.6,
+        "max": 24
+      },
+      "httpResponse": {
+        "n": 800,
+        "p50": 0.8,
+        "p95": 10.5,
+        "p99": 19.3,
+        "max": 23.3
+      },
+      "savedToOverlay": {
+        "n": 800,
+        "p50": 0.2,
+        "p95": 1.6,
+        "p99": 3.1,
+        "max": 21.8
+      },
+      "server": {
+        "phase": "rate-200",
+        "label": null,
+        "wallMs": 4012,
+        "elu": 0.33,
+        "cpu": {
+          "userPct": 20.2,
+          "systemPct": 6.76
+        },
+        "loopDelayMs": {
+          "p50": 1.06,
+          "p99": 2.83,
+          "max": 24.64
+        },
+        "sqlite": {
+          "calls": 13458,
+          "ms": 664.3,
+          "writeCalls": 6400,
+          "writeMs": 476.33,
+          "commits": 800,
+          "commitMs": 243.98,
+          "maxMs": 22.2,
+          "slow": [
+            {
+              "ms": 21.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.2,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.1,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.1,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.8,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 21.8,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.6,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            }
+          ]
+        },
+        "http": {
+          "n": 800,
+          "p50": 0.56,
+          "p95": 0.92,
+          "p99": 14.86,
+          "max": 22.78
+        },
+        "ws": {
+          "sends": 801,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 158,
+        "heapUsedMb": 30
+      }
+    },
+    {
+      "phase": "rate-400",
+      "targetRate": 400,
+      "planned": 1600,
+      "sent": 1600,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3997,
+      "allDeliveredMs": 4015,
+      "drained": true,
+      "achievedRate": 398,
+      "loaderCpuPct": 27.8,
+      "endToEnd": {
+        "n": 1600,
+        "p50": 1,
+        "p95": 20.3,
+        "p99": 25,
+        "max": 30.5
+      },
+      "httpResponse": {
+        "n": 1600,
+        "p50": 0.8,
+        "p95": 15,
+        "p99": 20.2,
+        "max": 23.1
+      },
+      "savedToOverlay": {
+        "n": 1600,
+        "p50": 0.2,
+        "p95": 5.8,
+        "p99": 12.8,
+        "max": 21.9
+      },
+      "server": {
+        "phase": "rate-400",
+        "label": null,
+        "wallMs": 4026,
+        "elu": 0.59,
+        "cpu": {
+          "userPct": 34.55,
+          "systemPct": 12.61
+        },
+        "loopDelayMs": {
+          "p50": 1.16,
+          "p99": 15.67,
+          "max": 24.64
+        },
+        "sqlite": {
+          "calls": 26438,
+          "ms": 1262.12,
+          "writeCalls": 12800,
+          "writeMs": 920.98,
+          "commits": 1600,
+          "commitMs": 348.01,
+          "maxMs": 22.3,
+          "slow": [
+            {
+              "ms": 20.3,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 21.4,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 21.8,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.3,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.4,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.1,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.8,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21.1,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.9,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.1,
+              "sql": "COMMIT"
+            }
+          ]
+        },
+        "http": {
+          "n": 1600,
+          "p50": 0.51,
+          "p95": 0.79,
+          "p99": 1.47,
+          "max": 22.45
+        },
+        "ws": {
+          "sends": 1600,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 189,
+        "heapUsedMb": 50
+      }
+    },
+    {
+      "phase": "rate-800",
+      "targetRate": 800,
+      "planned": 3200,
+      "sent": 3200,
+      "skippedByLoader": 0,
+      "errors": 0,
+      "sendWindowMs": 3999,
+      "allDeliveredMs": 4095,
+      "drained": true,
+      "achievedRate": 781,
+      "loaderCpuPct": 47,
+      "endToEnd": {
+        "n": 3200,
+        "p50": 77.2,
+        "p95": 148.7,
+        "p99": 194.2,
+        "max": 207.6
+      },
+      "httpResponse": {
+        "n": 3200,
+        "p50": 3.6,
+        "p95": 21.2,
+        "p99": 30.6,
+        "max": 42.4
+      },
+      "savedToOverlay": {
+        "n": 3200,
+        "p50": 72.3,
+        "p95": 136.6,
+        "p99": 182.3,
+        "max": 206.7
+      },
+      "server": {
+        "phase": "rate-800",
+        "label": null,
+        "wallMs": 4105,
+        "elu": 0.99,
+        "cpu": {
+          "userPct": 56.94,
+          "systemPct": 18.5
+        },
+        "loopDelayMs": {
+          "p50": 1.17,
+          "p99": 21.84,
+          "max": 29.57
+        },
+        "sqlite": {
+          "calls": 48150,
+          "ms": 2419.08,
+          "writeCalls": 25600,
+          "writeMs": 1858.24,
+          "commits": 3200,
+          "commitMs": 471.25,
+          "maxMs": 22.78,
+          "slow": [
+            {
+              "ms": 21.9,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 22.1,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.6,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 21.8,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.4,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 22.2,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 22.8,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.4,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.5,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.2,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 22.1,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.1,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21.5,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.8,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.1,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 20.4,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 21,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 21.3,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 22.3,
+              "sql": "COMMIT"
+            }
+          ]
+        },
+        "http": {
+          "n": 3200,
+          "p50": 0.45,
+          "p95": 0.71,
+          "p99": 1.61,
+          "max": 23.18
+        },
+        "ws": {
+          "sends": 3200,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 190,
+        "heapUsedMb": 32
+      }
+    },
+    {
+      "phase": "rate-1600",
+      "targetRate": 1600,
+      "planned": 6400,
+      "sent": 6082,
+      "skippedByLoader": 318,
+      "errors": 0,
+      "sendWindowMs": 3999,
+      "allDeliveredMs": 8274,
+      "drained": true,
+      "achievedRate": 735,
+      "loaderCpuPct": 42.4,
+      "endToEnd": {
+        "n": 6082,
+        "p50": 4244.4,
+        "p95": 6656.9,
+        "p99": 7476.4,
+        "max": 7642.6
+      },
+      "httpResponse": {
+        "n": 6082,
+        "p50": 58.3,
+        "p95": 2997.6,
+        "p99": 3578.5,
+        "max": 3690.5
+      },
+      "savedToOverlay": {
+        "n": 6082,
+        "p50": 4166.6,
+        "p95": 4379.3,
+        "p99": 4412.9,
+        "max": 4424.6
+      },
+      "server": {
+        "phase": "rate-1600",
+        "label": null,
+        "wallMs": 8284,
+        "elu": 1,
+        "cpu": {
+          "userPct": 50.63,
+          "systemPct": 18.89
+        },
+        "loopDelayMs": {
+          "p50": 1.01,
+          "p99": 64.03,
+          "max": 159.12
+        },
+        "sqlite": {
+          "calls": 91236,
+          "ms": 5229.66,
+          "writeCalls": 48656,
+          "writeMs": 4186.07,
+          "commits": 6082,
+          "commitMs": 1332.2,
+          "maxMs": 156.85,
+          "slow": [
+            {
+              "ms": 22.5,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.8,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 23.7,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.2,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.2,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.1,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 24.3,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.8,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.2,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.5,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.6,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.5,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.8,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.3,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.9,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 22.3,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.5,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.7,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21.7,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.2,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 32.7,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 33.2,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 34.7,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 30.7,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 24.3,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 64.7,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 30,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 39,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 156.8,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 29,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 20.1,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 20.6,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.1,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.2,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.8,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.4,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.3,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.7,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.1,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 82.5,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.7,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.5,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.6,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.6,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.2,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            }
+          ]
+        },
+        "http": {
+          "n": 6082,
+          "p50": 0.44,
+          "p95": 0.69,
+          "p99": 4.71,
+          "max": 24.84
+        },
+        "ws": {
+          "sends": 6083,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 211,
+        "heapUsedMb": 51
+      }
+    },
+    {
+      "phase": "burst-1000",
+      "events": 1000,
+      "acceptedMs": 698,
+      "allDeliveredMs": 1235,
+      "acceptRate": 1433,
+      "deliveredRate": 810,
+      "loaderCpuPct": 42.2,
+      "endToEnd": {
+        "n": 1000,
+        "p50": 618.9,
+        "p95": 666.2,
+        "p99": 676.3,
+        "max": 702
+      },
+      "httpResponse": {
+        "n": 1000,
+        "p50": 17.7,
+        "p95": 43.3,
+        "p99": 49.9,
+        "max": 58.6
+      },
+      "savedToOverlay": {
+        "n": 1000,
+        "p50": 599.3,
+        "p95": 648.1,
+        "p99": 651.6,
+        "max": 652.4
+      },
+      "server": {
+        "phase": "burst-1000",
+        "label": null,
+        "wallMs": 1246,
+        "elu": 0.99,
+        "cpu": {
+          "userPct": 53.52,
+          "systemPct": 20.01
+        },
+        "loopDelayMs": {
+          "p50": 1.01,
+          "p99": 31.75,
+          "max": 36.63
+        },
+        "sqlite": {
+          "calls": 15002,
+          "ms": 764.38,
+          "writeCalls": 8000,
+          "writeMs": 603.3,
+          "commits": 1000,
+          "commitMs": 192.4,
+          "maxMs": 21.22,
+          "slow": [
+            {
+              "ms": 21.2,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.3,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.5,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.2,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.8,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.7,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 21,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.2,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            }
+          ]
+        },
+        "http": {
+          "n": 1000,
+          "p50": 0.43,
+          "p95": 0.64,
+          "p99": 2.47,
+          "max": 21.65
+        },
+        "ws": {
+          "sends": 1000,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 211,
+        "heapUsedMb": 45
+      }
+    },
+    {
+      "phase": "burst-5000",
+      "events": 5000,
+      "acceptedMs": 4351,
+      "allDeliveredMs": 7074,
+      "acceptRate": 1149,
+      "deliveredRate": 707,
+      "loaderCpuPct": 40.6,
+      "endToEnd": {
+        "n": 5000,
+        "p50": 3192,
+        "p95": 4155.9,
+        "p99": 4177.1,
+        "max": 4207.6
+      },
+      "httpResponse": {
+        "n": 5000,
+        "p50": 19.1,
+        "p95": 45.3,
+        "p99": 62.4,
+        "max": 706.6
+      },
+      "savedToOverlay": {
+        "n": 5000,
+        "p50": 3172.8,
+        "p95": 4140.6,
+        "p99": 4156.1,
+        "max": 4163.2
+      },
+      "server": {
+        "phase": "burst-5000",
+        "label": null,
+        "wallMs": 7085,
+        "elu": 1,
+        "cpu": {
+          "userPct": 48.51,
+          "systemPct": 18.13
+        },
+        "loopDelayMs": {
+          "p50": 1.01,
+          "p99": 36.21,
+          "max": 683.15
+        },
+        "sqlite": {
+          "calls": 75006,
+          "ms": 4612.84,
+          "writeCalls": 40000,
+          "writeMs": 3751.51,
+          "commits": 5000,
+          "commitMs": 1662.7,
+          "maxMs": 667.64,
+          "slow": [
+            {
+              "ms": 21.6,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.6,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 667.6,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.5,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.5,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.6,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.7,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.3,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.3,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 22.4,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.8,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.7,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.5,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 21.8,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.4,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.9,
+              "sql": "COMMIT"
+            },
+            {
+              "ms": 20.2,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.2,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 22.3,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.3,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.5,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.5,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.4,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 20.7,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.6,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.4,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.7,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.2,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 21.8,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 20.3,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 20.9,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21.7,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21.9,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 22,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 21.7,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 21.9,
+              "sql": "UPDATE event_deliveries SET status = 'done', attempts = ?, l"
+            },
+            {
+              "ms": 21.6,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 22.1,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            },
+            {
+              "ms": 20.4,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 20.7,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 21,
+              "sql": "UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = "
+            },
+            {
+              "ms": 21.4,
+              "sql": "UPDATE event_deliveries SET status = 'processing', updated_a"
+            },
+            {
+              "ms": 21.5,
+              "sql": "INSERT INTO overlay_messages (overlay_id, event_id, payload,"
+            }
+          ]
+        },
+        "http": {
+          "n": 5000,
+          "p50": 0.42,
+          "p95": 0.92,
+          "p99": 4.17,
+          "max": 668.17
+        },
+        "ws": {
+          "sends": 5000,
+          "maxBuffered": 0,
+          "sumBuffered": 0,
+          "avgBuffered": 0
+        },
+        "rssMb": 213,
+        "heapUsedMb": 34
+      }
+    }
+  ],
+  "lagMsByPhase": {
+    "rate-50": {
+      "n": 200,
+      "p50": 1,
+      "p95": 2,
+      "p99": 3,
+      "max": 264
+    },
+    "rate-100": {
+      "n": 400,
+      "p50": 1,
+      "p95": 1,
+      "p99": 2,
+      "max": 22
+    },
+    "rate-200": {
+      "n": 800,
+      "p50": 1,
+      "p95": 2,
+      "p99": 15,
+      "max": 23
+    },
+    "rate-400": {
+      "n": 1600,
+      "p50": 1,
+      "p95": 6,
+      "p99": 16,
+      "max": 23
+    },
+    "rate-800": {
+      "n": 3200,
+      "p50": 72,
+      "p95": 137,
+      "p99": 183,
+      "max": 207
+    },
+    "rate-1600": {
+      "n": 6082,
+      "p50": 4167,
+      "p95": 4379,
+      "p99": 4416,
+      "max": 4425
+    },
+    "burst-1000": {
+      "n": 1000,
+      "p50": 600,
+      "p95": 648,
+      "p99": 652,
+      "max": 653
+    },
+    "burst-5000": {
+      "n": 5000,
+      "p50": 3173,
+      "p95": 4141,
+      "p99": 4156,
+      "max": 4164
+    }
+  },
+  "checks": {
+    "events": 18282,
+    "overlayMessages": 18282,
+    "duplicates": 0,
+    "notDone": 0
+  }
+}
