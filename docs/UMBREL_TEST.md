@@ -67,21 +67,30 @@ Da un altro dispositivo in LAN, **in una finestra privata** (senza sessione Umbr
 
 ## 6. Prova end-to-end dentro il container
 
-Le API sono dietro il login di Umbrel, quindi la prova automatica si esegue via SSH:
+Le API sono dietro il login di Umbrel, quindi la prova automatica si esegue via SSH. La password viene chiesta senza mostrarla e non va scritta nel comando:
 
 ```bash
-docker exec -e SF_PASSWORD='<password admin>' michaelpiu-streamforge_web_1 node smoke.mjs
-docker exec -e SF_PASSWORD='<password admin>' michaelpiu-streamforge_web_1 node persistence-check.mjs write /tmp/sf-state.json
+C=michaelpiu-streamforge_web_1
+read -r -p 'Utente StreamForge: ' SF_USERNAME; export SF_USERNAME
+read -rs -p 'Password StreamForge: ' SF_PASSWORD; echo; export SF_PASSWORD
+sudo --preserve-env=SF_USERNAME,SF_PASSWORD docker exec -e SF_USERNAME -e SF_PASSWORD "$C" node smoke.mjs
+sudo --preserve-env=SF_USERNAME,SF_PASSWORD docker exec -e SF_USERNAME -e SF_PASSWORD "$C" node persistence-check.mjs write /data/sf-check.json
 ```
+
+Il file di stato sta in `/data`, così sopravvive anche se il container viene ricreato.
 
 ## 7. Riavvio del container e persistenza
 
 ```bash
-docker restart michaelpiu-streamforge_web_1
-docker exec -e SF_PASSWORD='<password admin>' michaelpiu-streamforge_web_1 node persistence-check.mjs verify /tmp/sf-state.json
+sudo docker restart "$C"
+sudo --preserve-env=SF_USERNAME,SF_PASSWORD docker exec -e SF_USERNAME -e SF_PASSWORD "$C" node persistence-check.mjs verify /data/sf-check.json
 ```
 
-Atteso: "Verifica di persistenza superata" (eventi presenti, solo l'evento perso recuperato, deduplicazione persistente). Ripetere con un riavvio dell'app dalla UI di Umbrel e con un riavvio dell'intero server (il file di stato va scritto in `/data` per sopravvivere: usare `/data/sf-state.json` e cancellarlo dopo).
+Atteso: "Verifica di persistenza superata" (eventi presenti, solo l'evento perso recuperato, deduplicazione persistente). Ripetere con un riavvio dell'app dalla UI di Umbrel e con un riavvio dell'intero server, rieseguendo ogni volta `write` prima del riavvio. Alla fine:
+
+```bash
+sudo docker exec "$C" rm -f /data/sf-check.json; unset SF_PASSWORD SF_USERNAME
+```
 
 ## 8. Arresto pulito e risorse
 

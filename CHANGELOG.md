@@ -4,6 +4,10 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
+### Distribuzione pubblica 0.1.0 (2026-11-28)
+- Repository e immagine GHCR **pubblici** (MIT): pull anonimo verificato su amd64 e arm64, `latest` = stesso digest di `0.1.0`, linter ufficiale Umbrel senza errori ([report](docs/RELEASE_PUBLIC_0.1.0_REPORT.md)). Nessuna pubblicazione su store Umbrel.
+- Guida operativa per l'installazione su Mac Pro 6,1 / amd64: [docs/INSTALL_MACPRO.md](docs/INSTALL_MACPRO.md).
+
 ### Pubblicazione 0.1.0 (2026-11-28)
 - Prima immagine privata su GHCR: `ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170` (linux/amd64, linux/arm64), dal commit `f5aaf4b`. Non è un rilascio pubblico.
 

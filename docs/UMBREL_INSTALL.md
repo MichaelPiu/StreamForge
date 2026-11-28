@@ -1,5 +1,7 @@
 # Installare StreamForge 0.1.0 su Umbrel (manuale, senza store)
 
+> **Per il Mac Pro 6,1 usa la guida operativa [INSTALL_MACPRO.md](INSTALL_MACPRO.md):** solo immagine amd64 per digest, prerequisiti, verifiche, aggiornamento, rollback e disinstallazione in un unico percorso. Questo documento resta il riferimento generale per qualsiasi server Umbrel.
+>
 > **Stato: NON VERIFICATO su un Umbrel reale.** L'immagine è verificata su runner Linux amd64 e arm64. I passi su umbrelOS li deve eseguire il proprietario dell'hardware, annotando i risultati in [UMBREL_TEST.md](UMBREL_TEST.md).
 
 ## Immagine

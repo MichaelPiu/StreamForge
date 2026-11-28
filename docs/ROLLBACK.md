@@ -11,6 +11,8 @@
 
 ## Installazione manuale su Umbrel (0.1.0)
 
+Per il Mac Pro 6,1 i comandi pronti da copiare, con il digest amd64 della 0.1.0, sono in [INSTALL_MACPRO.md](INSTALL_MACPRO.md), sezione 7.
+
 Vale per i due metodi di [UMBREL_INSTALL.md](UMBREL_INSTALL.md). L'immagine è pubblica: riscaricare una versione precedente non richiede credenziali.
 
 | Situazione | Metodo A (app caricata a mano, dati in `~/umbrel/app-data/michaelpiu-streamforge/data`) | Metodo B (container `streamforge`, dati in `~/streamforge/data`) |

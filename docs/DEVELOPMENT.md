@@ -90,6 +90,6 @@ Procedure complete: [UMBREL_TEST.md](UMBREL_TEST.md) e [OBS_TEST.md](OBS_TEST.md
 3. Installare dall'App Store di Umbrel, aprire l'app, accedere con `admin` e la password mostrata da Umbrel.
 4. Creare un overlay, aggiungere l'URL in OBS come Browser Source (1920×1080), inviare un evento di test: deve apparire la card.
 5. Riavviare l'app da Umbrel con OBS aperto: la sorgente deve riconnettersi da sola (verificabile aprendo l'URL con `?debug`).
-6. Prova end-to-end dentro il container, via SSH su Umbrel: `docker exec -e SF_PASSWORD=… michaelpiu-streamforge_web_1 node smoke.mjs`. Dal PC non funziona, perché le API sono dietro il login di Umbrel.
+6. Prova end-to-end dentro il container, via SSH su Umbrel: `sudo --preserve-env=SF_PASSWORD docker exec -e SF_PASSWORD michaelpiu-streamforge_web_1 node smoke.mjs`, con la password letta prima da `read -rs SF_PASSWORD; export SF_PASSWORD` (mai scritta nel comando; vedi [INSTALL_MACPRO.md](INSTALL_MACPRO.md) V3). Dal PC non funziona, perché le API sono dietro il login di Umbrel.
 6b. **Da verificare**: se l'app_proxy di Umbrel preserva `Host` o invia `X-Forwarded-Host`. Il controllo di origine gestisce entrambi i casi con `TRUST_PROXY=uniquelocal` (test automatico con `loopback`), ma il comportamento reale del proxy va confermato: se creare un overlay dalla dashboard dà errore 403 "Origine non ammessa", è questo il punto.
 7. Annotare `docker stats` (RAM/CPU) nel report.
