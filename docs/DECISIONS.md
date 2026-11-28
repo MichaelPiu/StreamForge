@@ -163,6 +163,7 @@ Gli eventi di test servono a collaudare overlay e code. Sono sempre `platform: "
 | **D-06** | Distribuzione iniziale: **repository privato**, successivamente **Umbrel Community App Store** | ADR-017, ADR-029 |
 | **D-08** | Icona preferita: proposta **Scintilla** (`docs/proposals/icon/a-spark.svg`). Non pubblicata | — |
 | **D-09** | Nessuna modifica all'Event Bus per il batching prima delle misure su Umbrel | — |
+| **D-10** | Distribuzione **pubblica** autorizzata (2026-11-28): repository GitHub pubblico, immagine GHCR `0.1.0` pubblica (stesso contenuto già verificato, nessuna ricompilazione), tag `latest` solo se identico a `0.1.0`. **Non** autorizzati: pubblicazione su qualsiasi store Umbrel, Sprint 2 | ADR-017, ADR-034 |
 | **D-07** | Autore dei commit: **MichaelPiu** (indirizzo noreply di GitHub). Approvato nella revisione dello Sprint 1b | — |
 
 L'approvazione comunica anche che "le decisioni architetturali sono state approvate". Le altre proposte dello Sprint 1 (ADR-021 argon2id integrato, ADR-022 npm workspaces, ADR-024 sicurezza dei plugin a strati, ADR-026 token overlay cifrato) sono quindi considerate approvate in blocco; se il responsabile intendeva approvare solo le sei voci sopra, vanno riconfermate singolarmente.
@@ -193,6 +194,23 @@ Workflow `release-image.yml`, solo a mano, solo da `main`; il predefinito è una
 
 ### ADR-033 — Una versione vecchia non si avvia su un database più recente — *Accettata (2026-11-28)*
 Se il database contiene migrazioni sconosciute al codice (rollback dell'immagine), l'avvio si ferma con un messaggio che rimanda a [ROLLBACK.md](ROLLBACK.md), invece di scrivere su uno schema che il codice non conosce. Il rollback dei dati passa dal backup `.sfbak` o dalla copia automatica `pre-migration`.
+
+### ADR-034 — Distribuzione pubblica e installazione manuale su Umbrel — *Accettata (D-10)*
+**Repository:** reso pubblico con la cronologia intatta, dopo un audit di segreti, dati personali, percorsi locali, licenze e CI ([RELEASE_PUBLIC_0.1.0_REPORT.md](RELEASE_PUBLIC_0.1.0_REPORT.md)).
+
+**Immagine:** il pacchetto GHCR è reso pubblico dalle impostazioni GitHub. L'API non lo permette, quindi lo fa il responsabile. Per GHCR non si torna più a privato.
+
+**Tag e verifiche:**
+- `latest` è una copia byte per byte del manifest di `0.1.0` (`promote-latest.yml`);
+- i pacchetti Umbrel usano sempre `tag@digest`;
+- `release-image.yml` verifica ora la visibilità **dichiarata** (public o private);
+- `verify-public.yml` verifica senza credenziali sorgenti, immagine e pacchetto Umbrel, con il linter ufficiale.
+
+**Installazione su Umbrel, finché lo store non è autorizzato:**
+- **Metodo A:** pacchetto caricato a mano nella cartella dello store ufficiale sul server e installato con `umbreld client`, secondo la procedura di prova documentata da Umbrel;
+- **Metodo B:** `docker run` con `SETUP_TOKEN`.
+
+Il pacchetto è stato spostato in `deploy/umbrel/michaelpiu-streamforge/`, perché il nome della cartella deve coincidere con l'id.
 
 ### ADR-031 — Recupero completo degli eventi persi — *Accettata (correzione)*
 Alla riconnessione l'overlay riceve **tutti** gli eventi persi entro la finestra di replay (5 minuti), letti a pagine da 500, con un limite di sicurezza di 20.000. Prima ne riceveva al massimo 100 e il resto andava perso: bug trovato in questo sprint e coperto da un test. **Da decidere con l'Alert Engine**: l'overlay attuale mostra gli eventi in fila, 5 secondi ciascuno, quindi un recupero di centinaia di eventi produce una coda molto lunga. Il protocollo li consegna tutti; la politica di visualizzazione (raggruppare, saltare, limitare) è una scelta del futuro Alert Engine, non di questo sprint.

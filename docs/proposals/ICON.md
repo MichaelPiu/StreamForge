@@ -41,5 +41,5 @@ Tutte e tre:
 
 1. Rifinire la proposta scelta, se servono modifiche di colore o forma.
 2. Copiarla come `michaelpiu-streamforge/icon.svg` nello store. È una pubblicazione: serve approvazione.
-3. In `deploy/umbrel/streamforge/umbrel-app.yml` aggiungere `icon: <URL>`.
+3. Fatto nel rilascio pubblico 0.1.0: `assets/icon.svg`, collegata in `deploy/umbrel/michaelpiu-streamforge/umbrel-app.yml`.
 4. Facoltativo: le immagini della galleria (in passato 1440 × 900 PNG), fatte con screenshot reali della dashboard.

@@ -2,7 +2,44 @@
 
 Piattaforma self-hosted per streamer (automazioni, alert, overlay e integrazioni), installabile su Umbrel OS.
 
-**Stato: Sprint 1b (verifica delle fondamenta) in revisione.** Ci sono le fondamenta: login, Event Bus persistente, dashboard live, overlay per OBS che si riconnette e recupera gli eventi persi, cifratura dei segreti con recovery key, backup cifrati e ripristino. **Nessuna integrazione con piattaforme di streaming è ancora disponibile**, e nessuna viene simulata. Installazione su Umbrel e prova in OBS Studio **non ancora verificate**: vedi [docs/sprints/SPRINT_1B_REPORT.md](docs/sprints/SPRINT_1B_REPORT.md).
+**Versione 0.1.0: prima versione, solo le fondamenta.** Login, Event Bus persistente, dashboard live, overlay per OBS che si riconnette e recupera gli eventi persi, cifratura dei segreti con recovery key, backup cifrati e ripristino. **Nessuna integrazione con piattaforme di streaming è ancora disponibile** (Twitch, YouTube, Kick arriveranno nelle versioni successive), e nessuna viene simulata: per provare l'overlay c'è "Invia evento di test". Installazione su un Umbrel reale e prova in OBS Studio sono in corso di verifica.
+
+## Installazione
+
+Immagine Docker pubblica, multi-arch (`linux/amd64` e `linux/arm64`): nessun login e nessuna compilazione.
+
+```
+ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+```
+
+| Dove | Come |
+|---|---|
+| **Umbrel** | [docs/UMBREL_INSTALL.md](docs/UMBREL_INSTALL.md): installazione manuale (StreamForge non è ancora in nessuno store) |
+| **Qualsiasi server con Docker** | vedi sotto |
+
+```bash
+mkdir -p streamforge-data && sudo chown 1000:1000 streamforge-data
+SETUP_TOKEN=$(openssl rand -hex 16); echo "Codice di configurazione: $SETUP_TOKEN"
+docker run -d --name streamforge --restart unless-stopped --init -p 3990:3990 \
+  -v "$PWD/streamforge-data:/data" -e SETUP_TOKEN="$SETUP_TOKEN" \
+  ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+```
+
+Poi:
+1. apri `http://<indirizzo-del-server>:3990`;
+2. crea l'account amministratore inserendo il codice di configurazione;
+3. vai in **Sicurezza dati**: crea e salva la recovery key, poi scarica un backup.
+
+In alternativa a `docker run`: [deploy/docker-compose.yml](deploy/docker-compose.yml).
+
+La porta 3990 è pensata per la **rete locale**: non inoltrarla dal router verso Internet.
+
+| Operazione | Come |
+|---|---|
+| Aggiornare | scarica un backup, `docker rm -f streamforge`, rilancia `docker run` con il nuovo `tag@digest`; i dati restano in `streamforge-data` |
+| Tornare indietro | [docs/ROLLBACK.md](docs/ROLLBACK.md) |
+| Disinstallare | `docker rm -f streamforge`, poi, solo se vuoi cancellare i dati, rimuovi la cartella `streamforge-data` (**irreversibile**: prima scarica un backup) |
+| Versioni e digest | [docs/GHCR.md](docs/GHCR.md) |
 
 ## Avvio rapido (sviluppo)
 
@@ -43,7 +80,8 @@ apps/server      backend Node.js (Core, moduli, API, overlay gateway)
 apps/dashboard   interfaccia web (React + Vite + Tailwind)
 apps/overlay     runtime della Browser Source di OBS (TypeScript, ~4 KB compressi)
 packages/shared  tipi condivisi (eventi, protocollo overlay, DTO)
-deploy/          Dockerfile multi-arch, compose standalone, pacchetto Umbrel
+deploy/          Dockerfile multi-arch, compose standalone, pacchetto Umbrel (michaelpiu-streamforge)
+assets/          icona dell'app
 docs/            architettura, decisioni, sicurezza, roadmap, report degli sprint
 ```
 
@@ -51,13 +89,15 @@ docs/            architettura, decisioni, sicurezza, roadmap, report degli sprin
 
 | Documento | Contenuto |
 |---|---|
-| [docs/sprints/SPRINT_1B_REPORT.md](docs/sprints/SPRINT_1B_REPORT.md) | **Report dello Sprint 1b**: stato verificato di ogni requisito |
+| [docs/RELEASE_PUBLIC_0.1.0_REPORT.md](docs/RELEASE_PUBLIC_0.1.0_REPORT.md) | **Rilascio pubblico 0.1.0**: verifiche anonime, digest, stato |
+| [docs/UMBREL_INSTALL.md](docs/UMBREL_INSTALL.md) · [docs/ROLLBACK.md](docs/ROLLBACK.md) | Installazione su Umbrel, aggiornamento, disinstallazione, rollback |
+| [docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md](docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md) · [docs/sprints/SPRINT_1B_REPORT.md](docs/sprints/SPRINT_1B_REPORT.md) | Report dello Sprint 1b |
 | [docs/sprints/SPRINT_1_REPORT.md](docs/sprints/SPRINT_1_REPORT.md) | Report dello Sprint 1 |
 | [docs/UMBREL_TEST.md](docs/UMBREL_TEST.md) · [docs/OBS_TEST.md](docs/OBS_TEST.md) | Procedure manuali di verifica su Umbrel e in OBS Studio |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Inventario delle dipendenze e delle licenze (generato) |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Guida per sviluppatori: configurazione, moduli, come aggiungere un'integrazione |
 | [docs/PROJECT_ARCHITECTURE.md](docs/PROJECT_ARCHITECTURE.md) | Architettura, componenti, stack |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decisioni ufficiali D-01…D-06 e registro ADR-001 → ADR-031 |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decisioni ufficiali D-01…D-09 e registro ADR-001 → ADR-034 |
 | [docs/SECURITY_PLAN.md](docs/SECURITY_PLAN.md) | Modello delle minacce e controlli |
 | [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md) | Schema, migrazioni implementate |
 | [docs/API_INTEGRATIONS.md](docs/API_INTEGRATIONS.md) | Piattaforme: auth, eventi, limiti |

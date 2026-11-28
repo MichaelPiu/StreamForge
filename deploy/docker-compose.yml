@@ -1,18 +1,24 @@
-# Installazione standalone (fuori da Umbrel): docker compose -f deploy/docker-compose.yml up -d
-# Poi apri http://<indirizzo-server>:3990 e crea l'account amministratore.
+# Installazione con Docker Compose (qualsiasi server Docker, fuori dallo store Umbrel):
+#
+#   SETUP_TOKEN=$(openssl rand -hex 16) docker compose -f deploy/docker-compose.yml up -d
+#
+# Poi apri http://<indirizzo-server>:3990 e crea l'account amministratore inserendo il
+# SETUP_TOKEN: senza, chiunque nella rete potrebbe creare l'account prima di te.
+# Immagine pubblica, multi-arch, fissata per digest: nessun login e nessuna compilazione.
 services:
   streamforge:
-    build:
-      context: ..
-      dockerfile: deploy/docker/Dockerfile
-    image: streamforge:local
+    image: ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+    # Per compilare dai sorgenti invece di scaricare l'immagine:
+    # build:
+    #   context: ..
+    #   dockerfile: deploy/docker/Dockerfile
     init: true
     restart: unless-stopped
     stop_grace_period: 10s
     ports:
+      # Solo la rete locale: non inoltrare questa porta dal router verso Internet.
       - "3990:3990"
     environment:
-      # Facoltativo: se impostato, la configurazione iniziale richiede questo codice.
       SETUP_TOKEN: ${SETUP_TOKEN:-}
       LOG_LEVEL: info
     volumes:

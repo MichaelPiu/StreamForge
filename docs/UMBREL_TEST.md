@@ -4,16 +4,12 @@
 
 Tempo stimato: 45 minuti. Serve: accesso SSH al server Umbrel, il repository `umbrel-store-michaelpiu`, un PC in LAN con OBS (per il punto 9 vedi anche [OBS_TEST.md](OBS_TEST.md)).
 
-## 0. Prerequisito: un'immagine pubblicata
+## 0. Prerequisito: l'immagine pubblica
 
-> 0.1.0 è pubblicata, privata: `ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`. Per la prova fuori dallo store (l'unica autorizzata ora) segui [UMBREL_INSTALL.md](UMBREL_INSTALL.md) e usa `streamforge-test` come nome del container.
+`ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170` è pubblica: nessun token, nessuna compilazione. Installazione: [UMBREL_INSTALL.md](UMBREL_INSTALL.md).
 
-La CI non pubblica immagini (ADR-029). Per Umbrel serve un'immagine scaricabile dal server. Due strade, **da approvare**:
-
-- **A. GHCR privato** (preparato nello Sprint 1b, finalizzazione): workflow manuale `release-image.yml` ([GHCR.md](GHCR.md)), poi installazione con un token di sola lettura seguendo [UMBREL_INSTALL.md](UMBREL_INSTALL.md). Il workflow riporta la riga `image:` con il digest dell'indice.
-- **B. Solo locale, senza registro**: copiare il repository sul server Umbrel e costruire lì `docker build -f deploy/docker/Dockerfile -t streamforge:test .`, poi usare `image: streamforge:test` nel compose di prova. Non pubblica nulla, ma non prova il flusso dello store.
-
-Con la strada A il digest dell'indice è nel riepilogo del workflow: va copiato nel compose (`image: …:0.1.0@sha256:…`).
+- **Metodo A** (app caricata a mano, con app_proxy e login di Umbrel): valgono tutti i punti di questo documento, con i nomi indicati.
+- **Metodo B** (container semplice): usa `streamforge` al posto di `michaelpiu-streamforge_web_1` e `~/streamforge/data` come cartella dati; salta i punti 3 e 5 (app_proxy e login di Umbrel).
 
 ## 1. Pacchetto dell'app (controllo statico, prima di copiarlo nello store)
 
@@ -21,14 +17,14 @@ Con la strada A il digest dell'indice è nel riepilogo del workflow: va copiato 
 |---|---|---|
 | `umbrel-app.yml`: `manifestVersion: 1`, `id: michaelpiu-streamforge`, `port: 3990` | Uguali allo schema di `michaelpiu-twitch-first-chat`, che funziona sullo stesso store | ☐ |
 | `storage.dataRoot: data` e cartella `data/.gitkeep` nel pacchetto | Presenti (aggiunte nello Sprint 1b dopo il confronto con twitch-first-chat) | ☐ |
-| `icon` | **Manca**: serve un'icona prima della pubblicazione sullo store | ☐ |
+| `icon` | URL di `assets/icon.svg` (Scintilla), raggiungibile senza login | ☐ |
 | `docker-compose.yml`: `APP_HOST: michaelpiu-streamforge_web_1`, `APP_PORT: 3990` | Il nome container deve corrispondere a `<id>_web_1` | ☐ |
 | `PROXY_AUTH_WHITELIST: "/overlay/*,/overlay-assets/*,/ws/overlay"` | Solo le rotte dell'overlay sono senza login di Umbrel | ☐ |
 | `image:` con digest | Sì, dopo il punto 0 | ☐ |
 
 ## 2. Installazione
 
-1. Copiare `deploy/umbrel/streamforge/` nello store come `michaelpiu-streamforge/`, commit e push.
+1. Installazione: [UMBREL_INSTALL.md](UMBREL_INSTALL.md), Metodo A (pacchetto `deploy/umbrel/michaelpiu-streamforge/` caricato a mano). Lo store pubblico non è autorizzato.
 2. Umbrel → App Store → store MichaelPiu → StreamForge → Installa.
 3. Annotare: versione di umbrelOS (Impostazioni → Informazioni), architettura (`uname -m` via SSH), tempo di installazione.
 

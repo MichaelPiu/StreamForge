@@ -1,0 +1,45 @@
+manifestVersion: 1
+id: michaelpiu-streamforge
+# I dati dell'app (database e chiavi) stanno in ${APP_DATA_DIR}/data: Umbrel può spostarli
+# su un disco esterno (umbrelOS 2.0) e li include nei suoi backup.
+storage:
+  dataRoot: data
+category: media
+name: StreamForge
+version: "0.1.0"
+tagline: Self-hosted streaming automation, alerts and overlays
+# Community App Store: l'icona è un URL (lo store ufficiale la ospita altrove).
+icon: https://raw.githubusercontent.com/MichaelPiu/StreamForge/main/assets/icon.svg
+description: >-
+  First run: sign in with username "admin" and the password shown by Umbrel,
+  then open "Data security" to create and save your recovery key. Without it,
+  an encrypted backup cannot be restored on another server.
+
+
+  StreamForge is a self-hosted platform for streamers: an event engine,
+  alert overlays for OBS and (in future releases) automations and
+  integrations with Twitch, YouTube, Kick, OBS and more.
+
+
+  This is an early release (0.1.0) with the foundation only: sign-in, a
+  persistent event bus, a live dashboard, an OBS overlay that reconnects
+  automatically and recovers missed events, encrypted secrets with a recovery
+  key, and encrypted backups. No streaming platform integration is available
+  yet: use "Send test event" to try the overlay.
+
+
+  OBS reaches the overlay URL without the Umbrel login (only the overlay
+  routes are excluded, and they are protected by a 256-bit revocable token).
+releaseNotes: ""
+developer: MichaelPiu
+website: https://github.com/MichaelPiu/StreamForge
+dependencies: []
+repo: https://github.com/MichaelPiu/StreamForge
+support: https://github.com/MichaelPiu/StreamForge/issues
+port: 3990
+gallery: []
+path: ""
+defaultUsername: "admin"
+deterministicPassword: true
+submitter: MichaelPiu
+submission: https://github.com/MichaelPiu/StreamForge

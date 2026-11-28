@@ -1,0 +1,73 @@
+name: Tag latest (senza ricompilare)
+
+# Solo a mano. Aggiunge il tag `latest` a una versione GIÀ pubblicata e verificata, copiando
+# byte per byte il suo manifest multi-arch: nessuna build, nessuna modifica all'immagine,
+# stesso digest per costruzione (verificato prima e dopo).
+# Rifiuta di spostare `latest` se punta già a un digest diverso: serve una decisione esplicita.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versione già pubblicata (es. 0.1.0)"
+        required: true
+        type: string
+      digest:
+        description: "Digest atteso dell'indice multi-arch della versione (sha256:...)"
+        required: true
+        type: string
+      confirm:
+        description: "Scrivi esattamente: LATEST <versione>"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-image
+  cancel-in-progress: false
+
+jobs:
+  latest:
+    name: latest → ${{ inputs.version }}
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    env:
+      REPO: michaelpiu/streamforge
+      VERSION: ${{ inputs.version }}
+      DIGEST: ${{ inputs.digest }}
+      CONFIRM: ${{ inputs.confirm }}
+    steps:
+      - name: Parametri
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Versione stabile non valida: $VERSION"; exit 1; }
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Digest non valido"; exit 1; }
+          [ "$CONFIRM" = "LATEST $VERSION" ] || { echo "::error::Conferma errata: scrivi LATEST $VERSION"; exit 1; }
+      - name: Copia del manifest della versione su latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TOKEN=$(curl -fsS -u "${{ github.actor }}:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:$REPO:pull,push" | jq -r .token)
+          echo "::add-mask::$TOKEN"
+          ACCEPT='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json'
+          get() { curl -fsS -D "$2" -o "$3" -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" "https://ghcr.io/v2/$REPO/manifests/$1"; }
+          get "$VERSION" /tmp/h.txt /tmp/manifest.json
+          GOT="sha256:$(sha256sum /tmp/manifest.json | cut -d' ' -f1)"
+          TYPE=$(grep -i '^content-type:' /tmp/h.txt | cut -d' ' -f2- | tr -d '\r')
+          [ "$GOT" = "$DIGEST" ] || { echo "::error::$VERSION ha digest $GOT, non $DIGEST"; exit 1; }
+          PLATFORMS=$(jq -r '[.manifests[] | select(.platform.os=="linux") | "\(.platform.os)/\(.platform.architecture)"] | sort | join(",")' /tmp/manifest.json)
+          [ "$PLATFORMS" = "linux/amd64,linux/arm64" ] || { echo "::error::Piattaforme inattese: $PLATFORMS"; exit 1; }
+          CUR=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" "https://ghcr.io/v2/$REPO/manifests/latest")
+          if [ "$CUR" = "200" ]; then
+            get latest /tmp/hl.txt /tmp/latest.json
+            OLD="sha256:$(sha256sum /tmp/latest.json | cut -d' ' -f1)"
+            if [ "$OLD" = "$DIGEST" ]; then echo "latest punta già a $DIGEST: niente da fare" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+            echo "::error::latest punta a $OLD: non lo sposto senza un'autorizzazione esplicita"; exit 1
+          fi
+          curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: $TYPE" --data-binary @/tmp/manifest.json "https://ghcr.io/v2/$REPO/manifests/latest"
+          get latest /tmp/hl.txt /tmp/latest.json
+          NEW="sha256:$(sha256sum /tmp/latest.json | cut -d' ' -f1)"
+          [ "$NEW" = "$DIGEST" ] || { echo "::error::latest ha digest $NEW, atteso $DIGEST"; exit 1; }
+          { echo "### latest → $VERSION"; echo "Digest dell'indice: \`$NEW\` (identico a $VERSION)"; echo "Piattaforme: $PLATFORMS"; } >> "$GITHUB_STEP_SUMMARY"

@@ -1,79 +1,45 @@
-# Installare StreamForge 0.1.0 su Umbrel (immagine privata)
+# Installare StreamForge 0.1.0 su Umbrel (manuale, senza store)
 
-> **Stato: NON VERIFICATO.** Nessuno ha ancora eseguito queste istruzioni su un Umbrel reale. Le deve eseguire il proprietario dell'hardware, annotando i risultati in [UMBREL_TEST.md](UMBREL_TEST.md).
+> **Stato: NON VERIFICATO su un Umbrel reale.** L'immagine è verificata su runner Linux amd64 e arm64. I passi su umbrelOS li deve eseguire il proprietario dell'hardware, annotando i risultati in [UMBREL_TEST.md](UMBREL_TEST.md).
 
-## Immagine da installare
+## Immagine
 
-Pubblicata il 2026-11-28, privata. Dettagli in [GHCR.md](GHCR.md).
+Pubblica, nessun login e nessuna compilazione necessari. Docker sceglie da solo l'architettura giusta: su un Mac Pro 6,1 (Intel Xeon) scarica `linux/amd64`.
 
-```
-ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
-```
+| | Valore |
+|---|---|
+| Tag + digest da usare | `ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170` |
+| linux/amd64 (Mac Pro 6,1, PC Intel/AMD) | `sha256:2f2059573d9864a949e612eeb00ef16a5f135da4ebe0a4cfc13aaf6a87867939` |
+| linux/arm64 (Raspberry Pi 4/5, Umbrel Home ARM) | `sha256:e4ca6d1c905e528dc8f7c9aa4f1a0e819d015cd7e4360fdb84779370cf0778f8` |
 
-## Strada autorizzata ora: prova via SSH, fuori dallo store
+## Quale metodo usare
 
-L'inserimento nello **store pubblico** Umbrel **non è autorizzato**. Per la prova si avvia quindi il container direttamente sul server Umbrel via SSH: l'app non compare nel launcher di Umbrel e non passa per l'app_proxy.
+| | **Metodo A (consigliato): app Umbrel caricata a mano** | **Metodo B: container Docker semplice** |
+|---|---|---|
+| Come | Il pacchetto dell'app viene copiato nella cartella dello store di Umbrel sul tuo server e installato con `umbreld`. È la procedura di prova documentata da Umbrel ([umbrel-apps, skill umbrel-test-app](https://github.com/getumbrel/umbrel-apps/tree/master/.agents/skills/umbrel-test-app)) | `docker run` via SSH, fuori dalla gestione di Umbrel |
+| Nella home di Umbrel | sì, con icona | no |
+| Login di Umbrel davanti alla dashboard | sì | no: solo il login di StreamForge |
+| Dati | `~/umbrel/app-data/michaelpiu-streamforge/data`, inclusi nei backup di Umbrel | `~/streamforge/data` |
+| Pubblica qualcosa? | no: niente store pubblico, il pacchetto resta solo sul tuo server | no |
+| Limiti | aggiornamenti solo a mano (stesso procedimento); un aggiornamento dello store ufficiale potrebbe rimuovere il pacchetto copiato, ma non l'app installata né i suoi dati (**da verificare**) | Umbrel non lo conosce: va gestito con i comandi Docker |
 
-**Cosa verifica:**
-- l'immagine sull'hardware reale (architettura, RAM, disco);
-- dashboard, persistenza e WebSocket;
-- OBS in LAN.
+Entrambi i metodi espongono una sola porta (3990), **solo in rete locale**. Non inoltrare la porta 3990 dal router verso Internet.
 
-**Cosa NON verifica:**
-- l'installazione dallo store;
-- il login di Umbrel davanti all'app e la whitelist dell'app_proxy.
+## Prima di tutto (entrambi i metodi)
 
-Queste due parti restano da fare quando lo store sarà autorizzato (sezione "Più avanti" in fondo).
-
-Tempo: circa 20 minuti.
-
-Ti servono:
-- l'accesso SSH a Umbrel: utente `umbrel`, con la password di Umbrel;
-- l'account GitHub `MichaelPiu`, per creare il token.
-
-### 1. Crea un token temporaneo di sola lettura (sul PC)
-
-1. GitHub → foto profilo → **Settings** → **Developer settings** → **Personal access tokens** → **Tokens (classic)** → **Generate new token (classic)**.
-2. Compila:
-   - Note: `StreamForge Umbrel pull`
-   - Expiration: **7 days**
-   - Scope: spunta **solo** `read:packages`. Nient'altro: niente `repo`, niente `write:packages`.
-3. **Generate token**, poi copia il token (inizia con `ghp_`). Non salvarlo in nessun file.
-
-### 2. Scarica l'immagine su Umbrel e togli subito il token
+Dal Mac o PC con cui gestisci Umbrel:
 
 ```bash
 ssh umbrel@umbrel.local
 ```
 
-Accedi a GHCR. Il comando chiede il token senza mostrarlo e senza lasciarlo nella cronologia:
+La password è quella di Umbrel. Se `umbrel.local` non risponde, usa l'indirizzo IP di Umbrel, che trovi nel router o in Umbrel → Impostazioni.
 
-```bash
-read -rs GHCR_TOKEN && echo "$GHCR_TOKEN" | sudo docker login ghcr.io -u MichaelPiu --password-stdin; unset GHCR_TOKEN
-```
-
-Incolla il token e premi Invio: deve comparire `Login Succeeded`. Poi scarica l'immagine:
-
-```bash
-sudo docker pull ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
-```
-
-Subito dopo togli il token da Umbrel:
-
-```bash
-sudo docker logout ghcr.io
-```
-
-Controlla l'architettura. Deve corrispondere: `aarch64` → `arm64`, `x86_64` → `amd64`.
+Controlla l'architettura: sul Mac Pro 6,1 deve rispondere `x86_64`.
 
 ```bash
 uname -m
-sudo docker image inspect ghcr.io/michaelpiu/streamforge@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170 --format '{{.Architecture}}'
 ```
-
-Su GitHub puoi eliminare il token, oppure lasciarlo scadere: non serve più, perché l'immagine resta sul disco.
-
-### 3. Avvia StreamForge
 
 Controlla che la porta 3990 sia libera. Il comando non deve stampare nulla:
 
@@ -81,61 +47,177 @@ Controlla che la porta 3990 sia libera. Il comando non deve stampare nulla:
 sudo ss -ltnp | grep ':3990 '
 ```
 
-Crea la cartella dati. È di proprietà dell'utente 1000, lo stesso del container:
+Scarica l'immagine. Non serve nessun login e il comando deve terminare con `Status: Downloaded…`:
 
 ```bash
-mkdir -p ~/streamforge-test/data && sudo chown 1000:1000 ~/streamforge-test/data && sudo chmod 700 ~/streamforge-test/data
+sudo docker pull ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
 ```
 
-Scegli una password di amministratore. Il comando la chiede senza mostrarla e serve solo al primo avvio:
+Verifica l'architettura scaricata, che sul Mac Pro deve essere `amd64`:
 
 ```bash
-read -rs SF_PW && sudo docker run -d --name streamforge-test --restart unless-stopped --init \
-  --user 1000:1000 --stop-timeout 10 -p 3990:3990 \
-  -v ~/streamforge-test/data:/data -e ADMIN_PASSWORD="$SF_PW" \
-  ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170; unset SF_PW
+sudo docker image inspect ghcr.io/michaelpiu/streamforge@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170 --format '{{.Architecture}}'
 ```
 
-Controlla che sia partito. Entro 30 s deve risultare `healthy` e il log deve dire "StreamForge in ascolto":
+## Metodo A: app Umbrel caricata a mano (consigliato)
+
+### A1. Scarica il pacchetto dell'app sul server Umbrel
+
+Sempre via SSH:
 
 ```bash
-sudo docker ps --filter name=streamforge-test
-sudo docker logs streamforge-test
+cd ~ && rm -rf streamforge-src && git clone --depth 1 https://github.com/MichaelPiu/StreamForge.git streamforge-src
+ls streamforge-src/deploy/umbrel/michaelpiu-streamforge
 ```
 
-Nota sulla password: resta visibile nella configurazione del container (`docker inspect`), quindi la può leggere solo chi ha accesso root a Umbrel. Dopo il primo avvio non viene più letta, perché l'account esiste già.
+Devi vedere `data`, `docker-compose.yml` e `umbrel-app.yml`.
 
-### 4. Primo accesso
+Se `git` non è disponibile, scarica l'archivio:
 
-1. Da un PC in LAN apri `http://umbrel.local:3990`. Se non funziona, usa l'indirizzo IP di Umbrel.
-2. Accedi con `admin` e la password scelta.
+```bash
+cd ~ && rm -rf streamforge-src && mkdir streamforge-src && curl -fsSL https://github.com/MichaelPiu/StreamForge/archive/refs/heads/main.tar.gz | tar -xz -C streamforge-src --strip-components=1
+```
+
+### A2. Copialo nella cartella dello store di Umbrel
+
+Trova la cartella dello store ufficiale. Il nome finisce con un codice che cambia da server a server:
+
+```bash
+ls ~/umbrel/app-stores/
+```
+
+Cerca la riga che inizia con `getumbrel-umbrel-apps-github-`, poi copia il pacchetto lì dentro:
+
+```bash
+STORE=$(ls -d ~/umbrel/app-stores/getumbrel-umbrel-apps-github-* | head -1) && echo "$STORE"
+rsync -a --delete --exclude=".gitkeep" ~/streamforge-src/deploy/umbrel/michaelpiu-streamforge/ "$STORE/michaelpiu-streamforge/"
+mkdir -p "$STORE/michaelpiu-streamforge/data"
+```
+
+Controlla che Umbrel veda l'app. Il comando deve stampare almeno una riga con `michaelpiu-streamforge`:
+
+```bash
+sudo umbreld client appStore.registry.query | grep -o 'michaelpiu-streamforge' | head -1
+```
+
+### A3. Installa
+
+```bash
+sudo umbreld client apps.install.mutate --appId michaelpiu-streamforge
+sudo umbreld client apps.state.query --appId michaelpiu-streamforge
+```
+
+Ripeti il secondo comando finché lo stato è `ready`, in genere entro un minuto.
+
+### A4. Apri l'app
+
+1. Nella home di Umbrel compare **StreamForge** con l'icona Scintilla. Aprila.
+2. Umbrel mostra utente (`admin`) e password: accedi con quelli.
 3. Vai subito in **Sicurezza dati** → **Genera la recovery key** → salvala → **conferma**.
-4. Vai in **Sicurezza dati** → **Scarica backup** e conserva il file fuori da Umbrel.
+4. Sempre in **Sicurezza dati** → **Scarica backup**, e conserva il file fuori da Umbrel.
 
-### 5. Verifiche
+L'indirizzo diretto è `http://umbrel.local:3990`. L'URL dell'overlay per OBS (`http://umbrel.local:3990/overlay/…`) funziona senza il login di Umbrel; la dashboard invece no.
 
-Esegui le verifiche e annota i risultati:
-
-- **[UMBREL_TEST.md](UMBREL_TEST.md):** usa il nome `streamforge-test` al posto di `michaelpiu-streamforge_web_1`, e `~/streamforge-test/data` come cartella dati. Salta i punti che riguardano app_proxy e login di Umbrel (punti 3 e 5): vanno rifatti con lo store.
-- **[OBS_TEST.md](OBS_TEST.md):** usa l'URL dell'overlay mostrato dalla dashboard (`http://umbrel.local:3990/overlay/…`).
-
-### 6. Fermare o togliere la prova
+### A5. Comandi utili
 
 ```bash
-sudo docker stop streamforge-test        # ferma (i dati restano)
-sudo docker start streamforge-test       # riavvia
-sudo docker rm -f streamforge-test       # rimuove il container (i dati in ~/streamforge-test restano)
+sudo umbreld client apps.restart.mutate --appId michaelpiu-streamforge   # riavvio
+sudo umbreld client apps.logs.query --appId michaelpiu-streamforge       # log
+sudo umbreld client apps.stop.mutate --appId michaelpiu-streamforge      # stop
+sudo umbreld client apps.start.mutate --appId michaelpiu-streamforge     # start
 ```
 
-Per tornare a una versione precedente, o in caso di problemi, vedi [ROLLBACK.md](ROLLBACK.md).
+**Se A2 o A3 non funzionano** (per esempio `umbreld client` non esiste sulla tua versione di umbrelOS, o l'app non compare nel registro): annota il messaggio esatto e usa il Metodo B.
 
-## Più avanti: installazione dallo store (NON autorizzata ora)
+## Metodo B: container Docker semplice
 
-Quando lo store sarà autorizzato, la procedura è:
-1. copiare `deploy/umbrel/streamforge/` nello store come `michaelpiu-streamforge/`, dove la riga `image:` ha già il digest;
-2. eseguire `git grep -n ghp_`, che non deve trovare nulla;
-3. commit, push e installazione dallo store.
+### B1. Crea la cartella dati
 
-Il token serve al momento dell'installazione: ripeti i punti 1–2 senza il `docker logout` finale, installa, poi esegui il logout.
+È di proprietà dell'utente 1000, lo stesso del container:
 
-**Non verificato:** se umbreld usa il login di Docker per scaricare le immagini. Se l'installazione fallisce con `unauthorized` o `denied`, annota il messaggio esatto e non rendere pubblica l'immagine per aggirarlo.
+```bash
+mkdir -p ~/streamforge/data && sudo chown 1000:1000 ~/streamforge/data && sudo chmod 700 ~/streamforge/data
+```
+
+### B2. Avvia
+
+Il codice di configurazione impedisce a chiunque altro nella rete di creare l'account amministratore prima di te:
+
+```bash
+SETUP_TOKEN=$(openssl rand -hex 16); echo "Codice di configurazione: $SETUP_TOKEN"
+sudo docker run -d --name streamforge --restart unless-stopped --init \
+  --user 1000:1000 --stop-timeout 10 -p 3990:3990 \
+  -v ~/streamforge/data:/data -e SETUP_TOKEN="$SETUP_TOKEN" \
+  ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+```
+
+Annota il codice stampato.
+
+Controlla che sia partito. Entro 30 s deve risultare `(healthy)` e il log deve dire "StreamForge in ascolto":
+
+```bash
+sudo docker ps --filter name=streamforge
+sudo docker logs streamforge
+```
+
+### B3. Primo accesso
+
+1. Apri `http://umbrel.local:3990`, oppure l'IP di Umbrel con `:3990`.
+2. Crea l'account amministratore inserendo il **codice di configurazione** stampato in B2. Il codice serve solo questa volta.
+3. Vai in **Sicurezza dati** → genera, salva e conferma la **recovery key** → **Scarica backup**.
+
+### B4. Comandi utili
+
+```bash
+sudo docker restart streamforge     # riavvio (i dati restano)
+sudo docker logs --tail 50 streamforge
+sudo docker stop streamforge        # stop
+sudo docker start streamforge       # start
+```
+
+## Backup e ripristino (entrambi i metodi)
+
+- **Backup:** Dashboard → **Sicurezza dati** → **Scarica backup**. Il file `.sfbak` è cifrato: tienilo insieme alla recovery key, ma **non** nello stesso posto.
+- **Ripristino:** Dashboard → **Sicurezza dati** → **Ripristino** → scegli il file → password, più la recovery key se il backup viene da un'altra installazione → **Ripristina e riavvia**. Dopo il ripristino valgono gli account e le password del backup.
+- **Metodo A:** anche il backup di sistema di Umbrel include la cartella dati, master key compresa.
+
+## Aggiornare a una versione futura
+
+Le versioni future verranno pubblicate con un nuovo tag e un nuovo digest; la 0.1.0 resta disponibile. **Prima di ogni aggiornamento scarica un backup.**
+
+- **Metodo A:** ripeti A1 e A2 con il nuovo pacchetto, poi:
+  ```bash
+  sudo umbreld client apps.update.mutate --appId michaelpiu-streamforge
+  ```
+- **Metodo B:**
+  ```bash
+  sudo docker rm -f streamforge
+  ```
+  poi rilancia il `docker run` di B2 con il nuovo `tag@digest`. Il `SETUP_TOKEN` non serve più: l'account esiste già.
+
+Se qualcosa va storto: [ROLLBACK.md](ROLLBACK.md).
+
+## Disinstallare
+
+Prima scarica un backup e verifica di avere la recovery key.
+
+**Metodo A:** dalla home di Umbrel, tieni premuto o fai clic destro su StreamForge → **Uninstall**.
+
+- La disinstallazione **cancella** la cartella dati dell'app.
+- Per togliere anche il pacchetto copiato: `rm -rf "$STORE/michaelpiu-streamforge" ~/streamforge-src`.
+
+**Metodo B:**
+
+```bash
+sudo docker rm -f streamforge
+sudo docker image rm ghcr.io/michaelpiu/streamforge@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+```
+
+I dati restano in `~/streamforge/data` finché non li cancelli: `sudo rm -rf ~/streamforge` è **irreversibile**.
+
+## Verifiche da fare sull'hardware
+
+- **[UMBREL_TEST.md](UMBREL_TEST.md):**
+  - con il Metodo A i nomi sono quelli del documento (`michaelpiu-streamforge_web_1`);
+  - con il Metodo B usa `streamforge` come nome del container e `~/streamforge/data` come cartella dati, e salta i punti su app_proxy e login di Umbrel.
+- **[OBS_TEST.md](OBS_TEST.md):** usa l'URL dell'overlay mostrato dalla dashboard.

@@ -1,0 +1,114 @@
+name: Verifica pubblica (anonima)
+
+# Solo a mano. Verifica ciò che vede chi NON ha credenziali:
+#  - codice sorgente scaricabile senza login
+#  - immagine scaricabile senza `docker login`, per tag e per digest, su amd64 e arm64 nativi,
+#    poi container-test.sh (segreti, utente, smoke test con WebSocket, persistenza dopo
+#    restart e SIGKILL, arresto pulito)
+#  - pacchetto Umbrel controllato con il linter ufficiale di getumbrel/umbrel-apps
+# Non usa token: nessun passo fa login a GitHub o a GHCR.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versione da verificare"
+        required: true
+        type: string
+        default: "0.1.0"
+      digest:
+        description: "Digest atteso dell'indice multi-arch"
+        required: true
+        type: string
+      check_latest:
+        description: "Verificare anche che latest abbia lo stesso digest"
+        required: true
+        type: boolean
+        default: true
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/michaelpiu/streamforge
+
+jobs:
+  source:
+    name: Codice sorgente senza login
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone anonimo e API senza token
+        run: |
+          set -euo pipefail
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 https://github.com/MichaelPiu/StreamForge.git sf
+          test -f sf/LICENSE && head -3 sf/LICENSE
+          VIS=$(curl -fsS https://api.github.com/repos/MichaelPiu/StreamForge | jq -r .visibility)
+          echo "Visibilità del repository (API anonima): $VIS"
+          [ "$VIS" = public ]
+          curl -fsS -o /dev/null -w 'icona: HTTP %{http_code}\n' https://raw.githubusercontent.com/MichaelPiu/StreamForge/main/assets/icon.svg
+          echo "Repository pubblico, clone anonimo riuscito" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    name: Pull anonimo ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, node_arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, node_arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Nessuna credenziale Docker presente
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          if [ -f ~/.docker/config.json ] && jq -e '.auths | length > 0' ~/.docker/config.json >/dev/null 2>&1; then echo "::error::credenziali Docker presenti"; exit 1; fi
+      - name: Sorgenti per gli script di prova (clone anonimo)
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 https://github.com/MichaelPiu/StreamForge.git .
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Pull anonimo per tag, per digest e (facoltativo) latest
+        env:
+          VERSION: ${{ inputs.version }}
+          DIGEST: ${{ inputs.digest }}
+          CHECK_LATEST: ${{ inputs.check_latest }}
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE:$VERSION"
+          docker pull "$IMAGE@$DIGEST"
+          GOT=$(docker image inspect "$IMAGE:$VERSION" --format '{{join .RepoDigests " "}}')
+          echo "RepoDigests: $GOT"
+          echo "$GOT" | grep -q "$DIGEST" || { echo "::error::il tag $VERSION non corrisponde al digest atteso"; exit 1; }
+          if [ "$CHECK_LATEST" = true ]; then
+            docker pull "$IMAGE:latest"
+            docker image inspect "$IMAGE:latest" --format '{{join .RepoDigests " "}}' | grep -q "$DIGEST" || { echo "::error::latest non punta a $VERSION"; exit 1; }
+          fi
+          ARCH=$(docker image inspect "$IMAGE@$DIGEST" --format '{{.Os}}/{{.Architecture}}')
+          echo "Architettura scaricata su questo runner: $ARCH"
+          [ "$ARCH" = "linux/${{ matrix.arch }}" ]
+          docker buildx imagetools inspect "$IMAGE@$DIGEST"
+          echo "${{ matrix.arch }}: pull anonimo riuscito ($ARCH)" >> "$GITHUB_STEP_SUMMARY"
+      - name: container-test.sh sull'immagine scaricata senza credenziali
+        run: scripts/container-test.sh "$IMAGE@${{ inputs.digest }}" ${{ matrix.node_arch }}
+
+  umbrel-lint:
+    name: Linter ufficiale Umbrel
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Sorgenti (clone anonimo)
+        run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 https://github.com/MichaelPiu/StreamForge.git sf
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: getumbrel/umbrel-apps e lint del pacchetto
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/getumbrel/umbrel-apps.git umbrel-apps
+          cd umbrel-apps
+          echo "umbrel-apps @ $(git rev-parse --short HEAD)"
+          npm ci --ignore-scripts
+          cp -R ../sf/deploy/umbrel/michaelpiu-streamforge ./michaelpiu-streamforge
+          npm run lint:apps -- michaelpiu-streamforge --check-images 2>&1 | tee ../lint.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: umbrel-lint
+          path: lint.txt

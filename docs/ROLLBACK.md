@@ -1,6 +1,6 @@
 # Procedura di rollback
 
-> Stato: **parzialmente verificato.** Prima versione pubblicata: `0.1.0` (indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`). Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
+> Stato: **parzialmente verificato.** Prima versione pubblicata (pubblica dal 2026-11-28): `0.1.0` (indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`). Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
 
 ## Regole che rendono possibile il rollback
 
@@ -9,27 +9,27 @@
 3. **Una versione vecchia non si avvia su un database aggiornato.** Se dopo un rollback dell'immagine il database contiene migrazioni sconosciute, StreamForge si ferma con un messaggio chiaro invece di scrivere dati incoerenti (test: `rollback: una versione vecchia non si avvia…`, in `core.test.ts`). Per questo al **rollback dell'immagine** va sempre abbinato il **ritorno ai dati di prima** (punto B).
 4. **Un ripristino conserva i dati che sostituisce** in `data/backups/pre-restore-<data>/` (test in `backup.test.ts` e `restore-concurrency.test.ts`).
 
-## Installazione di prova via SSH (0.1.0, fuori dallo store)
+## Installazione manuale su Umbrel (0.1.0)
 
-Vale per il container `streamforge-test` di [UMBREL_INSTALL.md](UMBREL_INSTALL.md). I dati stanno in `~/streamforge-test/data` e **non** vengono toccati da nessuno dei comandi sotto.
+Vale per i due metodi di [UMBREL_INSTALL.md](UMBREL_INSTALL.md). L'immagine è pubblica: riscaricare una versione precedente non richiede credenziali.
 
-| Situazione | Cosa fare |
-|---|---|
-| Il container non parte o si comporta male | `sudo docker logs streamforge-test`, poi `sudo docker restart streamforge-test` |
-| Tornare indietro da una versione successiva alla 0.1.0 | `sudo docker rm -f streamforge-test`, poi rilanciare il `docker run` del punto 3 con il digest della 0.1.0 (`sha256:65ebdae9…6170`), che resta disponibile perché le versioni non si sovrascrivono. Se la versione nuova aveva già aggiornato il database, la 0.1.0 si rifiuta di partire (ADR-033): prima ripristina i dati (punto B sotto, cartella `~/streamforge-test/data`) |
-| Rimuovere la prova | `sudo docker rm -f streamforge-test`. I dati restano; per eliminarli, dopo aver scaricato un backup: `sudo rm -rf ~/streamforge-test` (**irreversibile**) |
-| Liberare spazio | `sudo docker image rm ghcr.io/michaelpiu/streamforge@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`. Per riscaricarla serve di nuovo il token di sola lettura |
-| Ritirare la versione da GHCR | solo il responsabile: GitHub → Packages → streamforge → versione → Delete. Prima verificare che nessuna installazione la usi |
+| Situazione | Metodo A (app caricata a mano, dati in `~/umbrel/app-data/michaelpiu-streamforge/data`) | Metodo B (container `streamforge`, dati in `~/streamforge/data`) |
+|---|---|---|
+| Non parte o si comporta male | `sudo umbreld client apps.logs.query --appId michaelpiu-streamforge`, poi `…apps.restart.mutate…` | `sudo docker logs streamforge`, poi `sudo docker restart streamforge` |
+| Tornare alla 0.1.0 da una versione successiva | ricopiare il pacchetto della 0.1.0: in A1 usare `git clone https://github.com/MichaelPiu/StreamForge.git streamforge-src && git -C streamforge-src checkout <commit della 0.1.0>` (il commit è nel report [RELEASE_PUBLIC_0.1.0_REPORT.md](RELEASE_PUBLIC_0.1.0_REPORT.md)), poi A2 e `sudo umbreld client apps.update.mutate --appId michaelpiu-streamforge`. **NON VERIFICATO:** se umbreld accetta un "aggiornamento" verso una versione più bassa | `sudo docker rm -f streamforge`, poi il `docker run` di B2 con il digest della 0.1.0 (senza `SETUP_TOKEN`) |
+| La 0.1.0 si rifiuta di partire ("aggiornato da una versione più recente", ADR-033) | prima riporta i dati a com'erano (punto B sotto), poi riavvia | come per il Metodo A, nella cartella `~/streamforge/data` |
+| Rimuovere | disinstallazione da Umbrel: **cancella i dati**. Prima scarica un backup | `sudo docker rm -f streamforge`: i dati restano; `sudo rm -rf ~/streamforge` è **irreversibile** |
+| Ritirare una versione da GHCR | solo il responsabile: GitHub → Packages → streamforge → versione → Delete. Prima verificare che nessuna installazione la usi: le installazioni fissate per digest non potrebbero più riscaricarla | |
 
 ## Prima di ogni aggiornamento (2 minuti)
 
 1. Dashboard → **Sicurezza dati** → **Scarica backup**. Conserva il file `.sfbak` fuori da Umbrel.
 2. Controlla di avere la **recovery key** salvata (stato "confermata").
-3. Annota il digest attuale: è la riga `image:` di `michaelpiu-streamforge/docker-compose.yml` nello store, che resta comunque nella cronologia git.
+3. Annota il digest attuale: è la riga `image:` di `deploy/umbrel/michaelpiu-streamforge/docker-compose.yml` (Metodo A) o dell'ultimo `docker run` (Metodo B). Le versioni pubblicate sono elencate in [GHCR.md](GHCR.md).
 
-## A. La nuova versione non parte o non funziona: torna all'immagine precedente
+## A. Installazione da uno store (quando sarà autorizzata): torna all'immagine precedente
 
-Nello store `umbrel-store-michaelpiu`:
+Nel repository dello store:
 
 ```bash
 git log --oneline -- michaelpiu-streamforge/   # trova il commit dell'aggiornamento
@@ -41,7 +41,7 @@ Su Umbrel il rollback passa dall'interfaccia: lo store mostra la versione preced
 1. pubblicare la stessa immagine precedente (stesso digest) con un numero di versione più alto nel solo `umbrel-app.yml` (es. `0.1.2` che punta al digest di `0.1.0`);
 2. aggiornare l'app da Umbrel.
 
-Se l'immagine precedente non c'è più sul server, il pull richiede di nuovo il token di sola lettura ([UMBREL_INSTALL.md](UMBREL_INSTALL.md), punti 1, 2 e 5).
+Se l'immagine precedente non c'è più sul server, Umbrel la riscarica senza credenziali: l'immagine è pubblica.
 
 ## B. Tornare ai dati di prima dell'aggiornamento
 
@@ -56,8 +56,8 @@ Questa strada non funziona finché la versione vecchia non parte: in quel caso u
 **Strada manuale, via SSH, se la dashboard non parte:**
 
 ```bash
-# 1. Ferma l'app da Umbrel (oppure: sudo docker stop michaelpiu-streamforge_web_1)
-cd ~/umbrel/app-data/michaelpiu-streamforge/data        # percorso su umbrelOS: NON VERIFICATO
+# 1. Ferma l'app (Metodo A: sudo umbreld client apps.stop.mutate --appId michaelpiu-streamforge; Metodo B: sudo docker stop streamforge)
+cd ~/umbrel/app-data/michaelpiu-streamforge/data        # Metodo A (percorso su umbrelOS: NON VERIFICATO); Metodo B: cd ~/streamforge/data
 ls backups/                                             # scegli il pre-migration-<data>.db giusto
 ASIDE=backups/rollback-$(date +%s); sudo mkdir -p "$ASIDE"
 sudo mv streamforge.db streamforge.db-wal streamforge.db-shm "$ASIDE"/ 2>/dev/null
@@ -94,4 +94,3 @@ Al riavvio tutte le sessioni vanno rifatte. Gli URL degli overlay tornano quelli
 
 - Non cancellare `data/keys/`: senza master key, e senza recovery key, i segreti cifrati non sono recuperabili.
 - Non copiare un database di un'altra installazione senza le sue chiavi: usa il ripristino da `.sfbak`.
-- Non rendere pubblica l'immagine per risolvere un problema di download senza approvazione.

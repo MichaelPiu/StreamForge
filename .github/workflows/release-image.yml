@@ -1,14 +1,16 @@
-name: Immagine Docker (GHCR privato)
+name: Immagine Docker (GHCR)
 
 # Pubblicazione dell'immagine multi-arch su GitHub Container Registry, SOLO a mano
 # (Actions → "Immagine Docker (GHCR privato)" → Run workflow). Mai su push o pull request.
 #
 #  - publish = false (predefinito): prova completa SENZA pubblicare (build nativa amd64 e
 #    arm64 + container-test.sh). Non scrive nulla su GHCR.
-#  - publish = true: richiede anche di scrivere "PUBBLICA PRIVATA" nel campo confirm.
-#    Pubblica ghcr.io/michaelpiu/streamforge:<version>, verifica che il pacchetto NON sia
-#    leggibile senza credenziali (altrimenti il job fallisce) e riprova l'immagine pubblicata
-#    su entrambe le architetture.
+#  - publish = true: richiede anche di scrivere nel campo confirm "PUBBLICA PUBBLICA"
+#    (visibility = public) oppure "PUBBLICA PRIVATA" (visibility = private).
+#    Pubblica ghcr.io/michaelpiu/streamforge:<version>, verifica che la visibilità REALE del
+#    pacchetto sia quella dichiarata (lettura anonima riuscita se public, rifiutata se private;
+#    altrimenti il job fallisce) e riprova l'immagine pubblicata su entrambe le architetture.
+#    La visibilità del pacchetto si cambia solo dalle impostazioni GitHub del pacchetto.
 #
 # Credenziali: solo il GITHUB_TOKEN temporaneo del job (scade alla fine del job), con
 # packages: write unicamente nel job che pubblica. Nessun PAT, nessun segreto nel repository.
@@ -26,8 +28,14 @@ on:
         required: true
         type: boolean
         default: false
+      visibility:
+        description: "Visibilità attesa del pacchetto GHCR"
+        required: true
+        type: choice
+        options: [public, private]
+        default: public
       confirm:
-        description: 'Per pubblicare scrivi esattamente: PUBBLICA PRIVATA'
+        description: 'Per pubblicare scrivi esattamente: PUBBLICA PUBBLICA (public) o PUBBLICA PRIVATA (private)'
         required: false
         type: string
         default: ""
@@ -58,6 +66,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           PUBLISH: ${{ inputs.publish }}
           CONFIRM: ${{ inputs.confirm }}
+          VISIBILITY: ${{ inputs.visibility }}
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
@@ -65,11 +74,12 @@ jobs:
           PKG=$(node -p 'require("./package.json").version')
           [ "$PKG" = "$VERSION" ] || { echo "::error::package.json dice $PKG, richiesto $VERSION"; exit 1; }
           if [ "$PUBLISH" = "true" ]; then
-            [ "$CONFIRM" = "PUBBLICA PRIVATA" ] || { echo "::error::Per pubblicare scrivi esattamente PUBBLICA PRIVATA nel campo confirm"; exit 1; }
+            EXPECTED="PUBBLICA $([ "$VISIBILITY" = public ] && echo PUBBLICA || echo PRIVATA)"
+            [ "$CONFIRM" = "$EXPECTED" ] || { echo "::error::Per pubblicare con visibilità $VISIBILITY scrivi esattamente $EXPECTED nel campo confirm"; exit 1; }
             [ "$REF" = "refs/heads/main" ] || { echo "::error::Si pubblica solo da main (ref attuale: $REF)"; exit 1; }
           fi
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-          echo "Versione $VERSION, pubblicazione: $PUBLISH" >> "$GITHUB_STEP_SUMMARY"
+          echo "Versione $VERSION, pubblicazione: $PUBLISH, visibilità attesa: $VISIBILITY" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build ${{ matrix.arch }}
@@ -137,7 +147,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: Indice multi-arch e verifica di riservatezza
+    name: Indice multi-arch e verifica della visibilità
     needs: [validate, build]
     if: needs.validate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
@@ -179,11 +189,13 @@ jobs:
             echo '```'
             echo "Piattaforme: $PLATFORMS"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Il pacchetto NON deve essere leggibile senza credenziali
+      - name: La visibilità reale deve essere quella dichiarata
+        env:
+          VISIBILITY: ${{ inputs.visibility }}
         run: |
           set -euo pipefail
           docker logout ghcr.io
-          # Richiesta anonima di un token di lettura: per un pacchetto privato il registro la rifiuta.
+          # Lettura anonima del manifest: riesce solo se il pacchetto è pubblico.
           CODE=$(curl -s -o /tmp/token.json -w '%{http_code}' "https://ghcr.io/token?scope=repository:michaelpiu/streamforge:pull")
           if [ "$CODE" = "200" ]; then
             TOKEN=$(jq -r .token /tmp/token.json)
@@ -193,12 +205,16 @@ jobs:
           else
             M=$CODE
           fi
-          echo "Lettura anonima del manifest: HTTP $M"
-          if [ "$M" = "200" ]; then
-            echo "::error::L'immagine è leggibile da chiunque (pacchetto pubblico). Rendila privata: GitHub → Packages → streamforge → Package settings → Change visibility."
+          echo "Lettura anonima del manifest: HTTP $M (visibilità attesa: $VISIBILITY)"
+          if [ "$VISIBILITY" = private ] && [ "$M" = "200" ]; then
+            echo "::error::L'immagine è leggibile da chiunque, ma doveva essere privata: GitHub → Packages → streamforge → Package settings → Change visibility."
             exit 1
           fi
-          echo "Riservatezza verificata: lettura anonima rifiutata (HTTP $M)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$VISIBILITY" = public ] && [ "$M" != "200" ]; then
+            echo "::error::L'immagine non è leggibile senza credenziali, ma doveva essere pubblica: GitHub → Packages → streamforge → Package settings → Change visibility → Public."
+            exit 1
+          fi
+          echo "Visibilità verificata ($VISIBILITY): lettura anonima HTTP $M" >> "$GITHUB_STEP_SUMMARY"
 
   verify:
     name: Prova dell'immagine pubblicata ${{ matrix.arch }}

@@ -1,28 +1,26 @@
-version: "3.7"
-
 services:
   app_proxy:
     environment:
       APP_HOST: michaelpiu-streamforge_web_1
       APP_PORT: 3990
-      # OBS non può accedere con il login di Umbrel: solo le rotte dell'overlay
-      # sono escluse, e sono protette dal token dell'overlay (256 bit, revocabile).
-      # Dashboard e API restano dietro il login di Umbrel E il login di StreamForge.
+      # OBS non può accedere con il login di Umbrel: solo le rotte dell'overlay sono escluse,
+      # e sono protette dal token dell'overlay (256 bit, revocabile). Dashboard e API restano
+      # dietro il login di Umbrel E il login di StreamForge.
       PROXY_AUTH_WHITELIST: "/overlay/*,/overlay-assets/*,/ws/overlay"
 
   web:
-    # Immagine PRIVATA su GHCR (docs/GHCR.md): Umbrel deve aver fatto il login con un token read:packages.
-    # L'inserimento nello store pubblico NON è ancora autorizzato.
+    # Immagine pubblica multi-arch (linux/amd64, linux/arm64), fissata con tag + digest dell'indice.
     image: ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
     user: "1000:1000"
     init: true
     restart: on-failure
     stop_grace_period: 10s
     environment:
+      # Password dell'account "admin" al primo avvio: Umbrel la mostra (deterministicPassword).
       ADMIN_PASSWORD: ${APP_PASSWORD}
       DATA_DIR: /data
       PORT: 3990
-      # app_proxy è nella rete Docker interna; il container non pubblica porte sulla LAN.
+      # Richieste inoltrate dal proxy di Umbrel sulla rete Docker interna.
       TRUST_PROXY: uniquelocal
     volumes:
       - ${APP_DATA_DIR}/data:/data

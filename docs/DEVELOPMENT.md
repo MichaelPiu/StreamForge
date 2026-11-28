@@ -86,7 +86,7 @@ curl -s "https://hub.docker.com/v2/repositories/library/node/tags/?name=26.13.1-
 Procedure complete: [UMBREL_TEST.md](UMBREL_TEST.md) e [OBS_TEST.md](OBS_TEST.md). Riassunto storico (Sprint 1):
 
 1. Pubblicare l'immagine multi-arch: tag `v0.1.0` → workflow `publish`.
-2. Sostituire nel `deploy/umbrel/streamforge/docker-compose.yml` il tag con il **digest** pubblicato e copiare la cartella nello store `umbrel-store-michaelpiu` come `michaelpiu-streamforge`.
+2. Sostituire nel `deploy/umbrel/michaelpiu-streamforge/docker-compose.yml` il tag con il **digest** pubblicato e copiare la cartella nello store `umbrel-store-michaelpiu` come `michaelpiu-streamforge`.
 3. Installare dall'App Store di Umbrel, aprire l'app, accedere con `admin` e la password mostrata da Umbrel.
 4. Creare un overlay, aggiungere l'URL in OBS come Browser Source (1920×1080), inviare un evento di test: deve apparire la card.
 5. Riavviare l'app da Umbrel con OBS aperto: la sorgente deve riconnettersi da sola (verificabile aprendo l'URL con `?debug`).
