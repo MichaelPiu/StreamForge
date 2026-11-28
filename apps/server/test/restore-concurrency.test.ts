@@ -373,9 +373,11 @@ describe('processo reale: ripristino con richieste e connessioni concorrenti', (
             const label = `${c.signal} dopo ${c.delayMs} ms`;
             expect(names.filter((n) => n.startsWith('Prima')), label).toHaveLength(5);
             expect(names.some((n) => n.startsWith('Dopo')), label).toBe(false);
-            // Eventi degli scrittori: solo se confermati (201), cioè scritti dal server già ripristinato prima del segnale.
-            const acked = new Set(w.results.filter((x) => x.status === 201).map((x) => x.name));
-            for (const n of names.filter((x) => x.startsWith('W'))) expect(acked.has(n), `${label}: ${n}`).toBe(true);
+            // Eventi degli scrittori presenti solo se scritti dal server già ripristinato prima del segnale:
+            // confermati (201) oppure salvati con la risposta persa per l'uccisione del processo ('network',
+            // il client riprova con la stessa chiave di idempotenza). Mai un evento rifiutato con un errore HTTP.
+            const possible = new Set(w.results.filter((x) => x.status === 201 || x.status === 'network').map((x) => x.name));
+            for (const n of names.filter((x) => x.startsWith('W'))) expect(possible.has(n), `${label}: ${n}`).toBe(true);
             expect(existsSync(join(dataDir, 'restore', 'pending.json')), label).toBe(false);
             expect(integrity(dataDir), label).toBe('ok');
             const s2 = await login(q.base);
