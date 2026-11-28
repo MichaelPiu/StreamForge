@@ -227,4 +227,10 @@ I risultati andranno riportati nel report.
 
 ## 11. CI
 
-CI_PLACEHOLDER
+| Run | Commit | Esito |
+|---|---|---|
+| CI [46184051441](https://github.com/MichaelPiu/StreamForge/actions/runs/46184051441) | `65541d0` | **verde in due tentativi consecutivi**: lint, typecheck, 91 test, build, test su Node 26.0.0, Docker amd64 e arm64 con container-test, prestazioni |
+| Immagine GHCR, prova senza pubblicazione [46183162711](https://github.com/MichaelPiu/StreamForge/actions/runs/46183162711) | `460b9cc` | verde; job di pubblicazione saltati come previsto |
+| Diagnosi sotto carico [46183165998](https://github.com/MichaelPiu/StreamForge/actions/runs/46183165998) | `460b9cc` | verde, 6 varianti; nessuna perdita |
+
+**Un fallimento intermedio, riportato per trasparenza.** La CI sul commit `17d7762` è fallita nel test SIGKILL a 200 ms. Il server aveva salvato un evento ed era stato ucciso prima di rispondere, quindi il client aveva visto un errore di rete. È il comportamento corretto, perché il client riprova con la stessa chiave di idempotenza: l'errore era nell'invariante del test, che ora accetta "confermato o risposta persa" e continua a escludere gli eventi rifiutati con un errore HTTP. Il prodotto non è stato modificato.
