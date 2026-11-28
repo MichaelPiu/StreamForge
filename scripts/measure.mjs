@@ -16,7 +16,7 @@
 // I numeri dipendono dalla macchina: il JSON riporta piattaforma, CPU e versione di Node.
 
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir, cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -66,9 +66,15 @@ const ps = () => {
   const [rss] = execFileSync('ps', ['-o', 'rss=', '-p', String(server.pid)]).toString().trim().split(/\s+/);
   return Math.round(Number(rss) / 102.4) / 10;
 };
+const CLK_TCK = process.platform === 'linux' ? Number(execFileSync('getconf', ['CLK_TCK']).toString().trim()) || 100 : 0;
+/** Tempo CPU cumulativo (s). Su Linux da /proc (risoluzione 10 ms): `ps -o time` arrotonda al secondo. */
 const cpuTime = () => {
+  if (CLK_TCK) {
+    const fields = readFileSync(`/proc/${server.pid}/stat`, 'utf8').split(') ')[1].split(' ');
+    return (Number(fields[11]) + Number(fields[12])) / CLK_TCK; // utime + stime
+  }
   const t = execFileSync('ps', ['-o', 'time=', '-p', String(server.pid)]).toString().trim();
-  // formati: [[dd-]hh:]mm:ss[.cc]
+  // macOS: [[dd-]hh:]mm:ss.cc
   const [days, rest] = t.includes('-') ? t.split('-') : ['0', t];
   return Number(days) * 86400 + rest.split(':').map(Number).reduce((acc, v) => acc * 60 + v, 0);
 };
