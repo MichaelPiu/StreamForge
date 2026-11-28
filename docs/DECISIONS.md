@@ -161,6 +161,8 @@ Gli eventi di test servono a collaudare overlay e code. Sono sempre `platform: "
 | **D-04** | Database: **SQLite tramite `node:sqlite`** | ADR-020 |
 | **D-05** | Cifratura delle credenziali: **chiave casuale dedicata + recovery key** | ADR-009, ADR-028 |
 | **D-06** | Distribuzione iniziale: **repository privato**, successivamente **Umbrel Community App Store** | ADR-017, ADR-029 |
+| **D-08** | Icona preferita: proposta **Scintilla** (`docs/proposals/icon/a-spark.svg`). Non pubblicata | — |
+| **D-09** | Nessuna modifica all'Event Bus per il batching prima delle misure su Umbrel | — |
 | **D-07** | Autore dei commit: **MichaelPiu** (indirizzo noreply di GitHub). Approvato nella revisione dello Sprint 1b | — |
 
 L'approvazione comunica anche che "le decisioni architetturali sono state approvate". Le altre proposte dello Sprint 1 (ADR-021 argon2id integrato, ADR-022 npm workspaces, ADR-024 sicurezza dei plugin a strati, ADR-026 token overlay cifrato) sono quindi considerate approvate in blocco; se il responsabile intendeva approvare solo le sei voci sopra, vanno riconfermate singolarmente.
@@ -186,10 +188,10 @@ La CI costruisce e prova l'immagine su runner **nativi** amd64 e arm64, ma non p
 ### ADR-030 — Riavvio nello stesso processo — *Accettata (revisione Sprint 1b, con test aggiuntivi in `restore-concurrency.test.ts`)*
 Dopo la preparazione di un ripristino il server chiude e ricostruisce l'applicazione nello stesso processo Node (`main.ts`), invece di uscire e affidarsi alla restart policy: funziona allo stesso modo in Docker, su Umbrel (`restart: on-failure`, che non riavvierebbe dopo un'uscita con codice 0) e in sviluppo.
 
-### ADR-032 — Pubblicazione manuale dell'immagine su GHCR privato — *Proposta*
-Workflow `release-image.yml`, solo a mano, solo da `main`; il predefinito è una prova senza pubblicazione. Per pubblicare servono `publish = true` e la conferma testuale `PUBBLICA PRIVATA`. Le credenziali sono solo il `GITHUB_TOKEN` del job, con `packages: write` limitato ai job che pubblicano. Le versioni non si sovrascrivono. Dopo il push il workflow verifica che la lettura anonima sia rifiutata, altrimenti fallisce, e riprova l'immagine pubblicata su amd64 e arm64. Su Umbrel serve un token classico con solo `read:packages`, a scadenza breve, rimosso dopo il pull ([GHCR.md](GHCR.md)). **Non ancora eseguito in modalità pubblicazione.**
+### ADR-032 — Pubblicazione manuale dell'immagine su GHCR privato — *Accettata (autorizzazione 0.1.0, 2026-11-28)*
+Workflow `release-image.yml`, solo a mano, solo da `main`; il predefinito è una prova senza pubblicazione. Per pubblicare servono `publish = true` e la conferma testuale `PUBBLICA PRIVATA`. Le credenziali sono solo il `GITHUB_TOKEN` del job, con `packages: write` limitato ai job che pubblicano. Le versioni non si sovrascrivono. Dopo il push il workflow verifica che la lettura anonima sia rifiutata, altrimenti fallisce, e riprova l'immagine pubblicata su amd64 e arm64. Su Umbrel serve un token classico con solo `read:packages`, a scadenza breve, rimosso dopo il pull ([GHCR.md](GHCR.md)). Prima pubblicazione: `0.1.0` dal commit `f5aaf4b`, indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`. Pubblicazione pubblica e inserimento nello store pubblico Umbrel **non autorizzati**.
 
-### ADR-033 — Una versione vecchia non si avvia su un database più recente — *Proposta*
+### ADR-033 — Una versione vecchia non si avvia su un database più recente — *Accettata (2026-11-28)*
 Se il database contiene migrazioni sconosciute al codice (rollback dell'immagine), l'avvio si ferma con un messaggio che rimanda a [ROLLBACK.md](ROLLBACK.md), invece di scrivere su uno schema che il codice non conosce. Il rollback dei dati passa dal backup `.sfbak` o dalla copia automatica `pre-migration`.
 
 ### ADR-031 — Recupero completo degli eventi persi — *Accettata (correzione)*

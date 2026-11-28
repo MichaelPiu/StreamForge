@@ -4,7 +4,9 @@
 
 Tempo stimato: 45 minuti. Serve: accesso SSH al server Umbrel, il repository `umbrel-store-michaelpiu`, un PC in LAN con OBS (per il punto 9 vedi anche [OBS_TEST.md](OBS_TEST.md)).
 
-## 0. Prerequisito: un'immagine pubblicata (richiede approvazione)
+## 0. Prerequisito: un'immagine pubblicata
+
+> 0.1.0 è pubblicata, privata: `ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`. Per la prova fuori dallo store (l'unica autorizzata ora) segui [UMBREL_INSTALL.md](UMBREL_INSTALL.md) e usa `streamforge-test` come nome del container.
 
 La CI non pubblica immagini (ADR-029). Per Umbrel serve un'immagine scaricabile dal server. Due strade, **da approvare**:
 

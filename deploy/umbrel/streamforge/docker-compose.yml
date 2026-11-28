@@ -11,10 +11,9 @@ services:
       PROXY_AUTH_WHITELIST: "/overlay/*,/overlay-assets/*,/ws/overlay"
 
   web:
-    # NON ANCORA PUBBLICATA: la pubblicazione delle immagini non è approvata (ADR-029).
-    # Prima dell'installazione: pubblicare, poi sostituire con tag + digest, come
-    # ghcr.io/michaelpiu/streamforge:0.1.0@sha256:<digest dell'indice multi-arch>.
-    image: ghcr.io/michaelpiu/streamforge:0.1.0
+    # Immagine PRIVATA su GHCR (docs/GHCR.md): Umbrel deve aver fatto il login con un token read:packages.
+    # L'inserimento nello store pubblico NON è ancora autorizzato.
+    image: ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
     user: "1000:1000"
     init: true
     restart: on-failure

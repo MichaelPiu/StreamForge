@@ -1,6 +1,6 @@
 # Proposta: icona dell'app per Umbrel
 
-> Stato: **proposta, da approvare.** Nessuna icona è stata pubblicata né collegata a `umbrel-app.yml`.
+> Stato: **Scintilla approvata come proposta preferita** (2026-11-28). Non pubblicata e non collegata a `umbrel-app.yml`: l'inserimento nello store pubblico non è autorizzato.
 
 ## Requisiti
 

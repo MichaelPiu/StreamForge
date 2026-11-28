@@ -1,6 +1,6 @@
 # Procedura di rollback
 
-> Stato: **parzialmente verificato.** Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
+> Stato: **parzialmente verificato.** Prima versione pubblicata: `0.1.0` (indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`). Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
 
 ## Regole che rendono possibile il rollback
 
@@ -8,6 +8,18 @@
 2. **Copia automatica prima di ogni migrazione.** Quando una nuova versione modifica il database, prima ne salva una copia in `data/backups/pre-migration-<data>.db` (test: `migrazioni`, in `core.test.ts`).
 3. **Una versione vecchia non si avvia su un database aggiornato.** Se dopo un rollback dell'immagine il database contiene migrazioni sconosciute, StreamForge si ferma con un messaggio chiaro invece di scrivere dati incoerenti (test: `rollback: una versione vecchia non si avvia…`, in `core.test.ts`). Per questo al **rollback dell'immagine** va sempre abbinato il **ritorno ai dati di prima** (punto B).
 4. **Un ripristino conserva i dati che sostituisce** in `data/backups/pre-restore-<data>/` (test in `backup.test.ts` e `restore-concurrency.test.ts`).
+
+## Installazione di prova via SSH (0.1.0, fuori dallo store)
+
+Vale per il container `streamforge-test` di [UMBREL_INSTALL.md](UMBREL_INSTALL.md). I dati stanno in `~/streamforge-test/data` e **non** vengono toccati da nessuno dei comandi sotto.
+
+| Situazione | Cosa fare |
+|---|---|
+| Il container non parte o si comporta male | `sudo docker logs streamforge-test`, poi `sudo docker restart streamforge-test` |
+| Tornare indietro da una versione successiva alla 0.1.0 | `sudo docker rm -f streamforge-test`, poi rilanciare il `docker run` del punto 3 con il digest della 0.1.0 (`sha256:65ebdae9…6170`), che resta disponibile perché le versioni non si sovrascrivono. Se la versione nuova aveva già aggiornato il database, la 0.1.0 si rifiuta di partire (ADR-033): prima ripristina i dati (punto B sotto, cartella `~/streamforge-test/data`) |
+| Rimuovere la prova | `sudo docker rm -f streamforge-test`. I dati restano; per eliminarli, dopo aver scaricato un backup: `sudo rm -rf ~/streamforge-test` (**irreversibile**) |
+| Liberare spazio | `sudo docker image rm ghcr.io/michaelpiu/streamforge@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`. Per riscaricarla serve di nuovo il token di sola lettura |
+| Ritirare la versione da GHCR | solo il responsabile: GitHub → Packages → streamforge → versione → Delete. Prima verificare che nessuna installazione la usi |
 
 ## Prima di ogni aggiornamento (2 minuti)
 

@@ -1,6 +1,28 @@
 # Immagine Docker privata su GHCR
 
-> Stato: **preparato, NON pubblicato.** Il workflow esiste e la sua prova senza pubblicazione è verificata in CI (vedi il report). La prima pubblicazione richiede l'autorizzazione del responsabile del progetto.
+> Stato: **0.1.0 pubblicata, privata** (2026-11-28), su autorizzazione del responsabile del progetto.
+
+## Versioni pubblicate
+
+| Tag | Commit | Run | Digest dell'indice (da usare nel compose) |
+|---|---|---|---|
+| `0.1.0` | `f5aaf4b` | [46185621844](https://github.com/MichaelPiu/StreamForge/actions/runs/46185621844) | `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170` |
+
+| Architettura | Digest dell'immagine | Dimensione |
+|---|---|---|
+| linux/amd64 | `sha256:2f2059573d9864a949e612eeb00ef16a5f135da4ebe0a4cfc13aaf6a87867939` | 193 MiB |
+| linux/arm64 | `sha256:e4ca6d1c905e528dc8f7c9aa4f1a0e819d015cd7e4360fdb84779370cf0778f8` | 194 MiB |
+
+- **Pacchetto:** `ghcr.io/michaelpiu/streamforge`. Pagina, visibile solo al proprietario: https://github.com/users/MichaelPiu/packages/container/package/streamforge (senza login risponde 404).
+- **Riservatezza verificata due volte:**
+  - dal workflow: lettura anonima del manifest → HTTP 401;
+  - dal Mac di sviluppo, senza credenziali: token anonimo → 401, manifest del tag, dell'indice e delle due immagini → 401.
+- **Non verificato direttamente:** l'impostazione "Private" nella pagina del pacchetto. Il token di `gh` sul Mac non ha lo scope `read:packages`. Il comportamento osservato (401 anonimo, 404 sulla pagina pubblica) è quello di un pacchetto privato.
+- **Nessuna credenziale nell'immagine**, verificato da `container-test.sh` sull'immagine **pubblicata**, scaricata per digest, su entrambe le architetture:
+  - nessun file `.key`, `.env`, `.db`, `.sfbak` o `.pem` (a parte i certificati CA di sistema);
+  - nessuna variabile d'ambiente sensibile;
+  - utente 1000;
+  - smoke test, persistenza dopo `docker restart` e dopo SIGKILL, arresto pulito.
 
 ## Cosa viene pubblicato e dove
 

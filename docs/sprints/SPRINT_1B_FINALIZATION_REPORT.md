@@ -96,7 +96,7 @@ Numeri di un'esecuzione: 5.367 richieste, finestra di riavvio 40 ms, 16 errori d
 
 **Da sapere per lo Sprint 2:** gli eventi accettati fra il backup e il momento del ripristino vengono scartati, come previsto. Con integrazioni reali, gli eventi delle piattaforme che arrivano nei circa 40 ms del riavvio vengono rifiutati: le integrazioni dovranno riprovarli o riprenderli dalla piattaforma.
 
-## 3. Immagine privata su GHCR (preparata, non pubblicata)
+## 3. Immagine privata su GHCR (preparata; pubblicata poi, vedi §12)
 
 **Workflow `release-image.yml`:**
 - si avvia solo a mano, solo da `main`;
@@ -234,3 +234,54 @@ I risultati andranno riportati nel report.
 | Diagnosi sotto carico [46183165998](https://github.com/MichaelPiu/StreamForge/actions/runs/46183165998) | `460b9cc` | verde, 6 varianti; nessuna perdita |
 
 **Un fallimento intermedio, riportato per trasparenza.** La CI sul commit `17d7762` è fallita nel test SIGKILL a 200 ms. Il server aveva salvato un evento ed era stato ucciso prima di rispondere, quindi il client aveva visto un errore di rete. È il comportamento corretto, perché il client riprova con la stessa chiave di idempotenza: l'errore era nell'invariante del test, che ora accetta "confermato o risposta persa" e continua a escludere gli eventi rifiutati con un errore HTTP. Il prodotto non è stato modificato.
+
+---
+
+## 12. Pubblicazione 0.1.0 su GHCR privato (autorizzazione del 2026-11-28)
+
+| # | Condizione dell'autorizzazione | Stato | Prova |
+|---|---|---|---|
+| 1 | CI rieseguita per intero sull'ultimo commit `f5aaf4b` | **VERIFIED** | CI [46184604260](https://github.com/MichaelPiu/StreamForge/actions/runs/46184604260), tentativo 2: tutti e 6 i job verdi (lint, typecheck, 91 test, build; Node 26.0.0; Docker amd64/arm64; prestazioni amd64/arm64). Il tentativo 1 era già verde |
+| 2 | Nessuna pubblicazione senza controlli verdi | **VERIFIED** | la pubblicazione è partita solo dopo l'esito del punto 1; il workflow costruisce e prova l'immagine **prima** del push |
+| 3 | Solo GHCR, visibilità privata | **VERIFIED** | run [46185621844](https://github.com/MichaelPiu/StreamForge/actions/runs/46185621844), `publish = true`, conferma `PUBBLICA PRIVATA`, da `main` @ `f5aaf4b` |
+| 4 | Workflow predisposto e conferma esplicita | **VERIFIED** | nessuna modifica al workflow prima della pubblicazione |
+| 5 | Repository, immagini e sorgenti non pubblici | **VERIFIED** | senza login: repository → 404, pagina del pacchetto → 404, manifest → 401 |
+| 6 | Pacchetto effettivamente privato | **VERIFIED** (per comportamento) | lettura anonima rifiutata dal workflow (HTTP 401) e dal Mac (token anonimo 401; manifest di tag, indice, amd64, arm64 tutti 401). L'impostazione "Private" nella pagina del pacchetto non l'ho letta via API, perché il token di `gh` non ha `read:packages`: puoi controllarla in GitHub → Packages → streamforge |
+| 7 | Digest SHA256 registrati | **VERIFIED** | tabella sotto; anche in [GHCR.md](../GHCR.md), nel compose Umbrel e in ADR-032 |
+| 8 | Nessun tag sovrascritto | **VERIFIED** | il passo "Il tag non deve esistere già" è passato: `0.1.0` non esisteva; è la prima versione |
+| 9 | Nessuna credenziale nell'immagine | **VERIFIED** | `container-test.sh` sull'immagine **pubblicata**, scaricata per digest, amd64 e arm64: nessun file di chiavi/env/db/backup/pem, nessuna variabile sensibile, utente 1000; smoke test, persistenza dopo restart e SIGKILL, arresto pulito superati |
+| 10 | Download con token temporaneo di sola lettura | **NOT VERIFIED** (preparato) | [UMBREL_INSTALL.md](../UMBREL_INSTALL.md): token classico solo `read:packages`, 7 giorni, `--password-stdin`, `docker logout` subito dopo il pull |
+| 11 | Rollback | **PARTIALLY VERIFIED** | [ROLLBACK.md](../ROLLBACK.md), con una sezione nuova per l'installazione di prova; i comandi su Umbrel non sono provati |
+| 12 | Report aggiornato | fatto | questa sezione |
+
+**Immagine:**
+
+| | Valore |
+|---|---|
+| Pacchetto | `ghcr.io/michaelpiu/streamforge`, pagina https://github.com/users/MichaelPiu/packages/container/package/streamforge (visibile solo al proprietario) |
+| Tag | `0.1.0` (commit `f5aaf4b`) |
+| **Indice multi-arch** (da usare) | `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170` |
+| linux/amd64 | `sha256:2f2059573d9864a949e612eeb00ef16a5f135da4ebe0a4cfc13aaf6a87867939`, 193 MiB |
+| linux/arm64 | `sha256:e4ca6d1c905e528dc8f7c9aa4f1a0e819d015cd7e4360fdb84779370cf0778f8`, 194 MiB |
+
+**Risultati della prova dell'immagine pubblicata** (job "verify", runner nativi):
+- avvio `healthy`;
+- smoke test end-to-end;
+- persistenza e recupero dell'evento perso dopo `docker restart` e dopo SIGKILL;
+- arresto pulito ("Arresto completato").
+
+**Cambiamenti dopo la pubblicazione**, solo documentazione e configurazione, nessun codice:
+- **Procedura di installazione** ([UMBREL_INSTALL.md](../UMBREL_INSTALL.md)): poiché lo store pubblico **non è autorizzato**, la strada principale è ora una **prova via SSH fuori dallo store**, con `docker run`, porta 3990 in LAN e dati in `~/streamforge-test/data`. Verifica dashboard, persistenza, WebSocket e OBS; **non** verifica app_proxy e login di Umbrel, che restano da fare con lo store.
+- **Compose del pacchetto Umbrel:** l'immagine è fissata per digest. Il pacchetto **non** è stato copiato nello store.
+- **DECISIONS:**
+  - ADR-032 e ADR-033 accettati;
+  - D-08: icona Scintilla preferita, non pubblicata;
+  - D-09: nessun batching dell'Event Bus prima delle misure su Umbrel.
+
+**Non fatto, come richiesto:**
+- nessuna pubblicazione pubblica;
+- nessun inserimento nello store Umbrel;
+- nessuna modifica all'Event Bus;
+- Sprint 2 non iniziato.
+
+**Prossimo obiettivo** (lo esegue il proprietario dell'hardware): installare 0.1.0 su Umbrel seguendo [UMBREL_INSTALL.md](../UMBREL_INSTALL.md), poi [UMBREL_TEST.md](../UMBREL_TEST.md) e [OBS_TEST.md](../OBS_TEST.md), riportando i risultati.
