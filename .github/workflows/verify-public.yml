@@ -57,9 +57,17 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Nessuna credenziale Docker presente
+        # I runner GitHub hanno già voci in ~/.docker/config.json: Docker qui usa una
+        # configurazione nuova e vuota, valida per tutti i passi seguenti del job.
         run: |
-          docker logout ghcr.io >/dev/null 2>&1 || true
-          if [ -f ~/.docker/config.json ] && jq -e '.auths | length > 0' ~/.docker/config.json >/dev/null 2>&1; then echo "::error::credenziali Docker presenti"; exit 1; fi
+          D="$RUNNER_TEMP/docker-anon"; rm -rf "$D"; mkdir -p "$D"; echo '{}' > "$D/config.json"
+          echo "DOCKER_CONFIG=$D" >> "$GITHUB_ENV"
+          if jq -e '((.auths // {}) | length > 0) or has("credsStore") or has("credHelpers")' "$D/config.json" >/dev/null; then echo "::error::credenziali Docker presenti"; exit 1; fi
+      - name: Docker usa la configurazione vuota
+        run: |
+          [ "$DOCKER_CONFIG" = "$RUNNER_TEMP/docker-anon" ] || { echo "::error::DOCKER_CONFIG non impostato"; exit 1; }
+          [ "$(jq -c . "$DOCKER_CONFIG/config.json")" = '{}' ] || { echo "::error::configurazione Docker non vuota"; exit 1; }
+          docker buildx version
       - name: Sorgenti per gli script di prova (clone anonimo)
         run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 https://github.com/MichaelPiu/StreamForge.git .
       - uses: actions/setup-node@v7
