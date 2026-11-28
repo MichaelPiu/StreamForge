@@ -39,7 +39,9 @@ FROM ${NODE_IMAGE}
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="StreamForge" \
       org.opencontainers.image.description="Self-hosted streaming automation & alert platform" \
-      org.opencontainers.image.version="${VERSION}"
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/MichaelPiu/StreamForge"
 
 ENV NODE_ENV=production \
     PORT=3990 \

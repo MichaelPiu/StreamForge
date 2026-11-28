@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { Database } from '../src/core/db/database.ts';
 import { migrate } from '../src/core/db/migrate.ts';
-import { KEY_MIGRATIONS, KeyManager, KeysLockedError, RecoveryKeyError, masterKeyId, unwrapMasterKey, wrapMasterKey } from '../src/core/security/keys.ts';
+import { KEY_MIGRATIONS, KeyManager, KeysLockedError, RecoveryKeyError, masterKeyId, unwrapMasterKey, wrapMasterKey, writeFileAtomic } from '../src/core/security/keys.ts';
 import { RECOVERY_KEY_BYTES, RecoveryKeyFormatError, formatRecoveryKey, generateRecoveryKey, parseRecoveryKey } from '../src/core/security/recovery-key.ts';
 import { createLogger } from '../src/core/logger.ts';
 import { LogCapture, cleanup, tempDir } from './helpers.ts';
@@ -351,6 +351,50 @@ describe('KeyManager', () => {
       expect(c.keys.currentKeyId).toBe(masterKeyId(next));
       expect(existsSync(join(dir, 'keys', 'master.key.next'))).toBe(false);
       c.close();
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('permessi troppo larghi su cartella e file di chiave: corretti all’avvio', async () => {
+    const dir = tempDir();
+    try {
+      const a = await setup(dir);
+      a.keys.createRecoveryKey();
+      a.close();
+      chmodSync(join(dir, 'keys'), 0o755);
+      chmodSync(join(dir, 'keys', 'master.key'), 0o644);
+      chmodSync(join(dir, 'keys', 'recovery.json'), 0o644);
+      const logs = new LogCapture();
+      const b = await setup(dir, logs);
+      expect(b.keys.state).toBe('ready');
+      expect(statSync(join(dir, 'keys')).mode & 0o777).toBe(0o700);
+      expect(statSync(join(dir, 'keys', 'master.key')).mode & 0o777).toBe(0o600);
+      expect(statSync(join(dir, 'keys', 'recovery.json')).mode & 0o777).toBe(0o600);
+      expect(logs.text).toContain('Permessi troppo larghi');
+      b.close();
+      // Un file temporaneo rimasto da un crash con permessi larghi non li trasmette al file finale.
+      const target = join(dir, 'keys', 'x.json');
+      writeFileSync(`${target}.tmp-${process.pid}`, 'vecchio', { mode: 0o666 });
+      writeFileAtomic(target, 'nuovo');
+      expect(statSync(target).mode & 0o777).toBe(0o600);
+      expect(readFileSync(target, 'utf8')).toBe('nuovo');
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it('tag di autenticazione accorciato: rifiutato (segreti e busta di recupero)', async () => {
+    const dir = tempDir();
+    try {
+      const s = await setup(dir);
+      const parts = s.keys.encrypt('x', 'secrets:value:1').split('.');
+      parts[4] = Buffer.from(parts[4]!, 'base64url').subarray(0, 4).toString('base64url');
+      expect(() => s.keys.decrypt(parts.join('.'), 'secrets:value:1')).toThrow();
+      const { key, text } = generateRecoveryKey();
+      const env = wrapMasterKey(randomBytes(32), key, new Date().toISOString());
+      expect(() => unwrapMasterKey({ ...env, tag: Buffer.from(env.tag, 'base64url').subarray(0, 4).toString('base64url') }, text)).toThrow(RecoveryKeyError);
+      s.close();
     } finally {
       cleanup(dir);
     }

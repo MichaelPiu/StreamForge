@@ -48,6 +48,17 @@ export async function migrate(db: Database, migrations: Migration[], backupDir: 
     }
   }
 
+  // Database aggiornato da una versione più recente (es. dopo un rollback dell'immagine):
+  // il codice non conosce lo schema reale. Meglio fermarsi che scrivere dati incoerenti.
+  const known = new Set(migrations.map((m) => m.id));
+  const unknown = [...done.keys()].filter((id) => !known.has(id));
+  if (unknown.length) {
+    throw new MigrationError(
+      `Il database è stato aggiornato da una versione più recente di StreamForge (migrazioni sconosciute: ${unknown.join(', ')}). ` +
+        'Torna alla versione più recente oppure ripristina il backup fatto prima dell’aggiornamento (docs/ROLLBACK.md).',
+    );
+  }
+
   const pending = migrations.filter((m) => !done.has(m.id));
   if (pending.length === 0) return { applied: [], backupFile: null };
 

@@ -10,6 +10,7 @@ import {
   type RecoveryEnvelope,
   RecoveryKeyError,
   backupKeyFromMaster,
+  GCM,
   fsyncDir,
   masterKeyId,
   unwrapMasterKey,
@@ -92,7 +93,7 @@ export async function createBackup(opts: { db: Database; keys: KeyManager; appVe
   const len = Buffer.alloc(4);
   len.writeUInt32BE(headerBuf.length);
   const aad = Buffer.concat([MAGIC, len, headerBuf]);
-  const c = createCipheriv('aes-256-gcm', key, nonce);
+  const c = createCipheriv('aes-256-gcm', key, nonce, GCM);
   c.setAAD(aad);
   const ct = Buffer.concat([c.update(plain), c.final()]);
   key.fill(0);
@@ -113,12 +114,34 @@ export function parseBackup(buf: Buffer): Parsed {
   } catch {
     throw new BackupError('format', 'Intestazione del backup illeggibile');
   }
-  if (header.format !== 1 || !header.cipher || typeof header.masterKeyId !== 'string') throw new BackupError('format', 'Formato di backup non supportato');
+  if (header?.format !== 1) throw new BackupError('format', 'Formato di backup non supportato');
+  if (!validHeader(header)) throw new BackupError('format', 'Intestazione del backup non valida');
   return { header, aad: buf.subarray(0, start + len), ct: buf.subarray(start + len, buf.length - 16), tag: buf.subarray(buf.length - 16) };
 }
 
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const b64len = (v: unknown) => (isStr(v) ? Buffer.from(v, 'base64url').length : -1);
+
+/** L'intestazione è in chiaro e controllabile da chi modifica il file: ogni campo usato va verificato. */
+function validHeader(h: BackupHeader): boolean {
+  const r = h.recovery;
+  return (
+    isStr(h.createdAt) &&
+    isStr(h.appVersion) &&
+    isStr(h.masterKeyId) &&
+    Array.isArray(h.migrations) &&
+    h.migrations.every(isStr) &&
+    Number.isInteger(h.size) &&
+    typeof h.cipher === 'object' &&
+    h.cipher !== null &&
+    b64len(h.cipher.salt) === 16 &&
+    b64len(h.cipher.nonce) === 12 &&
+    (r === null || (typeof r === 'object' && isStr(r.recoveryId) && isStr(r.masterKeyId) && isStr(r.salt) && isStr(r.nonce) && isStr(r.ct) && isStr(r.tag)))
+  );
+}
+
 function decryptPayload(p: Parsed, key: Buffer): Buffer {
-  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(p.header.cipher.nonce, 'base64url'));
+  const d = createDecipheriv('aes-256-gcm', key, Buffer.from(p.header.cipher.nonce, 'base64url'), GCM);
   d.setAAD(p.aad);
   d.setAuthTag(p.tag);
   try {
@@ -267,7 +290,15 @@ const move = (from: string, to: string) => {
  * riprende da dove era arrivato. Il database e le chiavi sostituiti restano in
  * backups/pre-restore-<data>/ per poter tornare indietro a mano.
  */
-export function applyPendingRestore(dataDir: string, log: Logger): { restored: boolean; backupCreatedAt?: string; preRestoreDir?: string } {
+export type RestoreStep = 'old_moved' | 'db_installed' | 'master_key' | 'recovery' | 'done';
+
+export function applyPendingRestore(
+  dataDir: string,
+  log: Logger,
+  /** Solo per i test: chiamato dopo ogni passo (un'eccezione simula un crash in quel punto). */
+  opts: { onStep?: (step: RestoreStep) => void } = {},
+): { restored: boolean; backupCreatedAt?: string; preRestoreDir?: string } {
+  const step = opts.onStep ?? (() => {});
   const dir = restoreDir(dataDir);
   const marker = join(dir, 'pending.json');
   if (!existsSync(marker)) return { restored: false };
@@ -282,18 +313,25 @@ export function applyPendingRestore(dataDir: string, log: Logger): { restored: b
     for (const suffix of ['', '-wal', '-shm']) move(live + suffix, join(pre, `streamforge.db${suffix}`));
     if (!existsSync(join(pre, 'master.key'))) move(join(keysDir, 'master.key'), join(pre, 'master.key'));
     if (!existsSync(join(pre, 'recovery.json'))) move(join(keysDir, 'recovery.json'), join(pre, 'recovery.json'));
+    fsyncDir(pre);
+    step('old_moved');
     renameSync(pendingDb, live);
     fsyncDir(dataDir);
+    step('db_installed');
   }
   mkdirSync(keysDir, { recursive: true, mode: 0o700 });
   if (p.masterKey) writeMasterKeyFile(dataDir, Buffer.from(p.masterKey, 'base64url'), p.stagedAt);
   else if (!existsSync(join(keysDir, 'master.key')) && existsSync(join(pre, 'master.key'))) {
     // Stessa installazione: la master key resta quella di prima.
     renameSync(join(pre, 'master.key'), join(keysDir, 'master.key'));
+    fsyncDir(keysDir);
   }
+  step('master_key');
   if (p.recovery) writeFileAtomic(join(keysDir, 'recovery.json'), JSON.stringify(p.recovery, null, 2) + '\n');
+  step('recovery');
   rmSync(marker);
   fsyncDir(dir);
+  step('done');
   log.warn({ backupCreatedAt: p.backupCreatedAt, preRestoreDir: p.preRestoreDir }, 'Backup ripristinato');
   return { restored: true, backupCreatedAt: p.backupCreatedAt, preRestoreDir: p.preRestoreDir };
 }

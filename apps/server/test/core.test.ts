@@ -54,6 +54,21 @@ describe('migrazioni', () => {
     }
   });
 
+  it('rollback: una versione vecchia non si avvia su un database aggiornato da una più recente', async () => {
+    const dir = tempDir();
+    try {
+      const db = new Database(join(dir, 'a.db'));
+      const m1 = { id: 'x/0001', sql: 'CREATE TABLE t1 (id INTEGER)' };
+      await migrate(db, [m1, { id: 'x/0002', sql: 'CREATE TABLE t2 (id INTEGER)' }], null);
+      await expect(migrate(db, [m1], null)).rejects.toThrow(/versione più recente.*x\/0002/);
+      // Nulla è stato modificato: la versione nuova riparte normalmente.
+      expect((await migrate(db, [m1, { id: 'x/0002', sql: 'CREATE TABLE t2 (id INTEGER)' }], null)).applied).toEqual([]);
+      db.close();
+    } finally {
+      cleanup(dir);
+    }
+  });
+
   it('una migrazione fallita non lascia modifiche parziali', async () => {
     const db = new Database(':memory:');
     await expect(migrate(db, [{ id: 'x/0001', sql: 'CREATE TABLE ok (id INTEGER); CREATE TABLE ok (id INTEGER);' }], null)).rejects.toThrow();

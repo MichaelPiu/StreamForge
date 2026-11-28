@@ -1,0 +1,57 @@
+name: Diagnosi sotto carico
+
+# Solo a mano: misura dettagliata del comportamento sotto carico (scripts/diag/), su Linux
+# amd64 e arm64 nativi, in tre varianti per isolare le cause dei picchi di latenza:
+#   disk    cartella dati sul disco del runner (come measure.mjs), con profilo CPU del server
+#   tmpfs   cartella dati in /dev/shm: se i picchi spariscono, la causa è l'I/O su disco
+#   pinned  server sulla CPU 0, generatore di carico sulla CPU 1: se migliora, la causa è la
+#           competizione per la CPU fra generatore e server sulla stessa macchina (2 vCPU)
+# Non pubblica nulla.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: ${{ matrix.arch }} ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        variant: [disk, tmpfs, pinned]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Macchina
+        run: nproc; lscpu | head -20; df -hT "$RUNNER_TEMP" /dev/shm
+      - name: Diagnosi (${{ matrix.variant }})
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          OUT="diag-${{ matrix.arch }}-$VARIANT.json"
+          case "$VARIANT" in
+            disk)   SF_DIAG_CPU_PROF="$RUNNER_TEMP/prof" node scripts/diag/load-diag.mjs > "$OUT" ;;
+            tmpfs)  SF_DIAG_DATA=/dev/shm node scripts/diag/load-diag.mjs > "$OUT" ;;
+            pinned) SF_DIAG_SERVER_CPUS=0 taskset -c 1 node scripts/diag/load-diag.mjs > "$OUT" ;;
+          esac
+          if [ "$VARIANT" = disk ]; then
+            node scripts/diag/profile-summary.mjs "$RUNNER_TEMP"/prof/*.cpuprofile 30 > "profile-${{ matrix.arch }}.json"
+          fi
+          node -e 'const o=require("./"+process.argv[1]); const c=o.checks; if(c.duplicates||c.notDone||c.events!==c.overlayMessages){console.error(c);process.exit(1)}' "$OUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: diag-${{ matrix.arch }}-${{ matrix.variant }}
+          path: |
+            diag-*.json
+            profile-*.json

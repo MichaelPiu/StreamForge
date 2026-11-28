@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync, chmodSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync, chmodSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Database } from '../db/database.ts';
 import type { Migration } from '../db/migrate.ts';
@@ -113,6 +113,8 @@ export class KeyStateError extends Error {}
 
 const b64 = (b: Buffer) => b.toString('base64url');
 const unb64 = (s: string) => Buffer.from(s, 'base64url');
+/** Tag GCM sempre di 16 byte: un tag accorciato renderebbe più facile falsificare un messaggio. */
+export const GCM = { authTagLength: 16 } as const;
 const hkdf = (ikm: Buffer, salt: Buffer, info: string, len = 32) => Buffer.from(hkdfSync('sha256', ikm, salt, info, len));
 
 /** Identificativo pubblico di una master key: HMAC con etichetta fissa, non rivela la chiave. */
@@ -123,7 +125,9 @@ const recoveryId = (rk: Buffer) => hkdf(rk, Buffer.alloc(0), 'streamforge/recove
 export function writeFileAtomic(path: string, data: string | Buffer, mode = 0o600): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.tmp-${process.pid}`;
-  const fd = openSync(tmp, 'w', mode);
+  // Un temporaneo rimasto da un crash potrebbe avere permessi più larghi: si ricrea da zero ('wx').
+  rmSync(tmp, { force: true });
+  const fd = openSync(tmp, 'wx', mode);
   try {
     writeSync(fd, typeof data === 'string' ? Buffer.from(data) : data);
     fsyncSync(fd);
@@ -158,7 +162,7 @@ export function wrapMasterKey(mk: Buffer, rk: Buffer, createdAt: string): Recove
   const mkId = masterKeyId(mk);
   const rid = recoveryId(rk);
   const kek = hkdf(rk, salt, 'streamforge/recovery-wrap/v1');
-  const c = createCipheriv('aes-256-gcm', kek, nonce);
+  const c = createCipheriv('aes-256-gcm', kek, nonce, GCM);
   c.setAAD(Buffer.from(`streamforge/recovery/v1|${mkId}|${rid}`));
   const ct = Buffer.concat([c.update(mk), c.final()]);
   kek.fill(0);
@@ -176,12 +180,18 @@ export function unwrapMasterKey(env: RecoveryEnvelope, recoveryKeyText: string):
   }
   try {
     if (recoveryId(rk) !== env.recoveryId) throw new RecoveryKeyError('wrong', 'Questa recovery key non corrisponde: è valida, ma appartiene a un’altra installazione o a una chiave sostituita');
-    const kek = hkdf(rk, unb64(env.salt), 'streamforge/recovery-wrap/v1');
-    const d = createDecipheriv('aes-256-gcm', kek, unb64(env.nonce));
+    const salt = typeof env.salt === 'string' ? unb64(env.salt) : Buffer.alloc(0);
+    const nonce = typeof env.nonce === 'string' ? unb64(env.nonce) : Buffer.alloc(0);
+    if (salt.length !== 16 || nonce.length !== 12 || typeof env.ct !== 'string' || typeof env.tag !== 'string' || typeof env.masterKeyId !== 'string') {
+      throw new RecoveryKeyError('wrong', 'File di recupero danneggiato');
+    }
+    const kek = hkdf(rk, salt, 'streamforge/recovery-wrap/v1');
+    const d = createDecipheriv('aes-256-gcm', kek, nonce, GCM);
     d.setAAD(Buffer.from(`streamforge/recovery/v1|${env.masterKeyId}|${env.recoveryId}`));
-    d.setAuthTag(unb64(env.tag));
     let mk: Buffer;
     try {
+      // Dentro il try: un tag di lunghezza sbagliata (file manomesso) è "busta danneggiata", non un errore interno.
+      d.setAuthTag(unb64(env.tag));
       mk = Buffer.concat([d.update(unb64(env.ct)), d.final()]);
     } catch {
       throw new RecoveryKeyError('wrong', 'La recovery key non apre questa busta: chiave errata o file di recupero danneggiato');
@@ -197,14 +207,14 @@ export function unwrapMasterKey(env: RecoveryEnvelope, recoveryKeyText: string):
 
 function encryptWith(key: Buffer, kid: string, plaintext: string, aad: string): string {
   const nonce = randomBytes(12);
-  const c = createCipheriv('aes-256-gcm', key, nonce);
+  const c = createCipheriv('aes-256-gcm', key, nonce, GCM);
   c.setAAD(Buffer.from(`${kid}|${aad}`, 'utf8'));
   const ct = Buffer.concat([c.update(plaintext, 'utf8'), c.final()]);
   return ['v2', kid, b64(nonce), b64(ct), b64(c.getAuthTag())].join('.');
 }
 
 function decryptWith(key: Buffer, kid: string, parts: string[], aad: string): string {
-  const d = createDecipheriv('aes-256-gcm', key, unb64(parts[2]!));
+  const d = createDecipheriv('aes-256-gcm', key, unb64(parts[2]!), GCM);
   d.setAAD(Buffer.from(`${kid}|${aad}`, 'utf8'));
   d.setAuthTag(unb64(parts[4]!));
   return Buffer.concat([d.update(unb64(parts[3]!)), d.final()]).toString('utf8');
@@ -212,7 +222,7 @@ function decryptWith(key: Buffer, kid: string, parts: string[], aad: string): st
 
 /** Formato v1 dello Sprint 1: AES-256-GCM con la chiave diretta. Solo lettura. */
 function decryptV1(rawKey: Buffer, parts: string[], aad: string): string {
-  const d = createDecipheriv('aes-256-gcm', rawKey, unb64(parts[1]!));
+  const d = createDecipheriv('aes-256-gcm', rawKey, unb64(parts[1]!), GCM);
   d.setAAD(Buffer.from(aad, 'utf8'));
   d.setAuthTag(unb64(parts[3]!));
   return Buffer.concat([d.update(unb64(parts[2]!)), d.final()]).toString('utf8');
@@ -288,11 +298,28 @@ export class KeyManager {
   }
 
   private readMaster(path: string): Buffer {
+    this.tightenMode(path, 0o600);
     const raw = readFileSync(path, 'utf8').trim();
     // Sprint 1: il file conteneva solo la chiave in base64url.
     const mk = raw.startsWith('{') ? unb64((JSON.parse(raw) as MasterKeyFile).key) : unb64(raw);
     if (mk.length !== 32) throw new KeyStateError(`File di chiave non valido: ${path}`);
     return mk;
+  }
+
+  /**
+   * Permessi corretti anche su file e cartelle già esistenti (copiati a mano, volume Docker
+   * creato da un altro utente): mkdir/open applicano il modo solo quando creano.
+   */
+  private tightenMode(path: string, mode: number) {
+    try {
+      const cur = statSync(path).mode & 0o777;
+      if (cur & 0o077) {
+        chmodSync(path, mode);
+        this.log.warn({ path: path.slice(this.dataDir.length + 1), mode: cur.toString(8) }, 'Permessi troppo larghi su un file di chiave: corretti');
+      }
+    } catch {
+      /* file assente o filesystem senza permessi POSIX */
+    }
   }
 
   readEnvelope(): RecoveryEnvelope | null {
@@ -313,6 +340,8 @@ export class KeyManager {
   open(): void {
     this.opened = true;
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    this.tightenMode(this.dir, 0o700);
+    this.tightenMode(this.recoveryFile, 0o600);
     this.migrateLegacyKey();
     this.reconcileRotation();
 

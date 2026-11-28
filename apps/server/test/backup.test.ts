@@ -249,6 +249,29 @@ describe('backup e ripristino', () => {
       expect((await call<{ error: string }>(s.base, sess, 'POST', '/api/v1/backup/restore/apply', { password: ADMIN_PASSWORD })).body.error).toBe('backup_corrupt');
       expect((await upload(s, sess, data.subarray(0, 40))).body.error).toBe('backup_format');
       expect((await upload(s, sess, Buffer.from('non sono un backup'))).body.error).toBe('backup_format');
+      // Intestazione con campi di tipo sbagliato (file costruito ad arte): errore di formato, mai un 500.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- intestazione volutamente malformata
+      type H = Record<string, any>;
+      const rebuild = (mutate: (h: H) => void) => {
+        const len = data.readUInt32BE(8);
+        const h = JSON.parse(data.subarray(12, 12 + len).toString('utf8'));
+        mutate(h);
+        const hb = Buffer.from(JSON.stringify(h));
+        const lb = Buffer.alloc(4);
+        lb.writeUInt32BE(hb.length);
+        return Buffer.concat([data.subarray(0, 8), lb, hb, data.subarray(12 + len)]);
+      };
+      for (const mutate of [
+        (h: H) => (h.migrations = 'core/0001'),
+        (h: H) => (h.cipher.nonce = 'AAAA'),
+        (h: H) => (h.cipher = null),
+        (h: H) => (h.recovery = { recoveryId: 1 }),
+        (h: H) => (h.masterKeyId = 42),
+      ]) {
+        const r = await upload(s, sess, rebuild(mutate));
+        expect(r.status, JSON.stringify(r.body)).toBe(400);
+        expect(r.body.error).toBe('backup_format');
+      }
       expect(existsSync(join(s.dataDir, 'restore', 'pending.json'))).toBe(false);
     } finally {
       await s.close();
