@@ -165,9 +165,14 @@ jobs:
         run: |
           . "$RUNNER_TEMP/u.sh"
           docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" node persistence-check.mjs write /data/sf-check.json
+          # Umbrel rimuove il container all'arresto: i log si seguono in tempo reale da prima dello stop.
+          D logs -f --since 1s "$C" > "$RUNNER_TEMP/stop.log" 2>&1 &
+          sleep 1
           U apps.stop.mutate --appId "$APP"
           wait_state stopped 300
-          LAST=$(D logs --tail 3 "$C" 2>&1); case "$LAST" in *'Arresto completato'*) echo "arresto pulito: Arresto completato" ;; *) echo "::warning::log di arresto non trovato" ;; esac
+          sleep 2
+          if grep 'Arresto completato' "$RUNNER_TEMP/stop.log" >/dev/null; then echo "arresto pulito: Arresto completato"; else echo "::warning::log di arresto non trovato"; tail -5 "$RUNNER_TEMP/stop.log"; fi
+          echo "container dopo lo stop: $(D ps -a --filter "name=$C" --format '{{.Status}}' || true)"
           U apps.start.mutate --appId "$APP"
           wait_state ready 300
           wait_healthy
