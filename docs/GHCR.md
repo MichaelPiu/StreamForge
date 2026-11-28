@@ -1,13 +1,13 @@
 # Immagine Docker su GHCR
 
-> Stato: **0.1.0 pubblicata** il 2026-11-28 come immagine privata. Il passaggio a **pubblica** è autorizzato (D-10) ma **in attesa**: la visibilità del pacchetto si cambia solo dall'interfaccia web di GitHub (vedi sotto). Fino ad allora il pull anonimo **non** funziona. Stato aggiornato in [RELEASE_PUBLIC_0.1.0_REPORT.md](RELEASE_PUBLIC_0.1.0_REPORT.md). Nessuna ricompilazione: diventerà pubblica l'immagine già verificata.
+> Stato: **0.1.0 pubblica** dal 2026-11-28. Pubblicata prima come immagine privata, poi resa pubblica dal responsabile senza ricompilare: è la stessa immagine già verificata. Pull anonimo verificato su amd64 e arm64 ([RELEASE_PUBLIC_0.1.0_REPORT.md](RELEASE_PUBLIC_0.1.0_REPORT.md)).
 
 ## Versioni pubblicate
 
 | Tag | Commit | Run | Digest dell'indice multi-arch (da usare) |
 |---|---|---|---|
 | `0.1.0` | `f5aaf4b` | [46185621844](https://github.com/MichaelPiu/StreamForge/actions/runs/46185621844) | `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170` |
-| `latest` | — | **non ancora creato** | sarà lo stesso digest di `0.1.0`, copiato senza ricompilare (`promote-latest.yml`) |
+| `latest` | `f5aaf4b` | [46191034060](https://github.com/MichaelPiu/StreamForge/actions/runs/46191034060) (`promote-latest.yml`) | `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`: lo stesso di `0.1.0`, copiato senza ricompilare |
 
 | Architettura | Digest dell'immagine | Dimensione |
 |---|---|---|
@@ -64,6 +64,8 @@ Per ritirare una versione: GitHub → Packages → streamforge → versione → 
 Da quando il pacchetto è pubblico, Umbrel e qualsiasi server Docker scaricano l'immagine **senza** `docker login` e senza token GitHub. Se in passato hai fatto `docker login ghcr.io` sul server per la prova privata, toglilo con `sudo docker logout ghcr.io` ed elimina il token su GitHub.
 
 ## Cambiare la visibilità del pacchetto
+
+Il pacchetto `streamforge` è già **pubblico**. Questa sezione serve solo per un eventuale pacchetto nuovo.
 
 La visibilità di un pacchetto GHCR si cambia **solo dall'interfaccia web di GitHub**. L'API REST non offre questa operazione, e rendere pubblico il repository non rende pubblico il pacchetto.
 

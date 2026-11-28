@@ -32,7 +32,7 @@ L'icona Scintilla è in [`assets/icon.svg`](../assets/icon.svg) del repository: 
 | `manifestVersion: 1` salvo funzioni più recenti | `1` | ✅ |
 | `storage: dataRoot: data` | presente | ✅ |
 | `version` è la versione dell'app, non `latest` né un digest | `"0.1.0"` | ✅ |
-| `port` univoco nello store: è la porta di app_proxy; `APP_PORT` è la porta interna | `port: 3990`, `APP_PORT: 3990` | ✅ da confermare con il linter ufficiale (controlla i conflitti) |
+| `port` univoco nello store: è la porta di app_proxy; `APP_PORT` è la porta interna | `port: 3990`, `APP_PORT: 3990` | ✅ confermato dal linter ufficiale |
 | `releaseNotes: ""` e `gallery: []` per un'app nuova | sì | ✅ |
 | `icon` ammesso nei Community App Store (omesso solo nello store ufficiale) | URL di `assets/icon.svg` | ✅ |
 | `deterministicPassword: true` solo se la password dell'app è davvero `${APP_PASSWORD}` | `ADMIN_PASSWORD: ${APP_PASSWORD}` crea l'account `admin` al primo avvio | ✅ |
@@ -43,12 +43,12 @@ L'icona Scintilla è in [`assets/icon.svg`](../assets/icon.svg) del repository: 
 | `restart: on-failure`, `init: true` dove serve | sì | ✅ |
 | `user: "1000:1000"` se l'immagine lo supporta | l'immagine gira come 1000 | ✅ |
 | Dati persistenti in bind mount `${APP_DATA_DIR}/data/...`, nessun volume con nome | `${APP_DATA_DIR}/data:/data` | ✅ |
-| Immagine prebuilt amd64 + arm64, scaricabile **senza credenziali** | pubblica dal rilascio 0.1.0 | ✅ verificato dal workflow `verify-public.yml` |
+| Immagine prebuilt amd64 + arm64, scaricabile **senza credenziali** | pubblica, pull anonimo amd64 + arm64 | ✅ verificato dal workflow `verify-public.yml` |
 | Immagine fissata come `tag@sha256:<digest dell'indice>`, non `latest` | `0.1.0@sha256:65ebdae9…6170` | ✅ |
 | Niente socket Docker, `privileged`, rete host, mount ampi | nessuno | ✅ |
 | Si apre su una pagina web utile senza SSH | dashboard con login | ✅ |
 | Backup: nessun `backupIgnore` su database e chiavi | nessun `backupIgnore` | ✅: database e `keys/` devono stare nei backup di Umbrel |
-| Linter ufficiale `npm run lint:apps -- <id> --check-images` | eseguito in CI dal workflow `verify-public.yml` (job "Linter ufficiale Umbrel") | vedi [RELEASE_PUBLIC_0.1.0_REPORT.md](RELEASE_PUBLIC_0.1.0_REPORT.md) |
+| Linter ufficiale `npm run lint:apps -- <id> --check-images` | eseguito in CI dal workflow `verify-public.yml`, run [46191175375](https://github.com/MichaelPiu/StreamForge/actions/runs/46191175375): "No issues found." | ✅ |
 | Prova tramite Umbrel: installazione, apertura dalla home, credenziali, funzione principale, riavvio, persistenza, log | **da fare sull'hardware** ([UMBREL_INSTALL.md](UMBREL_INSTALL.md) Metodo A + [UMBREL_TEST.md](UMBREL_TEST.md)) | ☐ NOT VERIFIED |
 
 ## Come diventerebbe uno store (quando sarà autorizzato)
