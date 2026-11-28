@@ -8,6 +8,7 @@ coverage/
 # Dati locali: database, chiavi di cifratura, backup, ripristini in corso
 .data/
 data/
+!deploy/umbrel/*/data/
 *.db
 *.db-wal
 *.db-shm

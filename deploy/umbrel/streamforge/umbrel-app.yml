@@ -1,5 +1,9 @@
 manifestVersion: 1
 id: michaelpiu-streamforge
+# Come in michaelpiu-twitch-first-chat (in produzione sullo stesso store): la cartella data/
+# del pacchetto viene creata da Umbrel con proprietario 1000, lo stesso utente del container.
+storage:
+  dataRoot: data
 category: media
 name: StreamForge
 version: "0.1.0"
@@ -10,15 +14,17 @@ description: >-
   integrations with Twitch, YouTube, Kick, OBS and more.
 
 
-  This is an early development build (Sprint 1). It contains the foundation
-  only: sign-in, a persistent event bus, a live dashboard and an OBS overlay
-  that reconnects automatically. No streaming platform integration is
-  available yet.
+  This is an early development build. It contains the foundation only:
+  sign-in, a persistent event bus, a live dashboard, an OBS overlay that
+  reconnects automatically and recovers missed events, encrypted secrets
+  with a recovery key, and encrypted backups. No streaming platform
+  integration is available yet.
 
 
-  Sign in with username "admin" and the password shown by Umbrel, create an
+  Sign in with username "admin" and the password shown by Umbrel, open
+  "Data security" to create and save your recovery key, then create an
   overlay, copy its URL into an OBS Browser Source and send a test event.
-releaseNotes: "First development build: foundation, dashboard, test events and OBS overlay."
+releaseNotes: "Development build: foundation, dashboard, test events, OBS overlay, recovery key and encrypted backups."
 developer: MichaelPiu
 website: https://github.com/MichaelPiu/streamforge
 dependencies: []

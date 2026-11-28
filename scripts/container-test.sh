@@ -37,7 +37,7 @@ docker image inspect "$IMAGE" --format 'os/arch: {{.Os}}/{{.Architecture}}  dime
 echo "dimensione: $(( $(docker image inspect "$IMAGE" --format '{{.Size}}') / 1024 / 1024 )) MiB"
 
 step "Nessun segreto, database o modulo nativo dentro l'immagine"
-FOUND="$(docker run --rm --entrypoint sh "$IMAGE" -c "find / -xdev \( -name '*.key' -o -name '.env' -o -name '.env.*' -o -name '*.db' -o -name '*.sfbak' -o -name '*.pem' \) -not -path '/proc/*' -not -path '/etc/ssl/*' -not -path '/usr/local/lib/node_modules/npm/*' 2>/dev/null; find /app -name '*.node' 2>/dev/null" || true)"
+FOUND="$(docker run --rm --entrypoint sh "$IMAGE" -c "find / -xdev \( -name '*.key' -o -name '.env' -o -name '.env.*' -o -name '*.db' -o -name '*.sfbak' -o -name '*.pem' \) -not -path '/proc/*' -not -path '/etc/ssl*/cert.pem' -not -path '/etc/ssl*/certs/*' -not -path '/usr/local/lib/node_modules/npm/*' 2>/dev/null; find /app -name '*.node' 2>/dev/null" || true)"
 if [ -n "$FOUND" ]; then echo "$FOUND"; echo "file non ammessi nell'immagine" >&2; exit 1; fi
 echo "nessuno"
 docker run --rm --entrypoint sh "$IMAGE" -c 'env' | grep -iE 'password|secret|token|key=' && { echo "variabili sensibili nell'immagine" >&2; exit 1; } || echo "nessuna variabile sensibile"

@@ -4,14 +4,17 @@
 > Database: **SQLite 3 in modalità WAL**, file unico `/data/streamforge.db`, driver `node:sqlite` integrato (ADR-020).
 > Migrazioni: ogni modulo dichiara le proprie (`id` = `<modulo>/<NNNN>_<nome>`), applicate all'avvio ognuna nella propria transazione, con checksum (una migrazione già applicata non può essere modificata) e backup automatico del file prima di modificare un database esistente.
 
-## Stato dello Sprint 1 — tabelle realmente implementate
+## Stato dopo lo Sprint 1b — tabelle realmente implementate
 
 | Migrazione | Tabelle | File |
 |---|---|---|
 | `core/0001_event_log` | `events` (dedup `UNIQUE(platform,type,source_id)`), `event_deliveries` (stato per sottoscrittore: `pending/processing/done/dead`, tentativi, prossimo tentativo, ultimo errore) | `apps/server/src/core/events/bus.ts` |
 | `core/0002_audit_log` | `audit_log` | `apps/server/src/core/audit.ts` |
+| `core/0003_key_state` (Sprint 1b) | `key_state` (riga unica): identificativo della master key, stato della recovery key (`none/pending/confirmed`), date di creazione, conferma, rotazione, ultimo backup. **Nessuna chiave**, nemmeno cifrata | `apps/server/src/core/security/keys.ts` |
 | `auth/0001_users_sessions` | `users`, `sessions` (hash del token, CSRF, scadenze per inattività e assoluta) | `apps/server/src/modules/auth/service.ts` |
-| `overlays/0001_overlays` | `overlays`, `overlay_tokens` (hash + copia cifrata, ADR-026), `overlay_messages` (seq `AUTOINCREMENT`, ack, base del resume) | `apps/server/src/modules/overlays/service.ts` |
+| `overlays/0001_overlays` | `overlays`, `overlay_tokens` (hash + copia cifrata, ADR-026; dallo Sprint 1b la copia cifrata di un token revocato è svuotata), `overlay_messages` (seq `AUTOINCREMENT`, ack, base del resume) | `apps/server/src/modules/overlays/service.ts` |
+
+File fuori dal database, nella cartella dati: `keys/master.key` e `keys/recovery.json` (ADR-028), `backups/pre-migration-*.db` (copia prima di ogni migrazione), `backups/pre-restore-*/` (dati sostituiti da un ripristino), `restore/` (ripristino preparato, applicato al riavvio).
 
 Differenze rispetto allo schema di riferimento qui sotto: nello Sprint 1 `events` non ha ancora le FK verso `viewers` e `stream_sessions` (arriveranno con le integrazioni), le date di scheduling sono millisecondi `INTEGER`, e `event_deliveries` sostituisce la tabella generica `jobs` per la consegna degli eventi. Le altre tabelle (automazioni, alert, chat, plugin, variabili) sono ancora **solo progetto**.
 

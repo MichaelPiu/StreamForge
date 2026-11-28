@@ -11,7 +11,9 @@ services:
       PROXY_AUTH_WHITELIST: "/overlay/*,/overlay-assets/*,/ws/overlay"
 
   web:
-    # Da sostituire con il digest dell'immagine pubblicata prima del rilascio sullo store.
+    # NON ANCORA PUBBLICATA: la pubblicazione delle immagini non è approvata (ADR-029).
+    # Prima dell'installazione: pubblicare, poi sostituire con tag + digest, come
+    # ghcr.io/michaelpiu/streamforge:0.1.0@sha256:<digest dell'indice multi-arch>.
     image: ghcr.io/michaelpiu/streamforge:0.1.0
     user: "1000:1000"
     init: true
