@@ -2,6 +2,7 @@
 // (lo stesso percorso di un browser e di OBS). Usato dal workflow `umbrel-e2e.yml`.
 //
 //   UMBREL_PASSWORD=… APP_PASSWORD=… node scripts/umbrel-e2e.mjs
+//   APP_BASE=https://<ip>:3990 UMBREL_BASE=https://<ip> (certificato di Umbrel: NODE_TLS_REJECT_UNAUTHORIZED=0)
 //
 // Verifica:
 //   1. senza login di Umbrel: dashboard, API e health check reindirizzano al login di Umbrel;
@@ -42,7 +43,8 @@ ok('senza login di Umbrel: dashboard, API e health check reindirizzano al login 
 // 2. Login di Umbrel (tRPC user.login: imposta il cookie dell'app gateway)
 const ul = await fetch(`${umbrel}/trpc/user.login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: umbrelPassword }) });
 if (ul.status !== 200) fail(`login di Umbrel: HTTP ${ul.status}`);
-const umbrelCookies = cookiesFrom(ul).filter((c) => c.startsWith('UMBREL_APP_SESSION='));
+// HTTP: UMBREL_APP_SESSION; HTTPS (umbrelOS 2.0, stessa porta): __Host-UMBREL_APP_SESSION_HTTPS.
+const umbrelCookies = cookiesFrom(ul).filter((c) => c.startsWith('UMBREL_APP_SESSION=') || c.startsWith('__Host-UMBREL_APP_SESSION_HTTPS='));
 if (!umbrelCookies.length) fail('login di Umbrel: cookie dell\'app gateway assente');
 const U = umbrelCookies.join('; ');
 ok('login di Umbrel');

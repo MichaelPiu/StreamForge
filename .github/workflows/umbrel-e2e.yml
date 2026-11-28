@@ -146,6 +146,22 @@ jobs:
       - name: Routing, login e WebSocket attraverso l'app gateway
         run: node scripts/umbrel-e2e.mjs
 
+      - name: Da un altro dispositivo della LAN (HTTP e HTTPS sulla stessa porta)
+        # Un container sul bridge Docker del runner raggiunge l'IP del server come farebbe un PC
+        # della LAN (OBS): il traffico entra da un'interfaccia diversa da lo e passa dalla regola
+        # nftables di umbrelOS (porta pubblica 3990 → listener nascosto). Lo script gira con il Node
+        # dell'immagine StreamForge pubblica.
+        env:
+          INDEX_DIGEST: ${{ inputs.index_digest }}
+        run: |
+          HOSTIP=$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<NF;i++) if($i=="src") print $(i+1)}')
+          echo "IP del server (runner): $HOSTIP"
+          LAN() { docker run --rm -v "$PWD/scripts:/s:ro" -e UMBREL_PASSWORD -e APP_PASSWORD "$@" --entrypoint node "ghcr.io/michaelpiu/streamforge@$INDEX_DIGEST" /s/umbrel-e2e.mjs; }
+          echo "--- HTTP"
+          LAN -e APP_BASE="http://$HOSTIP:3990" -e UMBREL_BASE="http://$HOSTIP"
+          echo "--- HTTPS (certificato di Umbrel non verificato in prova)"
+          LAN -e APP_BASE="https://$HOSTIP:3990" -e UMBREL_BASE="https://$HOSTIP" -e NODE_TLS_REJECT_UNAUTHORIZED=0 -e NODE_NO_WARNINGS=1
+
       - name: Prova end-to-end dentro il container e stato per la persistenza
         run: |
           . "$RUNNER_TEMP/u.sh"
