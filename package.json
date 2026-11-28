@@ -1,0 +1,39 @@
+{
+  "name": "streamforge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted streaming automation & alert platform for Umbrel OS",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @streamforge/server",
+    "dev:dashboard": "npm run dev --workspace @streamforge/dashboard",
+    "build": "npm run build --workspace @streamforge/dashboard && npm run build --workspace @streamforge/overlay && npm run build --workspace @streamforge/server",
+    "start": "npm run start --workspace @streamforge/server",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p packages/shared --noEmit && tsc -p apps/server --noEmit && tsc -p apps/overlay --noEmit && tsc -p apps/dashboard --noEmit",
+    "lint": "eslint .",
+    "check": "npm run typecheck && npm run lint && npm test && node scripts/licenses.mjs --check && node scripts/check-secrets.mjs",
+    "measure": "node scripts/measure.mjs",
+    "licenses": "node scripts/licenses.mjs",
+    "check:secrets": "node scripts/check-secrets.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.11",
+    "eslint": "10.16.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  },
+  "author": "MichaelPiu",
+  "packageManager": "npm@11.20.0"
+}

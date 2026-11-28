@@ -1,0 +1,149 @@
+/* Overlay per OBS Browser Source (sfondo trasparente). Solo animazioni su transform/opacity. */
+:root {
+  --violet: #7c5cff;
+  --blue: #3b82f6;
+  --cyan: #22d3ee;
+  --ink: #f5f6fb;
+  --muted: #a9adc4;
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: start center;
+  padding-top: 6vh;
+  pointer-events: none;
+}
+
+.sf-card {
+  grid-area: 1 / 1;
+  position: relative;
+  min-width: 420px;
+  max-width: 720px;
+  padding: 22px 30px 24px;
+  border-radius: 20px;
+  background: linear-gradient(160deg, rgba(22, 20, 38, 0.94), rgba(12, 13, 24, 0.94));
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 24px 60px -18px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(124, 92, 255, 0.18) inset;
+  color: var(--ink);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-24px) scale(0.96);
+  transition:
+    opacity 380ms ease,
+    transform 520ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
+}
+.sf-card.sf-in {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+.sf-card.sf-out {
+  opacity: 0;
+  transform: translateY(-12px) scale(0.98);
+  transition:
+    opacity 400ms ease,
+    transform 400ms ease;
+}
+
+.sf-glow {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--violet), var(--blue), var(--cyan));
+}
+
+.sf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.sf-label {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: linear-gradient(90deg, #b9a8ff, var(--cyan));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.sf-test {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--muted);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.sf-title {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.sf-name {
+  font-size: 34px;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.sf-amount {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--cyan);
+}
+.sf-message {
+  margin-top: 8px;
+  font-size: 19px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+#status {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font: 12px/1.2 ui-monospace, Menlo, monospace;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.6);
+}
+#status[data-state='open'] {
+  color: #6ee7b7;
+}
+#status[data-state='reconnecting'] {
+  color: #fcd34d;
+}
+
+#fatal {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 80vw;
+  padding: 18px 24px;
+  border-radius: 14px;
+  background: rgba(20, 10, 18, 0.92);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+  font-size: 20px;
+  text-align: center;
+}

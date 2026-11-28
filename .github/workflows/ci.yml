@@ -1,0 +1,140 @@
+name: CI
+
+# Nessuna pubblicazione di immagini: la distribuzione (GHCR, store Umbrel) non è ancora
+# approvata. Questo workflow costruisce e prova soltanto.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 1. Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # cronologia completa per il controllo dei segreti
+      - name: 2. Node.js 26 (versione da .node-version)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: 3. Dipendenze (lockfile, versioni bloccate)
+        run: npm ci
+      - name: Segreti (file inclusi e cronologia)
+        run: node scripts/check-secrets.mjs --history
+      - name: Licenze delle dipendenze
+        run: node scripts/licenses.mjs --check
+      - name: 4. Lint
+        run: npm run lint
+      - name: 5. Typecheck
+        run: npm run typecheck
+      - name: 6. Test automatici
+        run: npm test
+      - name: 7. Build frontend (dashboard)
+        run: npm run build --workspace @streamforge/dashboard
+      - name: 9. Build overlay
+        run: npm run build --workspace @streamforge/overlay
+      - name: 8. Build backend (bundle del server + interfacce compilate)
+        run: npm run build --workspace @streamforge/server
+      - name: Avvio del server compilato e smoke test
+        run: |
+          cd apps/server
+          DATA_DIR="$RUNNER_TEMP/sf-data" PUBLIC_DIR=dist/public ADMIN_PASSWORD=ci-password-12345 node dist/main.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          PID=$!
+          cd ../..
+          for i in $(seq 1 50); do curl -fs http://127.0.0.1:3990/healthz && break; sleep 0.2; done
+          SF_PASSWORD=ci-password-12345 node scripts/smoke.mjs
+          kill -TERM $PID; wait $PID
+          grep -q 'Arresto completato' "$RUNNER_TEMP/server.log"
+
+  # Versione minima dichiarata in package.json (engines): i test devono passare anche lì.
+  node-min:
+    name: Test su Node 26.0.0 (versione minima)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.0.0
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  # Immagine reale per ogni architettura, costruita ed eseguita su un runner NATIVO
+  # (niente emulazione): arm64 su ubuntu-24.04-arm.
+  docker:
+    name: Docker ${{ matrix.arch }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            node_arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            node_arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: docker/setup-buildx-action@v4
+      - name: 10/11. Build immagine linux/${{ matrix.arch }}
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          build-args: VERSION=ci-${{ github.sha }}
+          tags: streamforge:ci
+          load: true
+          push: false
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,scope=docker-${{ matrix.arch }},mode=max
+      - name: 12. Smoke test, persistenza, riavvio, arresto pulito
+        run: scripts/container-test.sh streamforge:ci ${{ matrix.node_arch }}
+
+  # Misure di prestazioni sul server compilato, su Linux amd64 e arm64 (informative:
+  # i runner condivisi sono rumorosi, i numeri servono come ordine di grandezza).
+  performance:
+    name: Prestazioni ${{ matrix.arch }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Misura (riposo, latenza, raffiche 100/300/1000/5000, riavvio, recupero)
+        run: node scripts/measure.mjs | tee measure-linux-${{ matrix.arch }}.json
+      - name: Nessun evento perso
+        run: node -e 'const o=require("./measure-linux-${{ matrix.arch }}.json"); if(!o.final.ok||!o.recovery.ok||o.bursts.some(b=>!b.check.ok)) process.exit(1)'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: measure-linux-${{ matrix.arch }}
+          path: measure-linux-${{ matrix.arch }}.json

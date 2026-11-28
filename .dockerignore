@@ -1,0 +1,20 @@
+**/node_modules
+**/dist
+**/coverage
+.git
+.github
+.data
+data
+docs
+**/*.log
+**/.DS_Store
+# Mai nell'immagine: segreti, chiavi, database e backup locali
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sfbak
+**/keys

@@ -1,0 +1,189 @@
+# StreamForge — Registro delle decisioni architetturali (ADR)
+
+> Formato: contesto → decisione → alternative → conseguenze. Stato: **Proposta** (da approvare), **Accettata**, **Superata**.
+> Le decisioni marcate ⚠️ richiedono una scelta esplicita del responsabile del progetto.
+
+---
+
+### ADR-001 — Progetto nuovo, riuso ragionato di `twitch-first-chat` — *Accettata (Fase 0)*
+**Contesto**: la cartella di lavoro contiene progetti indipendenti; nessun repository StreamForge esiste. `twitch-first-chat` (MIT, tuo) è un'app Node 24 + SQLite + EventSub WS già pubblicata su Umbrel.
+**Decisione**: creare `streamforge/` come nuovo repository; portare in TypeScript le parti già provate (Device Code Flow, client EventSub, hub overlay, packaging Umbrel) adattandole alle nuove interfacce. Non modificare `twitch-first-chat`.
+**Alternative**: estendere `twitch-first-chat` (scartata: scopo e architettura troppo diversi).
+
+### ADR-002 — Monolite modulare in un solo container — *Accettata (Fase 0)*
+**Contesto**: Umbrel su hardware modesto; 14 componenti richiesti.
+**Decisione**: un processo Node con moduli isolati per cartella, schema e interfaccia, comunicanti via event bus; worker thread per sandbox.
+**Alternative**: microservizi con broker (NATS/Redis) — scartata per RAM (≥ 40 MB per servizio), complessità di deploy e nessun beneficio a scala mono-utente.
+**Conseguenze**: scalabilità orizzontale non prevista (non necessaria). Confini modulari mantenuti con regole lint di import (`eslint-plugin-boundaries`) per poter estrarre un modulo in futuro.
+
+### ADR-003 — Node.js LTS + TypeScript — *Accettata (Fase 0); versione: Node 26 (ADR-019, D-03)*
+**Alternative valutate**:
+| Opzione | Pro | Contro |
+|---|---|---|
+| **Node + TS** | Ecosistema migliore per WS/OBS/Twitch; stesso linguaggio di dashboard e overlay; esperienza già maturata nel progetto esistente | RAM superiore a Go/Rust |
+| Go | RAM/CPU bassissime, binario unico | Tipi non condivisi con il frontend, sandbox JS per plugin più complessa |
+| Rust | Prestazioni massime | Tempi di sviluppo molto più lunghi |
+| .NET | Vicino a Streamer.bot | Immagine e RAM più pesanti, nessun vantaggio su Linux/ARM |
+**Decisione**: Node 24 + TS; budget RAM verificato a ogni milestone. Se il budget fallisse, i colli di bottiglia si ottimizzano localmente.
+
+### ADR-004 — SQLite con better-sqlite3 + Kysely — *Superata da ADR-020*
+**Decisione**: SQLite WAL; driver `better-sqlite3` (maturo, sincrono, veloce) + Kysely (query tipizzate, migrazioni). 
+**Alternative**: `node:sqlite` integrato (zero dipendenze native, già usato in `twitch-first-chat`; stabilità ancora inferiore e meno funzioni come backup online/funzioni custom) — tenuto come **fallback** se i prebuild ARM di better-sqlite3 dessero problemi; Postgres (scartato: servizio in più, RAM); ORM pesanti come Prisma (scartato: engine separato, RAM).
+
+### ADR-005 — Coda persistente su SQLite, niente Redis — *Proposta*
+**Contesto**: volumi attesi bassi (picchi di qualche centinaio di eventi/minuto durante un raid).
+**Decisione**: tabella `jobs` con lock ottimistico + dispatcher in memoria. **Conseguenza**: un'unica istanza attiva per volume dati (vincolo già naturale su Umbrel).
+
+### ADR-006 — Fastify + TypeBox + OpenAPI generato — *Proposta*
+Una sola definizione di schema per validazione, tipi e documentazione API. Alternativa Express (scartata: validazione e OpenAPI andrebbero aggiunti a mano), tRPC (scartata: le API pubbliche devono essere REST/WS standard per client esterni).
+
+### ADR-007 — React + Vite + Tailwind + Radix + React Flow per la dashboard — *Proposta*
+React Flow (`@xyflow/react`, MIT) per l'editor a nodi evita mesi di lavoro su un canvas. Alternative: Svelte/SvelteKit (bundle più piccolo ma ecosistema minore per editor a nodi), Vue + Vue Flow (valida, nessun vantaggio decisivo). L'overlay ha un bundle separato e minimale.
+
+### ADR-008 — Ogni utente usa le proprie app OAuth — *Proposta*
+**Contesto**: StreamForge è self-hosted e open source; distribuire un client secret condiviso è insicuro e lo esporrebbe a limiti e revoche comuni.
+**Decisione**: l'utente registra app proprie su Twitch, Google Cloud e Kick, con wizard guidati passo-passo in UI.
+**Conseguenze**: setup iniziale più lungo (~10 minuti in totale). Per YouTube l'utente gestisce il proprio stato di verifica Google (vedi rischio refresh token 7 giorni).
+
+### ADR-009 — Origine della chiave di cifratura — *Accettata: opzione A (D-05, Sprint 1b); implementazione in ADR-028*
+| Opzione | Pro | Contro |
+|---|---|---|
+| **A. Chiave casuale in `/data/secret.key` + recovery key mostrata una volta** (raccomandata) | Indipendente dalla piattaforma; backup sicuri | L'utente deve conservare la recovery key per ripristinare su un altro server |
+| B. Derivata da `APP_SEED` di Umbrel (HKDF) | Zero gestione per l'utente su Umbrel | Legata a Umbrel; chi ha il seed ha tutto; da verificare stabilità del seed tra reinstallazioni |
+| C. Passphrase inserita a ogni avvio | Massima sicurezza | Inaccettabile: il servizio deve ripartire da solo dopo un riavvio |
+
+### ADR-010 — Kick: solo API ufficiali, webhook via tunnel opzionale — *Proposta*
+**Contesto**: gli eventi Kick arrivano solo via webhook HTTPS pubblico; il WebSocket del sito non è un'API pubblica.
+**Decisione**: nessuna dipendenza da endpoint non documentati. Senza tunnel, Kick offre solo azioni in uscita; con tunnel (Cloudflare Tunnel consigliato) tutti gli eventi. Limite documentato in UI.
+**Alternativa scartata**: client Pusher non ufficiale (violerebbe il requisito "niente scraping/metodi non autorizzati"). Potrebbe esistere come plugin di terze parti, a rischio dell'utente, mai incluso di default.
+
+### ADR-011 — ⚠️ Meld Studio tramite Desktop Bridge — *Da decidere*
+**Contesto**: Meld ascolta solo su `127.0.0.1` senza autenticazione.
+**Opzioni**: (A) sviluppare un piccolo **Desktop Bridge** per Windows/macOS in Fase 2b (raccomandata: abilita anche hotkey, avvio programmi, VTube Studio, Voicemod in futuro); (B) rinviare Meld a dopo la 1.0; (C) supportare Meld solo quando StreamForge gira sullo stesso PC (installazione Docker Desktop, non Umbrel).
+**Impatto**: (A) aggiunge un secondo artefatto da firmare e distribuire (esperienza già fatta con `twitch-first-chat-windows`).
+
+### ADR-012 — Esecuzione di codice non fidato in QuickJS/WASM — *Superata da ADR-024 (indicazione 2 del supervisore)*
+**Decisione**: script utente e plugin in `quickjs-emscripten` dentro worker thread con limiti di memoria/tempo.
+**Alternative**: `isolated-vm` (V8 isolato, più veloce ma modulo nativo da compilare per ARM e manutenzione incerta), `node:vm` (scartato: **non** è un confine di sicurezza), container separato per plugin (troppa RAM).
+**Conseguenza**: prestazioni script inferiori a V8 nativo, adeguate per logica di automazione.
+
+### ADR-013 — "Riproduci audio/video" eseguiti nell'overlay — *Proposta*
+Il server non ha uscita audio. Le azioni media vengono inviate a un overlay "media" in OBS. Documentato in UI: per sentire i suoni serve la Browser Source attiva con "Control audio via OBS".
+
+### ADR-014 — "User join" sostituito da "primo messaggio nella live" — *Proposta*
+Twitch non espone un evento affidabile di ingresso singolo spettatore. Trigger offerti: `first_message_in_stream` (affidabile) e `chatters_poll` (opzionale, ritardato, solo per moderatori). Nessuna promessa di "join in tempo reale".
+
+### ADR-015 — Licenza di StreamForge — *Accettata: MIT (D-02, Sprint 1b)*
+| Opzione | Effetto |
+|---|---|
+| **MIT** | Massima adozione e contributi; chiunque può farne un prodotto chiuso |
+| **AGPL-3.0** | Le versioni modificate offerte come servizio devono restare aperte; scoraggia cloni commerciali |
+| Proprietaria / source-available | Controllo totale; meno contributi |
+Vincolo: se si sceglie MIT, **non** si potrà incorporare codice GPL (es. Firebot, GPL-3.0) — in ogni caso non copieremo codice di altri progetti, solo idee e documentazione pubblica.
+
+### ADR-016 — Identità visiva originale — *Proposta*
+Palette scura con accenti viola (#7C5CFF), blu elettrico (#3B82F6), ciano (#22D3EE); tipografia Inter (OFL, self-hosted) + JetBrains Mono (OFL). Nessun asset, nome o stile riconoscibile di StreamElements/Streamer.bot/Twitch nei template. Loghi delle piattaforme usati solo per identificare le integrazioni, secondo le rispettive brand guidelines.
+
+### ADR-017 — Distribuzione — *Accettata (D-06, Sprint 1b): repository privato, poi Umbrel Community App Store*
+(A) **community store esistente `umbrel-store-michaelpiu`** (raccomandata per le versioni 0.x: già funzionante, nessuna revisione esterna); (B) proposta allo store ufficiale `getumbrel/umbrel-apps` alla 1.0 (richiede revisione Umbrel e requisiti propri, da verificare al momento). Le due cose non si escludono.
+
+
+---
+
+## Decisioni dello Sprint 1 (2026-11-28)
+
+### ADR-018 — Registro delle integrazioni e punto di composizione unico — *Accettata (indicazione 4)*
+**Contesto**: nuove piattaforme vanno aggiunte senza modificare il Core.
+**Decisione**: il Core (`apps/server/src/core/`) definisce i contratti (`Connector`, `AppModule`, `EventBus`, `IntegrationRegistry`) e **non importa mai** moduli, integrazioni o API. Una regola ESLint (`no-restricted-imports` su `src/core/**`) lo impone in CI. Le integrazioni concrete si aggiungono in `src/integrations/<id>/` e si elencano in `src/integrations/index.ts`. Moduli e integrazioni portano le **proprie migrazioni**, con id per modulo (es. `overlays/0001_overlays`).
+**Verifica**: il test `IntegrationRegistry` registra un connettore definito solo nel test, che emette eventi sul bus senza alcuna modifica al Core. Anche l'errore di un connettore resta isolato.
+
+### ADR-019 — Node.js 26 LTS al posto di 24 — *Accettata (D-03, Sprint 1b)*
+**Contesto**: a novembre 2026 Node 26 è la LTS attiva; Node 24 è in manutenzione. L'ambiente di sviluppo ha Node 26.13.1 e l'immagine `node:26-alpine` esiste per amd64 e arm64 (verificato su Docker Hub).
+**Decisione**: sviluppo, test e immagine su Node 26, così si collauda esattamente ciò che si distribuisce. Node 26 offre anche `crypto.argon2` integrato (ADR-021).
+**Alternativa**: Node 24 (ancora supportato), che però richiederebbe una libreria argon2 nativa o scrypt.
+
+### ADR-020 — `node:sqlite` integrato invece di better-sqlite3 + Kysely — *Accettata (D-04, Sprint 1b; sostituisce ADR-004)*
+**Contesto**: indicazione 5 (compatibilità reale ARM64/AMD64). `better-sqlite3` è un modulo nativo, da compilare o scaricare precompilato per ogni architettura e versione di Node.
+**Decisione**: driver `node:sqlite` integrato (già usato con successo in `twitch-first-chat`), con un involucro tipizzato minimo (`core/db/database.ts`: transazioni annidate, cache degli statement, backup a caldo). Query SQL scritte a mano e migrazioni SQL versionate per modulo. **Kysely rinviato**: si rivaluta quando le query diventeranno complesse (Fase 3), con un dialect per `node:sqlite`.
+**Conseguenze**: zero moduli nativi nell'immagine, verificato automaticamente dal Dockerfile (la build fallisce se trova file `.node`). Verifica dello Sprint 1b: in Node 26.13.1 il caricamento di `node:sqlite` **non emette più** l'avviso `ExperimentalWarning` (verificato), SQLite incluso 3.54.1. API usate: `DatabaseSync`, `prepare`, `exec`, `backup`, apertura `readOnly`. Rischio monitorato a ogni aggiornamento di Node; la CI esegue i test anche sulla versione minima dichiarata (26.0.0).
+
+### ADR-021 — argon2id integrato in Node — *Proposta*
+`crypto.argon2('argon2id', …)` di Node 26 sostituisce le librerie native (`argon2`, `@node-rs/argon2`). Parametri OWASP minimi (19 MiB, t=2, p=1), formato PHC, rehash automatico se i parametri aumentano.
+
+### ADR-022 — npm workspaces invece di pnpm — *Proposta*
+Monorepo con **npm workspaces**: nessuno strumento in più da installare (né su Umbrel né in CI), lockfile unico, e `npm ci --workspace` per le dipendenze di produzione del solo server. pnpm resta un'opzione se il monorepo cresce molto.
+
+### ADR-023 — Event Bus persistente: semantica di consegna — *Accettata (indicazione 1)*
+- **Persistenza prima della distribuzione**: evento e righe di consegna (una per sottoscrittore durevole) vengono scritti nella stessa transazione SQLite.
+- **Deduplicazione**: vincolo `UNIQUE(platform, type, source_id)`. Per gli eventi di test la `source_id` è una chiave di idempotenza generata dal client.
+- **At-least-once** per i sottoscrittori durevoli, che devono essere idempotenti. Retry con backoff esponenziale e jitter (1 s → 5 min), timeout per consegna, `dead` dopo `maxAttempts` (default 8), con retry manuale dalla dashboard.
+- **Recupero dopo riavvio**: le consegne `processing` tornano `pending` all'avvio. Il test `eventbus.test.ts` simula un crash a metà consegna.
+- **Ordine**: per ogni sottoscrittore una consegna alla volta, in ordine di evento. Un evento in retry non blocca i successivi (niente head-of-line blocking).
+- **Effimeri**: la dashboard live riceve gli eventi dopo il commit, senza garanzie.
+- **Limite noto**: un sottoscrittore registrato dopo la pubblicazione di un evento non lo riceve (nessun backfill). Da rivalutare se servirà il replay storico.
+
+### ADR-024 — Sicurezza del Plugin Engine: difesa a strati — *Proposta (indicazione 2, sostituisce ADR-012)*
+QuickJS in un worker thread **non** è una sandbox completa: il worker condivide processo, memoria e permessi del server, e la superficie reale d'attacco è l'API host esposta al plugin. Il modello completo è in `SECURITY_PLAN.md §8`. In sintesi:
+1. **Plugin dichiarativi di default**: manifest + configurazione JSON (azioni HTTP a modello, widget, trigger), senza codice eseguibile. Coprono la maggior parte dei casi.
+2. **Plugin con codice in un processo separato**, mai nel processo principale: processo figlio con il permission model di Node (niente scrittura su file, niente processi figli, niente worker né addon nativi, lettura limitata alla cartella del plugin), dentro cui gira QuickJS. Rete solo tramite l'host, via IPC, con allowlist.
+3. **Isolamento a container opzionale** per i plugin non verificati: container "plugin runner" con filesystem in sola lettura, `cap_drop: ALL`, `no-new-privileges`, limiti di memoria e PID, senza rete. Da verificare su Umbrel in Fase 6.
+4. **API host a capacità**: ogni chiamata è controllata contro i permessi concessi; i segreti non vengono mai passati al plugin; protezione SSRF; rate limit; audit log.
+5. **Filiera**: pacchetti firmati (ed25519) e hash bloccati; riapprovazione dei permessi a ogni aggiornamento; *safe mode* che avvia senza plugin.
+**Livelli di fiducia**: ufficiale (codice nel repository, revisionato) → verificato (firmato da una chiave nota) → non verificato (opt-in esplicito e solo con il runner a container).
+**Nello Sprint 1** il Plugin Engine non è implementato: la decisione fissa i vincoli prima di scrivere codice.
+
+### ADR-025 — Alert Engine autonomo — *Accettata (indicazione 3)*
+- L'Alert Engine è un **modulo indipendente** (`modules/alerts/`, Fase 4) con proprie tabelle, API (`/api/v1/alerts/*`), coda e runtime di rendering (overlay di tipo `alerts`).
+- **Ingresso diretto dall'Event Bus**: è un sottoscrittore durevole (`alerts.engine`) con regole proprie (varianti, condizioni, priorità). Gli alert funzionano anche con l'Automation Engine **disattivato**.
+- **Ingresso da altri moduli** solo tramite la sua interfaccia pubblica (`AlertService.enqueue(request)`). L'Automation Engine la usa attraverso l'azione registrata `alert.show`. Dipendenza in un solo verso: Automation → Alerts, mai il contrario.
+- **Uscita**: l'Alert Engine pubblica eventi propri (`alert.shown`, `alert.finished`, `alert.skipped`) sull'Event Bus, così le automazioni possono reagire senza accoppiamento diretto.
+- **Rendering**: usa lo stesso trasporto overlay (gateway WebSocket con `seq`/ack/resume, già implementato nello Sprint 1) ma con tipi di messaggio e runtime di rendering propri, separati dall'overlay "eventi".
+
+### ADR-026 — Token overlay cifrato e rivisualizzabile — *Proposta*
+**Contesto**: il piano iniziale salvava solo l'hash del token, quindi l'URL era visibile una sola volta. Ma lo streamer deve poter ricopiare l'URL per riconfigurare OBS.
+**Decisione**: il token è salvato **due volte**: come hash SHA-256, per la ricerca all'arrivo della connessione, e cifrato con AES-256-GCM legato alla riga, per mostrarlo all'amministratore autenticato. Mai in chiaro su disco né nei log (gli URL degli overlay vengono mascherati dal logger).
+**Compromesso**: chi possiede sia il database sia `secret.key` può ricostruire gli URL. Il danno è limitato: un URL overlay permette solo di **vedere** gli eventi di quell'overlay, non di controllarli.
+
+### ADR-027 — Eventi di test: piattaforma `system`, sempre marcati — *Accettata (indicazione 8)*
+Gli eventi di test servono a collaudare overlay e code. Sono sempre `platform: "system"` e `test: true`, mostrati con l'etichetta "TEST" nella dashboard e nell'overlay, e mai attribuiti a Twitch, YouTube o altre piattaforme. Il registro delle integrazioni nello Sprint 1 è vuoto e la UI lo dichiara.
+
+---
+
+## Decisioni ufficiali del responsabile del progetto (Sprint 1b, 2026-11-28)
+
+> Registrate su indicazione esplicita del responsabile. **Non vanno modificate senza una nuova approvazione.**
+
+| Id | Decisione | ADR collegati |
+|---|---|---|
+| **D-01** | Repository GitHub: **StreamForge** | — |
+| **D-02** | Licenza: **MIT** per il codice originale di StreamForge. Non sostituisce le licenze di terze parti (vedi `THIRD_PARTY_NOTICES.md`, `docs/DEPENDENCIES.md`) | ADR-015 |
+| **D-03** | Runtime: **Node.js 26** | ADR-003, ADR-019 |
+| **D-04** | Database: **SQLite tramite `node:sqlite`** | ADR-020 |
+| **D-05** | Cifratura delle credenziali: **chiave casuale dedicata + recovery key** | ADR-009, ADR-028 |
+| **D-06** | Distribuzione iniziale: **repository privato**, successivamente **Umbrel Community App Store** | ADR-017, ADR-029 |
+
+L'approvazione comunica anche che "le decisioni architetturali sono state approvate". Le altre proposte dello Sprint 1 (ADR-021 argon2id integrato, ADR-022 npm workspaces, ADR-024 sicurezza dei plugin a strati, ADR-026 token overlay cifrato) sono quindi considerate approvate in blocco; se il responsabile intendeva approvare solo le sei voci sopra, vanno riconfermate singolarmente.
+
+## Decisioni dello Sprint 1b
+
+### ADR-028 — Gerarchia delle chiavi, recovery key, backup — *Implementata (D-05)*
+**Contesto**: D-05 chiede una chiave casuale dedicata più una recovery key, con prima configurazione, visualizzazione una tantum, conferma, backup, ripristino, rotazione, gestione di chiave errata e di backup senza chiave. Vincoli: primitive consolidate, nessuna chiave nel database, nei log, nel repository o nella dashboard.
+**Decisione**:
+- **Master key (MK)**: 32 byte da `crypto.randomBytes`, in `DATA_DIR/keys/master.key` (cartella 0700, file 0600, scrittura atomica con fsync). Il database contiene solo il suo identificativo pubblico (HMAC-SHA256 con etichetta fissa, 64 bit).
+- **Segreti nel database**: AES-256-GCM con sottochiave `HKDF-SHA256(MK, info "streamforge/secrets/v2")`, nonce casuale da 96 bit, associated data = id della chiave + contesto della riga. Formato `v2.<keyId>.<nonce>.<ct>.<tag>`.
+- **Recovery key (RK)**: 32 byte casuali, mostrati una volta in base32 Crockford con 16 bit di controllo (11 gruppi da 5). Mai salvata. Serve solo ad aprire la **busta di recupero**: la MK cifrata con AES-256-GCM sotto `HKDF-SHA256(RK, sale casuale, "streamforge/recovery-wrap/v1")`, in `keys/recovery.json` e dentro ogni backup.
+- **Stati**: `none → pending` (generata, non confermata) `→ confirmed` (reinserita dall'utente). Generazione, sostituzione e rotazione richiedono di nuovo la password.
+- **Rotazione della MK**: nuova MK scritta come `master.key.next`, ricifratura di tutti i campi registrati in **una** transazione, poi rename. All'avvio una rotazione interrotta viene completata (se il database l'ha registrata) o annullata. La RK si mantiene se l'utente la fornisce, altrimenti se ne emette una nuova.
+- **Chiave assente o diversa**: se il database contiene dati cifrati, StreamForge **non genera** una nuova chiave e resta "bloccato" (gli overlay continuano a funzionare grazie all'hash del token). Uscite: sblocco con la RK, ripristino di un backup, oppure scarto esplicito dei segreti (testo di conferma + password).
+- **Backup `.sfbak`**: database intero cifrato con AES-256-GCM, chiave `HKDF(MK, sale)`, intestazione in chiaro ma autenticata (associated data). Ripristino: verifica completa (decifratura, `integrity_check`, coerenza con l'intestazione, versione delle migrazioni) **prima** di toccare qualsiasi cosa; applicazione al riavvio, con passi idempotenti e copia dei dati sostituiti in `backups/pre-restore-<data>/`; tutte le sessioni invalidate.
+**Alternative scartate**: chiave derivata dalla password (cambierebbe con la password, e su Umbrel la password iniziale è di sistema); cifratura asimmetrica della busta (permetterebbe la rotazione senza RK, ma aggiunge primitive senza un bisogno reale ora); KDF lenta sulla RK (inutile: ha già 256 bit di entropia).
+**Conseguenze**: se si perdono sia la RK sia la cartella dati, i backup `.sfbak` non sono decifrabili da nessuno. Comunicato in dashboard, `SECURITY.md` e `SECURITY_PLAN.md`. `backups/pre-restore-*` contiene anche la master key sostituita (stessi permessi della cartella `keys/`): va eliminato a mano quando non serve più.
+
+### ADR-029 — CI senza pubblicazione delle immagini — *Proposta*
+La CI costruisce e prova l'immagine su runner **nativi** amd64 e arm64, ma non pubblica nulla finché il sistema di distribuzione non è approvato. Il job `publish` dello Sprint 1 è stato rimosso. Per installare su Umbrel servirà un passo di pubblicazione approvato (GHCR privato o pubblico, digest fissato nel compose).
+
+### ADR-030 — Riavvio nello stesso processo — *Proposta*
+Dopo la preparazione di un ripristino il server chiude e ricostruisce l'applicazione nello stesso processo Node (`main.ts`), invece di uscire e affidarsi alla restart policy: funziona allo stesso modo in Docker, su Umbrel (`restart: on-failure`, che non riavvierebbe dopo un'uscita con codice 0) e in sviluppo.
+
+### ADR-031 — Recupero completo degli eventi persi — *Accettata (correzione)*
+Alla riconnessione l'overlay riceve **tutti** gli eventi persi entro la finestra di replay (5 minuti), letti a pagine da 500, con un limite di sicurezza di 20.000. Prima ne riceveva al massimo 100 e il resto andava perso: bug trovato in questo sprint e coperto da un test. **Da decidere con l'Alert Engine**: l'overlay attuale mostra gli eventi in fila, 5 secondi ciascuno, quindi un recupero di centinaia di eventi produce una coda molto lunga. Il protocollo li consegna tutti; la politica di visualizzazione (raggruppare, saltare, limitare) è una scelta del futuro Alert Engine, non di questo sprint.

@@ -1,0 +1,42 @@
+import { loadConfig } from './core/config.ts';
+import { LogRing, createLogger } from './core/logger.ts';
+import { buildApp, type StreamForge } from './app.ts';
+
+const config = loadConfig();
+const logRing = new LogRing();
+const log = createLogger({ level: config.logLevel, ring: logRing });
+
+process.on('unhandledRejection', (err) => log.error({ err }, 'Promise rifiutata non gestita'));
+
+let current: StreamForge | null = null;
+let stopping = false;
+
+const shutdown = async (signal: string) => {
+  if (stopping) return;
+  stopping = true;
+  log.info({ signal }, 'Arresto in corso');
+  // Umbrel concede ~10 s prima di SIGKILL (stop_grace_period): restiamo ampiamente sotto.
+  const force = setTimeout(() => process.exit(1), 8000);
+  force.unref();
+  await current?.close();
+  log.info('Arresto completato');
+  process.exit(0);
+};
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+
+// Ciclo di vita: un modulo può chiedere un riavvio (es. ripristino di un backup); l'app viene
+// chiusa e ricostruita nello stesso processo, senza dipendere dalla restart policy di Docker.
+try {
+  for (;;) {
+    current = await buildApp(config, { log, logRing });
+    await current.listen();
+    const reason = await current.restartRequested;
+    if (stopping) break;
+    log.info({ reason }, 'Riavvio del server');
+    await current.close();
+  }
+} catch (err) {
+  log.fatal({ err }, 'Avvio fallito');
+  process.exit(1);
+}

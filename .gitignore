@@ -1,0 +1,39 @@
+# Dipendenze e build
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+
+# Dati locali: database, chiavi di cifratura, backup, ripristini in corso
+.data/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+*.p12
+*.sfbak
+recovery*.txt
+keys/
+
+# Configurazione e segreti locali
+.env
+.env.*
+!.env.example
+*.local.json
+.claude/settings.local.json
+
+# Sistema operativo, editor, file temporanei
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.swp
+*~
+.idea/
+.vscode/*
+!.vscode/extensions.json

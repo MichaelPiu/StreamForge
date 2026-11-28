@@ -1,0 +1,22 @@
+# Installazione standalone (fuori da Umbrel): docker compose -f deploy/docker-compose.yml up -d
+# Poi apri http://<indirizzo-server>:3990 e crea l'account amministratore.
+services:
+  streamforge:
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile
+    image: streamforge:local
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 10s
+    ports:
+      - "3990:3990"
+    environment:
+      # Facoltativo: se impostato, la configurazione iniziale richiede questo codice.
+      SETUP_TOKEN: ${SETUP_TOKEN:-}
+      LOG_LEVEL: info
+    volumes:
+      - streamforge-data:/data
+
+volumes:
+  streamforge-data:

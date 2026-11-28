@@ -1,0 +1,33 @@
+manifestVersion: 1
+id: michaelpiu-streamforge
+category: media
+name: StreamForge
+version: "0.1.0"
+tagline: Self-hosted streaming automation, alerts and overlays
+description: >-
+  StreamForge is a self-hosted platform for streamers: an event engine,
+  alert overlays for OBS and (in future releases) automations and
+  integrations with Twitch, YouTube, Kick, OBS and more.
+
+
+  This is an early development build (Sprint 1). It contains the foundation
+  only: sign-in, a persistent event bus, a live dashboard and an OBS overlay
+  that reconnects automatically. No streaming platform integration is
+  available yet.
+
+
+  Sign in with username "admin" and the password shown by Umbrel, create an
+  overlay, copy its URL into an OBS Browser Source and send a test event.
+releaseNotes: "First development build: foundation, dashboard, test events and OBS overlay."
+developer: MichaelPiu
+website: https://github.com/MichaelPiu/streamforge
+dependencies: []
+repo: https://github.com/MichaelPiu/streamforge
+support: https://github.com/MichaelPiu/streamforge/issues
+port: 3990
+gallery: []
+path: ""
+defaultUsername: "admin"
+deterministicPassword: true
+submitter: MichaelPiu
+submission: https://github.com/MichaelPiu/umbrel-store-michaelpiu
