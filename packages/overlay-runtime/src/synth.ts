@@ -62,7 +62,7 @@ export function playSynth(preset: SynthPreset | string, o: SynthOptions): number
   comp.threshold.value = -10;
   comp.ratio.value = 12;
   master.connect(comp).connect(c.destination);
-  let dur = 0.6;
+  let dur: number;
   switch (preset) {
     case 'airhorn': {
       dur = 1.4;

@@ -86,7 +86,7 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
       "SELECT user_display_name AS name, SUM(amount_value) AS total, MAX(amount_currency) AS cur FROM events WHERE is_test = 0 AND type IN ('donation','superchat') AND received_at >= ? AND user_display_name IS NOT NULL GROUP BY user_id ORDER BY total DESC LIMIT 1",
       [since],
     );
-    let leaderboard: OverlayState['leaderboard'] = [];
+    let leaderboard: OverlayState['leaderboard'];
     let vars: Record<string, string> = {};
     try {
       leaderboard = db.all<{ display_name: string; points: number }>('SELECT display_name, points FROM automation_points ORDER BY points DESC LIMIT 10').map((r) => ({ displayName: r.display_name, points: r.points }));

@@ -78,10 +78,13 @@ export async function createHttp(opts: { config: Config; log: Logger; auth: Auth
         defaultSrc: ["'self'"],
         scriptSrc: ["'self'"],
         styleSrc: ["'self'"],
-        imgSrc: ["'self'", 'data:', 'blob:'],
-        mediaSrc: ["'self'", 'blob:'],
+        // GIPHY e Tenor: ricerche e media caricati direttamente dal client (requisito di GIPHY: niente proxy).
+        imgSrc: ["'self'", 'data:', 'blob:', 'https://*.giphy.com', 'https://*.tenor.com'],
+        mediaSrc: ["'self'", 'blob:', 'https://*.giphy.com', 'https://*.tenor.com'],
         fontSrc: ["'self'", 'data:'],
-        connectSrc: ["'self'"],
+        connectSrc: ["'self'", 'https://api.giphy.com', 'https://tenor.googleapis.com'],
+        // Livelli di codice personalizzato: iframe sandbox serviti dallo stesso server.
+        frameSrc: ["'self'"],
         objectSrc: ["'none'"],
         baseUri: ["'none'"],
         formAction: ["'self'"],

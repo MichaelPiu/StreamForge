@@ -4,6 +4,7 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { BreakSignal, weightedPick, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
 import { stringify } from './vars.ts';
+import type { SubActionNode } from '@streamforge/shared';
 
 /**
  * Sub-action del core: logica, variabili, azioni e code, contatori, citazioni, gruppi, punti,
@@ -66,7 +67,7 @@ export async function assertPublicUrl(raw: string, allowPrivate: boolean): Promi
 }
 
 export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions): void {
-  const r = (t: string, h: (ctx: RunCtx, p: Record<string, unknown>, node: import('@streamforge/shared').SubActionNode) => Promise<Flow> | Flow) => engine.register(t, h);
+  const r = (t: string, h: (ctx: RunCtx, p: Record<string, unknown>, node: SubActionNode) => Promise<Flow> | Flow) => engine.register(t, h);
   const store = engine.store;
   const fetchImpl = o.fetchImpl ?? fetch;
 

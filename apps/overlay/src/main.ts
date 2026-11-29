@@ -1,9 +1,14 @@
-import type { OverlayEventPayload } from '@streamforge/shared';
+import { isCommandPayload, type OverlayEventPayload, type OverlayMode, type OverlayPayload, type OverlayServerMessage } from '@streamforge/shared';
+import { EffectsPlayer, StudioRenderer } from '@streamforge/overlay-runtime';
+import '@streamforge/overlay-runtime/fonts';
+import '@streamforge/overlay-runtime/style.css';
 import { OverlayConnection, type ConnectionState } from './connection.ts';
-import '@fontsource-variable/inter';
 import './style.css';
 
-// Overlay "Eventi" (Sprint 1): mostra ogni evento come una card animata, uno alla volta.
+// Runtime della Browser Source. Tre modalità, decise dal server nel messaggio "config":
+//   events  → card animate degli eventi, una alla volta (comportamento della 0.1.0);
+//   studio  → documento dell'Overlay Studio (StudioRenderer);
+//   effects → Interactive GIF & Sound (EffectsPlayer).
 // Tutti i testi provenienti dagli eventi sono inseriti con textContent (mai HTML): SECURITY_PLAN §3.
 
 const DISPLAY_MS = 5000;
@@ -104,6 +109,79 @@ function renderState(state: ConnectionState, detail?: string) {
   }
 }
 
+// --- Overlay Studio ed effetti ---------------------------------------------------
+
+let mode: OverlayMode = 'events';
+let studio: StudioRenderer | null = null;
+let effects: EffectsPlayer | null = null;
+const host = document.getElementById('studio')!;
+const mediaUrl = (src: string): string | null => {
+  if (src.startsWith('asset:')) return `/overlay/media/${token}/${encodeURIComponent(src.slice(6))}`;
+  if (src.startsWith('pkg:')) {
+    const [pkg, ...rest] = src.slice(4).split('/');
+    return `/overlay/pkg/${token}/${encodeURIComponent(pkg!)}/${rest.map(encodeURIComponent).join('/')}`;
+  }
+  return null;
+};
+let alertVolume = 1;
+
+function onConfig(msg: Extract<OverlayServerMessage, { type: 'config' | 'state' }>) {
+  if (msg.type === 'state') {
+    studio?.setState(msg.state);
+    if (msg.state.mixer) alertVolume = (msg.state.mixer.alerts / 100) * (msg.state.mixer.master / 100);
+    return;
+  }
+  mode = msg.mode;
+  if (msg.state.mixer) alertVolume = (msg.state.mixer.alerts / 100) * (msg.state.mixer.master / 100);
+  if (mode === 'studio' && msg.doc) {
+    stage.hidden = true;
+    studio ??= new StudioRenderer(host, { mediaUrl, customUrl: (l) => `/overlay/custom/${token}/${encodeURIComponent(l.id)}`, alertVolume: () => alertVolume });
+    studio.setState(msg.state);
+    studio.setDoc(msg.doc);
+  } else if (mode === 'effects') {
+    stage.hidden = true;
+    effects ??= new EffectsPlayer(host, { mediaUrl });
+    if (msg.effects) void effects.handle(msg.effects);
+  }
+}
+
+// Archivio chiave/valore dei widget compatibili StreamElements (SE_API.store): locale alla Browser Source.
+window.addEventListener('message', (ev) => {
+  const m = ev.data as { type?: string; key?: string; value?: unknown } | null;
+  if (!m || m.type !== 'streamforge:store:set' || typeof m.key !== 'string' || !/^\w{1,64}$/.test(m.key)) return;
+  try {
+    localStorage.setItem(`streamforge:se:${m.key}`, JSON.stringify(m.value ?? null).slice(0, 100_000));
+  } catch {
+    /* storage pieno o non disponibile */
+  }
+  studio?.postToFrames({ type: 'streamforge:store', key: m.key, value: m.value });
+});
+
+const STALE_EFFECT_MS = 30_000;
+
+function handle(p: OverlayPayload): Promise<void> {
+  if (mode === 'effects') {
+    if (!isCommandPayload(p) || p.type !== 'sf.effect' || !p.effect || !effects) return Promise.resolve();
+    // Effetti rimandati dopo una lunga disconnessione: non si riproducono in ritardo.
+    if (p.effect.op === 'play' && Date.now() - Number(p.effect.job.vars.sentAt ?? Date.now()) > STALE_EFFECT_MS) return Promise.resolve();
+    return effects.handle(p.effect);
+  }
+  if (mode === 'studio' && studio) {
+    if (isCommandPayload(p)) {
+      if (p.type === 'sf.alert' && p.alert) {
+        studio.feed(p.alert);
+        return studio.playAlert(p.alert);
+      }
+      if (p.type === 'sf.layer' && p.layer) studio.setLayer(p.layer.name, p.layer);
+      return Promise.resolve();
+    }
+    studio.feed(p);
+    return p.type === 'chat_message' ? Promise.resolve() : studio.playAlert(p);
+  }
+  if (isCommandPayload(p)) return p.type === 'sf.alert' && p.alert ? show(p.alert) : Promise.resolve();
+  return show(p);
+}
+
 const conn = new OverlayConnection({
   url: wsUrl,
   token,
@@ -114,7 +192,8 @@ const conn = new OverlayConnection({
       return null;
     }
   })(),
-  onEvent: (p) => show(p),
+  onEvent: (p) => handle(p),
+  onConfig,
   onState: renderState,
 });
 

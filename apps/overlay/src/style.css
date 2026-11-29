@@ -147,3 +147,10 @@ body {
   font-size: 20px;
   text-align: center;
 }
+
+/* Overlay Studio ed effetti: contenitore a tutto schermo, scalato dal renderer. */
+#studio {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}

@@ -160,6 +160,16 @@ export function integrationsModule(ctx: AppContext): IntegrationsModule {
       });
       app.post('/api/v1/integrations/obs/test', { preHandler: guards.mutate }, async () => obs.test());
 
+      app.post('/api/v1/chat/send', { preHandler: guards.mutate, config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, schema: { body: Type.Object({ platform: Type.Union([Type.Literal('twitch'), Type.Literal('youtube'), Type.Literal('kick')]), message: Type.String({ minLength: 1, maxLength: 500 }) }, { additionalProperties: false }) } }, async (req) => {
+        const b = req.body as { platform: string; message: string };
+        try {
+          await integrations.invoke(b.platform, 'chat.send', { message: b.message });
+        } catch (e) {
+          if (e instanceof TwitchError) return tw(e);
+          throw new HttpError(409, 'unavailable', e instanceof Error ? e.message : String(e));
+        }
+        return { ok: true };
+      });
       app.post('/api/v1/bridge/heartbeat', { preHandler: guards.mutate, schema: { body: Type.Object({ features: Type.Array(Type.String({ maxLength: 20 }), { maxItems: 10 }) }, { additionalProperties: false }) } }, async (req) => {
         bridge.heartbeat((req.body as { features: string[] }).features);
         return { ok: true };

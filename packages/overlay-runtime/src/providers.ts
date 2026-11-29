@@ -190,6 +190,7 @@ export function tenorProvider(apiKey: string, f: Fetch = fetch, clientKey = 'str
 
 /** Filtro testuale delle richieste degli spettatori (prima di chiamare il provider). */
 export function checkQuery(q: string, rules: { blocklist: string[]; allowlist: string[]; maxLength: number }): { ok: true; query: string } | { ok: false; reason: string } {
+  // eslint-disable-next-line no-control-regex -- rimuove i caratteri di controllo dal testo degli spettatori
   const query = q.normalize('NFKC').replace(/[\u0000-\u001f\u007f]/g, '').replace(/https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
   if (!query) return { ok: false, reason: 'Ricerca vuota' };
   if (query.length > rules.maxLength) return { ok: false, reason: 'Ricerca troppo lunga' };

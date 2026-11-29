@@ -380,6 +380,7 @@ export class AutomationEngine {
   }
 
   private makeCtx(runId: string, action: ActionDef, args: Args, depth: number, signal: AbortSignal, parent?: RunCtx): RunCtx {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- le funzioni del contesto restano legate al motore
     const engine = this;
     const ctx: RunCtx = {
       runId,

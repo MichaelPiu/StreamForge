@@ -19,7 +19,7 @@
     "start": "npm run start --workspace @streamforge/server",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -p packages/shared --noEmit && tsc -p apps/server --noEmit && tsc -p apps/overlay --noEmit && tsc -p apps/dashboard --noEmit",
+    "typecheck": "tsc -p packages/shared --noEmit && tsc -p packages/overlay-runtime --noEmit && tsc -p apps/server --noEmit && tsc -p apps/overlay --noEmit && tsc -p apps/dashboard --noEmit",
     "lint": "eslint .",
     "check": "npm run typecheck && npm run lint && npm test && node scripts/licenses.mjs --check && node scripts/check-secrets.mjs",
     "measure": "node scripts/measure.mjs",
