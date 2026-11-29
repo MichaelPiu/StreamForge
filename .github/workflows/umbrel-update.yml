@@ -150,7 +150,8 @@ jobs:
           sed -i -E "s#^(\s*image: ).*streamforge.*#\1$IMAGE#" "$RUNNER_TEMP/pkg/docker-compose.yml"
           grep -n 'image:' "$RUNNER_TEMP/pkg/docker-compose.yml"
           grep -n '^version:' "$RUNNER_TEMP/pkg/umbrel-app.yml"
-          docker cp "$RUNNER_TEMP/pkg/." "umbrelos-test:$PKG/"
+          tar -C "$RUNNER_TEMP/pkg" -cf - . | docker exec -i umbrelos-test tar -xf - -C "$PKG"
+          S "ls -la '$PKG' && grep -n image: '$PKG/docker-compose.yml'"
           S "chown -R 1000:1000 '$PKG' 2>/dev/null || true"
           START=$(date +%s)
           U apps.update.mutate --appId "$APP"

@@ -14,6 +14,14 @@ const CLIP: Record<string, string> = {
   chevron: 'polygon(0 0, 60% 0, 100% 50%, 60% 100%, 0 100%, 40% 50%)',
 };
 
+/** Contorno di un poligono di clip-path come immagine SVG (larghezza in px costante, metà resta fuori dal ritaglio). */
+function polygonStroke(clip: string, color: string, width: number): string | null {
+  if (!/^[#a-zA-Z0-9(),.%\s-]{1,60}$/.test(color)) return null;
+  const pts = clip.replace(/^polygon\(|\)$/g, '').split(',').map((p) => p.trim().split(/\s+/).map((v) => parseFloat(v) || 0).join(',')).join(' ');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none"><polygon points="${pts}" fill="none" stroke="${color}" stroke-width="${Math.min(40, width * 2)}" vector-effect="non-scaling-stroke" stroke-linejoin="miter"/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") center / 100% 100% no-repeat`;
+}
+
 const MASK: Record<string, string> = {
   'fade-x': 'linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent)',
   'fade-y': 'linear-gradient(180deg, transparent, #000 25%, #000 75%, transparent)',
@@ -29,7 +37,13 @@ export function applyStyle(el: HTMLElement, s: LayerStyle, kind: string): void {
   } else if (kind === 'text' && (s.fill || s.gradient)) {
     st.background = s.gradient ? cssGradient(s.gradient) : (s.fill ?? '');
   }
-  if (s.borderWidth && s.borderColor) st.border = `${s.borderWidth}px solid ${s.borderColor}`;
+  if (s.borderWidth && s.borderColor) {
+    const outline = s.shape && CLIP[s.shape] ? polygonStroke(CLIP[s.shape]!, s.borderColor, s.borderWidth) : null;
+    // Sulle forme ritagliate (clip-path) un bordo CSS seguirebbe il rettangolo e verrebbe tagliato
+    // sui lati obliqui: il contorno si disegna come SVG lungo il poligono, sopra lo sfondo.
+    if (outline) st.background = st.background ? `${outline}, ${st.background}` : outline;
+    else st.border = `${s.borderWidth}px solid ${s.borderColor}`;
+  }
   if (s.radius !== undefined) st.borderRadius = s.shape === 'ellipse' ? '50%' : `${s.radius}px`;
   if (s.shape === 'ellipse') st.borderRadius = '50%';
   if (s.shape === 'blob') st.borderRadius = '42% 58% 63% 37% / 41% 44% 56% 59%';

@@ -75,14 +75,17 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 }
 
 const inputCls =
-  'h-9 w-full rounded-lg border border-line bg-bg/60 px-3 text-sm text-ink placeholder:text-faint transition focus:border-violet/70 focus:bg-bg focus:outline-none focus:ring-2 focus:ring-violet/25';
+  'h-9 rounded-lg border border-line bg-bg/60 px-3 text-sm text-ink placeholder:text-faint transition focus:border-violet/70 focus:bg-bg focus:outline-none focus:ring-2 focus:ring-violet/25';
+
+/** Larghezza piena salvo che il chiamante ne indichi una (w-…): due classi w-* in conflitto le decide l'ordine del CSS, non quello delle classi. */
+const widthCls = (className?: string) => (/(^|\s)w-/.test(className ?? '') ? '' : 'w-full');
 
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={cx(inputCls, props.className)} />;
+  return <input {...props} className={cx(inputCls, widthCls(props.className), props.className)} />;
 }
 
 export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={cx(inputCls, 'appearance-none pr-8', props.className)} />;
+  return <select {...props} className={cx(inputCls, widthCls(props.className), 'appearance-none pr-8', props.className)} />;
 }
 
 export function Stat({ label, value, sub, icon }: { label: string; value: ReactNode; sub?: ReactNode; icon?: ReactNode }) {

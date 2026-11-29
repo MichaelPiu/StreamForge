@@ -435,7 +435,7 @@ function Editor({ info, url, onSaved, onBack, toast }: { info: OverlayInfo; url:
         <Button variant="ghost" disabled={!h.canRedo} onClick={h.redo} aria-label="Ripeti">
           <Redo2 className="size-4" />
         </Button>
-        <Select value={`${doc.width}x${doc.height}`} onChange={(e) => (e.target.value === '1920x1080' ? setAspect('16:9') : e.target.value === '1080x1920' ? setAspect('9:16') : e.target.value === '1080x1080' ? setAspect('1:1') : undefined)} className="w-36" aria-label="Formato">
+        <Select value={`${doc.width}x${doc.height}`} onChange={(e) => (e.target.value === '1920x1080' ? setAspect('16:9') : e.target.value === '1080x1920' ? setAspect('9:16') : e.target.value === '1080x1080' ? setAspect('1:1') : undefined)} className="w-48" aria-label="Formato">
           <option value="1920x1080">16:9 · 1920×1080</option>
           <option value="1080x1920">9:16 · 1080×1920</option>
           <option value="1080x1080">1:1 · 1080×1080</option>
@@ -495,7 +495,7 @@ function Editor({ info, url, onSaved, onBack, toast }: { info: OverlayInfo; url:
               </>
             )}
             <span className="flex-1" />
-            <Select value={String(zoom)} onChange={(e) => setZoom(Number(e.target.value))} className="h-8 w-28 text-xs" aria-label="Dimensione anteprima">
+            <Select value={String(zoom)} onChange={(e) => setZoom(Number(e.target.value))} className="h-8 w-40 text-xs" aria-label="Dimensione anteprima">
               <option value="1">100% larghezza</option>
               <option value="0.66">66%</option>
               <option value="0.4">40% (telefono)</option>
