@@ -129,7 +129,8 @@ function dbCounts() {
   try {
     const one = (sql) => Object.values(db.prepare(sql).get())[0];
     return {
-      events: one('SELECT COUNT(*) FROM events'),
+      // Solo gli eventi iniettati dalla misura: il server registra anche i propri eventi di sistema (es. system.started a ogni avvio).
+      events: one("SELECT COUNT(*) FROM events WHERE NOT (platform = 'system' AND type = 'started')"),
       overlayMessages: one('SELECT COUNT(*) FROM overlay_messages'),
       duplicateMessages: one('SELECT COUNT(*) - COUNT(DISTINCT overlay_id || event_id) FROM overlay_messages'),
       deliveriesNotDone: one("SELECT COUNT(*) FROM event_deliveries WHERE status <> 'done'"),
