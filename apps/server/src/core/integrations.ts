@@ -33,7 +33,13 @@ export interface Connector {
   stop(): Promise<void> | void;
   /** "Test connessione" dalla dashboard. */
   test?(): Promise<{ ok: boolean; detail: string }>;
+  /** Azioni eseguibili dalle automazioni (es. "chat.send", "obs.request"). */
+  invoke?(action: string, params: Record<string, unknown>): Promise<unknown>;
+  /** Informazioni aggiuntive per la dashboard (account collegato, configurato o no). */
+  info?(): { account?: string | null; configured?: boolean };
 }
+
+export class IntegrationUnavailableError extends Error {}
 
 const ID_RE = /^(plugin:)?[a-z][a-z0-9-]{1,40}$/;
 
@@ -110,7 +116,48 @@ export class IntegrationRegistry {
   }
 
   private toDto(id: string, e: Entry): IntegrationDto {
-    return { id, name: e.connector.manifest.name, status: e.status, statusDetail: e.detail, capabilities: e.connector.manifest.capabilities };
+    const info = e.connector.info?.() ?? {};
+    return { id, name: e.connector.manifest.name, status: e.status, statusDetail: e.detail, capabilities: e.connector.manifest.capabilities, account: info.account ?? null, configured: info.configured ?? true };
+  }
+
+  get(id: string): Connector | null {
+    return this.entries.get(id)?.connector ?? null;
+  }
+
+  status(id: string): ConnectorStatus | null {
+    return this.entries.get(id)?.status ?? null;
+  }
+
+  /** Esegue un'azione su un'integrazione collegata. Errore chiaro se non è collegata o non la supporta. */
+  async invoke(id: string, action: string, params: Record<string, unknown>): Promise<unknown> {
+    const e = this.entries.get(id);
+    if (!e) throw new IntegrationUnavailableError(`Integrazione "${id}" non disponibile`);
+    if (!e.connector.invoke || !e.connector.manifest.capabilities.includes(`actions:${action}`)) throw new IntegrationUnavailableError(`${e.connector.manifest.name} non supporta "${action}"`);
+    if (e.status !== 'connected' && e.status !== 'degraded') throw new IntegrationUnavailableError(`${e.connector.manifest.name} non è collegato`);
+    return e.connector.invoke(action, params);
+  }
+
+  /** Riavvia un'integrazione (dopo una modifica della configurazione). */
+  async restart(id: string): Promise<void> {
+    const e = this.entries.get(id);
+    if (!e) return;
+    try {
+      await e.connector.stop();
+    } catch (err) {
+      this.log.warn({ err, integration: id }, 'Stop integrazione fallito');
+    }
+    try {
+      await e.connector.start(this.ctx(id));
+    } catch (err) {
+      e.status = 'error';
+      e.detail = err instanceof Error ? err.message : String(err);
+      this.statusListener?.(this.toDto(id, e));
+    }
+  }
+
+  dto(id: string): IntegrationDto | null {
+    const e = this.entries.get(id);
+    return e ? this.toDto(id, e) : null;
   }
 
   list(): IntegrationDto[] {

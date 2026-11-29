@@ -1,0 +1,504 @@
+import {
+  DEFAULT_QUEUE_ID,
+  type ActionDef,
+  type ActionRunDto,
+  type CommandDef,
+  type GlobalVarDto,
+  type QueueDef,
+  type RunStatus,
+  type ScheduleDef,
+  type TimerDef,
+  type TriggerDef,
+} from '@streamforge/shared';
+import type { Database } from '../../core/db/database.ts';
+import type { Migration } from '../../core/db/migrate.ts';
+import { ulid } from '../../core/ids.ts';
+
+export const AUTOMATION_MIGRATIONS: Migration[] = [
+  {
+    id: 'automation/0001_engine',
+    sql: `
+      CREATE TABLE automation_queues (
+        id       TEXT PRIMARY KEY,
+        name     TEXT NOT NULL,
+        blocking INTEGER NOT NULL DEFAULT 0,
+        paused   INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO automation_queues (id, name, blocking, paused) VALUES ('default', 'Default', 0, 0);
+
+      -- Definizione completa dell'azione (sub-action incluse) come JSON validato dall'API.
+      CREATE TABLE automation_actions (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        enabled    INTEGER NOT NULL DEFAULT 1,
+        def        TEXT NOT NULL CHECK (json_valid(def)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE automation_triggers (
+        id        TEXT PRIMARY KEY,
+        action_id TEXT NOT NULL REFERENCES automation_actions(id) ON DELETE CASCADE,
+        type      TEXT NOT NULL,
+        enabled   INTEGER NOT NULL DEFAULT 1,
+        criteria  TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(criteria))
+      );
+      CREATE INDEX automation_triggers_type ON automation_triggers(type);
+
+      CREATE TABLE automation_commands (
+        id  TEXT PRIMARY KEY,
+        def TEXT NOT NULL CHECK (json_valid(def))
+      );
+      CREATE TABLE automation_timers (
+        id  TEXT PRIMARY KEY,
+        def TEXT NOT NULL CHECK (json_valid(def))
+      );
+      CREATE TABLE automation_schedules (
+        id  TEXT PRIMARY KEY,
+        def TEXT NOT NULL CHECK (json_valid(def))
+      );
+
+      -- Esecuzioni: coda persistente e cronologia. Le esecuzioni "queued" sopravvivono ai riavvii.
+      CREATE TABLE automation_runs (
+        id          TEXT PRIMARY KEY,
+        action_id   TEXT NOT NULL,
+        action_name TEXT NOT NULL,
+        queue_id    TEXT NOT NULL,
+        status      TEXT NOT NULL CHECK (status IN ('queued','running','done','failed','cancelled','interrupted')),
+        attempt     INTEGER NOT NULL DEFAULT 1,
+        source      TEXT NOT NULL,
+        args        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(args)),
+        log         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(log)),
+        error       TEXT,
+        steps       INTEGER NOT NULL DEFAULT 0,
+        queued_at   INTEGER NOT NULL,
+        not_before  INTEGER NOT NULL DEFAULT 0,
+        started_at  INTEGER,
+        finished_at INTEGER
+      );
+      CREATE INDEX automation_runs_queue ON automation_runs(queue_id, status, not_before, id);
+      CREATE INDEX automation_runs_finished ON automation_runs(finished_at);
+      -- Un evento riconsegnato dall'Event Bus (at-least-once) non crea una seconda esecuzione.
+      CREATE UNIQUE INDEX automation_runs_event_source ON automation_runs(source) WHERE source LIKE 'event:%';
+
+      CREATE TABLE automation_globals (
+        name       TEXT PRIMARY KEY,
+        value      TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE automation_user_vars (
+        user       TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        value      TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user, name)
+      );
+      CREATE TABLE automation_counters (
+        name       TEXT PRIMARY KEY,
+        value      REAL NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE automation_quotes (
+        number     INTEGER PRIMARY KEY AUTOINCREMENT,
+        text       TEXT NOT NULL,
+        author     TEXT NOT NULL,
+        added_by   TEXT,
+        platform   TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE automation_groups (
+        name TEXT PRIMARY KEY COLLATE NOCASE
+      );
+      CREATE TABLE automation_group_members (
+        group_name TEXT NOT NULL REFERENCES automation_groups(name) ON DELETE CASCADE,
+        user       TEXT NOT NULL COLLATE NOCASE,
+        added_at   INTEGER NOT NULL,
+        PRIMARY KEY (group_name, user)
+      );
+      -- Punti interni (non i punti canale di Twitch): per utente "piattaforma:login".
+      CREATE TABLE automation_points (
+        user         TEXT PRIMARY KEY COLLATE NOCASE,
+        display_name TEXT NOT NULL,
+        points       INTEGER NOT NULL DEFAULT 0,
+        updated_at   INTEGER NOT NULL
+      );
+      -- Utenti visti in chat (per "punti agli attivi", primo messaggio, ruoli).
+      CREATE TABLE automation_chatters (
+        user         TEXT PRIMARY KEY COLLATE NOCASE,
+        display_name TEXT NOT NULL,
+        platform     TEXT NOT NULL,
+        last_seen    INTEGER NOT NULL,
+        messages     INTEGER NOT NULL DEFAULT 0
+      );
+      -- Stato dei comandi: cooldown e contatori per live.
+      CREATE TABLE automation_command_usage (
+        command_id TEXT NOT NULL,
+        user       TEXT NOT NULL,
+        last_at    INTEGER NOT NULL,
+        count      INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (command_id, user)
+      );
+    `,
+  },
+];
+
+const now = () => Date.now();
+const iso = () => new Date().toISOString();
+
+export class AutomationStore {
+  private readonly db: Database;
+  constructor(db: Database) {
+    this.db = db;
+  }
+
+  // --- Code ---------------------------------------------------------------
+  queues(): QueueDef[] {
+    return this.db.all<{ id: string; name: string; blocking: number; paused: number }>('SELECT * FROM automation_queues ORDER BY id = ? DESC, name', [DEFAULT_QUEUE_ID]).map((r) => ({ id: r.id, name: r.name, blocking: r.blocking === 1, paused: r.paused === 1 }));
+  }
+  queue(id: string): QueueDef | null {
+    return this.queues().find((q) => q.id === id) ?? null;
+  }
+  saveQueue(q: QueueDef): void {
+    this.db.run('INSERT INTO automation_queues (id, name, blocking, paused) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, blocking = excluded.blocking, paused = excluded.paused', [q.id, q.name, q.blocking ? 1 : 0, q.paused ? 1 : 0]);
+  }
+  deleteQueue(id: string): boolean {
+    if (id === DEFAULT_QUEUE_ID) return false;
+    return this.db.transaction(() => {
+      // Le azioni della coda eliminata passano alla coda predefinita.
+      for (const a of this.actions().filter((x) => x.queueId === id)) this.saveAction({ ...a, queueId: DEFAULT_QUEUE_ID });
+      this.db.run("UPDATE automation_runs SET queue_id = ? WHERE queue_id = ? AND status = 'queued'", [DEFAULT_QUEUE_ID, id]);
+      return this.db.run('DELETE FROM automation_queues WHERE id = ?', [id]).changes > 0;
+    });
+  }
+
+  // --- Azioni e trigger -----------------------------------------------------
+  actions(): ActionDef[] {
+    return this.db.all<{ def: string; enabled: number; created_at: string; updated_at: string }>('SELECT def, enabled, created_at, updated_at FROM automation_actions ORDER BY name').map((r) => ({ ...(JSON.parse(r.def) as ActionDef), enabled: r.enabled === 1, createdAt: r.created_at, updatedAt: r.updated_at }));
+  }
+  action(id: string): ActionDef | null {
+    const r = this.db.get<{ def: string; enabled: number; created_at: string; updated_at: string }>('SELECT def, enabled, created_at, updated_at FROM automation_actions WHERE id = ?', [id]);
+    return r ? { ...(JSON.parse(r.def) as ActionDef), enabled: r.enabled === 1, createdAt: r.created_at, updatedAt: r.updated_at } : null;
+  }
+  actionByName(name: string): ActionDef | null {
+    const r = this.db.get<{ id: string }>('SELECT id FROM automation_actions WHERE name = ? COLLATE NOCASE', [name]);
+    return r ? this.action(r.id) : null;
+  }
+  saveAction(a: ActionDef): void {
+    const { createdAt: _c, updatedAt: _u, ...def } = a;
+    this.db.run(
+      `INSERT INTO automation_actions (id, name, enabled, def, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, enabled = excluded.enabled, def = excluded.def, updated_at = excluded.updated_at`,
+      [a.id, a.name, a.enabled ? 1 : 0, JSON.stringify(def), iso(), iso()],
+    );
+  }
+  setActionEnabled(id: string, enabled: boolean): boolean {
+    const a = this.action(id);
+    if (!a) return false;
+    this.saveAction({ ...a, enabled });
+    return true;
+  }
+  deleteAction(id: string): boolean {
+    return this.db.run('DELETE FROM automation_actions WHERE id = ?', [id]).changes > 0;
+  }
+
+  triggers(actionId?: string): TriggerDef[] {
+    const rows = actionId
+      ? this.db.all<{ id: string; action_id: string; type: string; enabled: number; criteria: string }>('SELECT * FROM automation_triggers WHERE action_id = ?', [actionId])
+      : this.db.all<{ id: string; action_id: string; type: string; enabled: number; criteria: string }>('SELECT * FROM automation_triggers');
+    return rows.map((r) => ({ id: r.id, actionId: r.action_id, type: r.type, enabled: r.enabled === 1, criteria: JSON.parse(r.criteria) as Record<string, unknown> }));
+  }
+  triggersOfTypes(types: string[]): TriggerDef[] {
+    if (!types.length) return [];
+    return this.db
+      .all<{ id: string; action_id: string; type: string; enabled: number; criteria: string }>(`SELECT * FROM automation_triggers WHERE enabled = 1 AND type IN (${types.map(() => '?').join(',')})`, types)
+      .map((r) => ({ id: r.id, actionId: r.action_id, type: r.type, enabled: true, criteria: JSON.parse(r.criteria) as Record<string, unknown> }));
+  }
+  saveTrigger(t: TriggerDef): void {
+    this.db.run(
+      'INSERT INTO automation_triggers (id, action_id, type, enabled, criteria) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET action_id = excluded.action_id, type = excluded.type, enabled = excluded.enabled, criteria = excluded.criteria',
+      [t.id, t.actionId, t.type, t.enabled ? 1 : 0, JSON.stringify(t.criteria)],
+    );
+  }
+  replaceTriggers(actionId: string, list: TriggerDef[]): void {
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM automation_triggers WHERE action_id = ?', [actionId]);
+      for (const t of list) this.saveTrigger({ ...t, actionId });
+    });
+  }
+  setTriggerEnabled(id: string, enabled: boolean): boolean {
+    return this.db.run('UPDATE automation_triggers SET enabled = ? WHERE id = ?', [enabled ? 1 : 0, id]).changes > 0;
+  }
+
+  // --- Comandi, timer, pianificazioni ---------------------------------------
+  private defs<T>(table: string): T[] {
+    return this.db.all<{ def: string }>(`SELECT def FROM ${table}`).map((r) => JSON.parse(r.def) as T);
+  }
+  private saveDef(table: string, id: string, def: unknown): void {
+    this.db.run(`INSERT INTO ${table} (id, def) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def`, [id, JSON.stringify(def)]);
+  }
+  commands(): CommandDef[] {
+    return this.defs<CommandDef>('automation_commands').sort((a, b) => a.name.localeCompare(b.name));
+  }
+  command(id: string): CommandDef | null {
+    return this.commands().find((c) => c.id === id) ?? null;
+  }
+  saveCommand(c: CommandDef): void {
+    this.saveDef('automation_commands', c.id, c);
+  }
+  deleteCommand(id: string): boolean {
+    return this.db.run('DELETE FROM automation_commands WHERE id = ?', [id]).changes > 0;
+  }
+  timers(): TimerDef[] {
+    return this.defs<TimerDef>('automation_timers').sort((a, b) => a.name.localeCompare(b.name));
+  }
+  saveTimer(t: TimerDef): void {
+    this.saveDef('automation_timers', t.id, t);
+  }
+  deleteTimer(id: string): boolean {
+    return this.db.run('DELETE FROM automation_timers WHERE id = ?', [id]).changes > 0;
+  }
+  schedules(): ScheduleDef[] {
+    return this.defs<ScheduleDef>('automation_schedules').sort((a, b) => a.name.localeCompare(b.name));
+  }
+  saveSchedule(s: ScheduleDef): void {
+    this.saveDef('automation_schedules', s.id, s);
+  }
+  deleteSchedule(id: string): boolean {
+    return this.db.run('DELETE FROM automation_schedules WHERE id = ?', [id]).changes > 0;
+  }
+
+  // --- Esecuzioni -----------------------------------------------------------
+  /** Ritorna null se un'esecuzione con la stessa origine "event:..." esiste già. */
+  createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; attempt?: number; notBefore?: number; status?: RunStatus }): string | null {
+    const id = ulid();
+    const res = this.db.run('INSERT OR IGNORE INTO automation_runs (id, action_id, action_name, queue_id, status, attempt, source, args, queued_at, not_before) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+      id,
+      r.actionId,
+      r.actionName,
+      r.queueId,
+      r.status ?? 'queued',
+      r.attempt ?? 1,
+      r.source.slice(0, 200),
+      JSON.stringify(r.args),
+      now(),
+      r.notBefore ?? 0,
+    ]);
+    return res.changes ? id : null;
+  }
+  /** Prossima esecuzione pronta per una coda. */
+  nextQueued(queueId: string, at: number): { id: string; action_id: string; args: string; attempt: number; source: string } | undefined {
+    return this.db.get("SELECT id, action_id, args, attempt, source FROM automation_runs WHERE queue_id = ? AND status = 'queued' AND not_before <= ? ORDER BY not_before, id LIMIT 1", [queueId, at]);
+  }
+  queuedAlwaysRun(queueId: string, at: number, alwaysRunIds: string[]): { id: string; action_id: string; args: string; attempt: number; source: string } | undefined {
+    if (!alwaysRunIds.length) return undefined;
+    return this.db.get(`SELECT id, action_id, args, attempt, source FROM automation_runs WHERE queue_id = ? AND status = 'queued' AND not_before <= ? AND action_id IN (${alwaysRunIds.map(() => '?').join(',')}) ORDER BY not_before, id LIMIT 1`, [queueId, at, ...alwaysRunIds]);
+  }
+  nextDue(): number | null {
+    return this.db.get<{ t: number | null }>("SELECT MIN(not_before) AS t FROM automation_runs WHERE status = 'queued'")?.t ?? null;
+  }
+  markRunning(id: string): void {
+    this.db.run("UPDATE automation_runs SET status = 'running', started_at = ? WHERE id = ?", [now(), id]);
+  }
+  finishRun(id: string, status: RunStatus, info: { error?: string | null; steps: number; log: string[]; args?: Record<string, unknown> }): void {
+    this.db.run('UPDATE automation_runs SET status = ?, finished_at = ?, error = ?, steps = ?, log = ?, args = COALESCE(?, args) WHERE id = ?', [
+      status,
+      now(),
+      info.error?.slice(0, 1000) ?? null,
+      info.steps,
+      JSON.stringify(info.log.slice(-200)),
+      info.args ? JSON.stringify(info.args) : null,
+      id,
+    ]);
+  }
+  pendingCount(queueId: string): number {
+    return this.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM automation_runs WHERE queue_id = ? AND status = 'queued'", [queueId])?.n ?? 0;
+  }
+  clearQueue(queueId: string): number {
+    return this.db.run("UPDATE automation_runs SET status = 'cancelled', finished_at = ? WHERE queue_id = ? AND status = 'queued'", [now(), queueId]).changes;
+  }
+  /** Dopo un riavvio: le esecuzioni rimaste "running" vengono segnate come interrotte. */
+  recoverInterrupted(): { id: string; action_id: string; args: string; attempt: number; source: string; queue_id: string }[] {
+    const rows = this.db.all<{ id: string; action_id: string; args: string; attempt: number; source: string; queue_id: string }>("SELECT id, action_id, args, attempt, source, queue_id FROM automation_runs WHERE status = 'running'");
+    this.db.run("UPDATE automation_runs SET status = 'interrupted', finished_at = ?, error = 'Interrotta dal riavvio del server' WHERE status = 'running'", [now()]);
+    return rows;
+  }
+  runs(opts: { limit?: number; actionId?: string; status?: string } = {}): ActionRunDto[] {
+    const where: string[] = [];
+    const p: (string | number)[] = [];
+    if (opts.actionId) {
+      where.push('action_id = ?');
+      p.push(opts.actionId);
+    }
+    if (opts.status) {
+      where.push('status = ?');
+      p.push(opts.status);
+    }
+    p.push(Math.min(Math.max(opts.limit ?? 100, 1), 500));
+    return this.db
+      .all<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string }>(
+        `SELECT * FROM automation_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`,
+        p,
+      )
+      .map((r) => this.runDto(r));
+  }
+  run(id: string): ActionRunDto | null {
+    const r = this.db.get<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string }>('SELECT * FROM automation_runs WHERE id = ?', [id]);
+    return r ? this.runDto(r) : null;
+  }
+  private runDto(r: { id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string }): ActionRunDto {
+    return {
+      id: r.id,
+      actionId: r.action_id,
+      actionName: r.action_name,
+      queueId: r.queue_id,
+      status: r.status,
+      attempt: r.attempt,
+      source: r.source,
+      queuedAt: r.queued_at,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at,
+      error: r.error,
+      steps: r.steps,
+      args: JSON.parse(r.args) as Record<string, unknown>,
+      log: JSON.parse(r.log) as string[],
+    };
+  }
+  pruneRuns(olderThanMs: number): number {
+    return this.db.run("DELETE FROM automation_runs WHERE status IN ('done','failed','cancelled','interrupted') AND finished_at < ?", [now() - olderThanMs]).changes;
+  }
+
+  // --- Variabili globali e utente -------------------------------------------
+  globals(): GlobalVarDto[] {
+    return this.db.all<{ name: string; value: string; updated_at: number }>('SELECT * FROM automation_globals ORDER BY name').map((r) => ({ name: r.name, value: JSON.parse(r.value) as unknown, persisted: true, updatedAt: r.updated_at }));
+  }
+  getGlobal(name: string): unknown {
+    const r = this.db.get<{ value: string }>('SELECT value FROM automation_globals WHERE name = ?', [name]);
+    return r ? (JSON.parse(r.value) as unknown) : undefined;
+  }
+  setGlobal(name: string, value: unknown): void {
+    this.db.run('INSERT INTO automation_globals (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at', [name, JSON.stringify(value ?? null), now()]);
+  }
+  deleteGlobal(name: string): boolean {
+    return this.db.run('DELETE FROM automation_globals WHERE name = ?', [name]).changes > 0;
+  }
+  getUserVar(user: string, name: string): unknown {
+    const r = this.db.get<{ value: string }>('SELECT value FROM automation_user_vars WHERE user = ? AND name = ?', [user.toLowerCase(), name]);
+    return r ? (JSON.parse(r.value) as unknown) : undefined;
+  }
+  setUserVar(user: string, name: string, value: unknown): void {
+    this.db.run('INSERT INTO automation_user_vars (user, name, value, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at', [user.toLowerCase(), name, JSON.stringify(value ?? null), now()]);
+  }
+  userVars(name?: string): { user: string; name: string; value: unknown }[] {
+    return (name ? this.db.all<{ user: string; name: string; value: string }>('SELECT user, name, value FROM automation_user_vars WHERE name = ? ORDER BY user LIMIT 1000', [name]) : this.db.all<{ user: string; name: string; value: string }>('SELECT user, name, value FROM automation_user_vars ORDER BY name, user LIMIT 1000')).map((r) => ({ ...r, value: JSON.parse(r.value) as unknown }));
+  }
+
+  // --- Contatori ------------------------------------------------------------
+  counters(): { name: string; value: number }[] {
+    return this.db.all<{ name: string; value: number }>('SELECT name, value FROM automation_counters ORDER BY name');
+  }
+  counter(name: string): number {
+    return this.db.get<{ value: number }>('SELECT value FROM automation_counters WHERE name = ?', [name])?.value ?? 0;
+  }
+  updateCounter(name: string, op: 'add' | 'set' | 'reset', value: number): number {
+    const v = op === 'reset' ? 0 : op === 'set' ? value : this.counter(name) + value;
+    this.db.run('INSERT INTO automation_counters (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at', [name, v, now()]);
+    return v;
+  }
+  deleteCounter(name: string): boolean {
+    return this.db.run('DELETE FROM automation_counters WHERE name = ?', [name]).changes > 0;
+  }
+
+  // --- Citazioni ------------------------------------------------------------
+  addQuote(text: string, author: string, addedBy: string | null, platform: string | null): number {
+    return this.db.run('INSERT INTO automation_quotes (text, author, added_by, platform, created_at) VALUES (?, ?, ?, ?, ?)', [text.slice(0, 500), author.slice(0, 80), addedBy, platform, iso()]).lastInsertRowid;
+  }
+  quote(number: number | null): { number: number; text: string; author: string; createdAt: string } | null {
+    const r = number
+      ? this.db.get<{ number: number; text: string; author: string; created_at: string }>('SELECT * FROM automation_quotes WHERE number = ?', [number])
+      : this.db.get<{ number: number; text: string; author: string; created_at: string }>('SELECT * FROM automation_quotes ORDER BY random() LIMIT 1');
+    return r ? { number: r.number, text: r.text, author: r.author, createdAt: r.created_at } : null;
+  }
+  quotes(): { number: number; text: string; author: string; createdAt: string }[] {
+    return this.db.all<{ number: number; text: string; author: string; created_at: string }>('SELECT * FROM automation_quotes ORDER BY number').map((r) => ({ number: r.number, text: r.text, author: r.author, createdAt: r.created_at }));
+  }
+  deleteQuote(number: number): boolean {
+    return this.db.run('DELETE FROM automation_quotes WHERE number = ?', [number]).changes > 0;
+  }
+  quoteCount(): number {
+    return this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM automation_quotes')?.n ?? 0;
+  }
+
+  // --- Gruppi ----------------------------------------------------------------
+  groups(): { name: string; members: string[] }[] {
+    const g = this.db.all<{ name: string }>('SELECT name FROM automation_groups ORDER BY name');
+    return g.map((x) => ({ name: x.name, members: this.db.all<{ user: string }>('SELECT user FROM automation_group_members WHERE group_name = ? ORDER BY user', [x.name]).map((m) => m.user) }));
+  }
+  ensureGroup(name: string): void {
+    this.db.run('INSERT INTO automation_groups (name) VALUES (?) ON CONFLICT DO NOTHING', [name]);
+  }
+  deleteGroup(name: string): boolean {
+    return this.db.run('DELETE FROM automation_groups WHERE name = ?', [name]).changes > 0;
+  }
+  addToGroup(name: string, user: string): boolean {
+    this.ensureGroup(name);
+    return this.db.run('INSERT INTO automation_group_members (group_name, user, added_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', [name, user.toLowerCase(), now()]).changes > 0;
+  }
+  removeFromGroup(name: string, user: string): boolean {
+    return this.db.run('DELETE FROM automation_group_members WHERE group_name = ? AND user = ?', [name, user.toLowerCase()]).changes > 0;
+  }
+  clearGroup(name: string): number {
+    return this.db.run('DELETE FROM automation_group_members WHERE group_name = ?', [name]).changes;
+  }
+  inGroup(name: string, user: string): boolean {
+    return !!this.db.get('SELECT 1 FROM automation_group_members WHERE group_name = ? AND user = ?', [name, user.toLowerCase()]);
+  }
+
+  // --- Punti -----------------------------------------------------------------
+  points(user: string): number {
+    return this.db.get<{ points: number }>('SELECT points FROM automation_points WHERE user = ?', [user])?.points ?? 0;
+  }
+  /** Somma punti (anche negativi). Con `requireBalance` fallisce se il saldo andrebbe sotto zero. */
+  addPoints(user: string, displayName: string, delta: number, requireBalance = false): { ok: boolean; balance: number } {
+    return this.db.transaction(() => {
+      const cur = this.points(user);
+      const next = cur + Math.trunc(delta);
+      if (requireBalance && next < 0) return { ok: false, balance: cur };
+      this.db.run('INSERT INTO automation_points (user, display_name, points, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user) DO UPDATE SET points = excluded.points, display_name = excluded.display_name, updated_at = excluded.updated_at', [user, displayName || user, Math.max(next, requireBalance ? 0 : -1e12), now()]);
+      return { ok: true, balance: next };
+    });
+  }
+  leaderboard(limit: number): { user: string; displayName: string; points: number }[] {
+    return this.db.all<{ user: string; display_name: string; points: number }>('SELECT user, display_name, points FROM automation_points ORDER BY points DESC, user LIMIT ?', [Math.min(Math.max(limit, 1), 100)]).map((r) => ({ user: r.user, displayName: r.display_name, points: r.points }));
+  }
+  resetPoints(user?: string): number {
+    return user ? this.db.run('DELETE FROM automation_points WHERE user = ?', [user]).changes : this.db.run('DELETE FROM automation_points').changes;
+  }
+
+  // --- Chatters --------------------------------------------------------------
+  /** Registra un messaggio; ritorna true se è il primo messaggio dell'utente dopo `sessionStart`. */
+  seenChatter(user: string, displayName: string, platform: string, sessionStart: number): boolean {
+    const prev = this.db.get<{ last_seen: number }>('SELECT last_seen FROM automation_chatters WHERE user = ?', [user]);
+    this.db.run('INSERT INTO automation_chatters (user, display_name, platform, last_seen, messages) VALUES (?, ?, ?, ?, 1) ON CONFLICT(user) DO UPDATE SET display_name = excluded.display_name, last_seen = excluded.last_seen, messages = messages + 1', [user, displayName, platform, now()]);
+    return !prev || prev.last_seen < sessionStart;
+  }
+  activeChatters(sinceMs: number): { user: string; displayName: string }[] {
+    return this.db.all<{ user: string; display_name: string }>('SELECT user, display_name FROM automation_chatters WHERE last_seen >= ? LIMIT 5000', [now() - sinceMs]).map((r) => ({ user: r.user, displayName: r.display_name }));
+  }
+
+  // --- Uso dei comandi -------------------------------------------------------
+  commandUsage(commandId: string, user: string): { lastAt: number; count: number } | null {
+    const r = this.db.get<{ last_at: number; count: number }>('SELECT last_at, count FROM automation_command_usage WHERE command_id = ? AND user = ?', [commandId, user]);
+    return r ? { lastAt: r.last_at, count: r.count } : null;
+  }
+  recordCommandUse(commandId: string, user: string, at: number): void {
+    this.db.transaction(() => {
+      for (const u of [user, '*']) {
+        this.db.run('INSERT INTO automation_command_usage (command_id, user, last_at, count) VALUES (?, ?, ?, 1) ON CONFLICT(command_id, user) DO UPDATE SET last_at = excluded.last_at, count = count + 1', [commandId, u, at]);
+      }
+    });
+  }
+  resetCommandUsage(commandId?: string): void {
+    if (commandId) this.db.run('DELETE FROM automation_command_usage WHERE command_id = ?', [commandId]);
+    else this.db.run('DELETE FROM automation_command_usage');
+  }
+}

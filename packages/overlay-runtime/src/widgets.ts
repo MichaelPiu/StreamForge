@@ -1,0 +1,220 @@
+import type { Layer, OverlayEventPayload, OverlayState } from '@streamforge/shared';
+import { DEFAULT_LABELS, fillText, formatAmount } from './doc.ts';
+import { countTo } from './anim.ts';
+import { cssGradient } from './style-utils.ts';
+
+// Widget dati: obiettivi, ultimi eventi, feed, classifica, chat, countdown, now playing, ticker.
+// Tutto il testo arriva da eventi o stato ed è inserito con textContent.
+
+export interface WidgetInstance {
+  state(s: OverlayState): void;
+  event(e: OverlayEventPayload): void;
+  destroy(): void;
+}
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+const ICON: Record<string, string> = { follow: '♥', sub: '★', resub: '★', gift_sub: '🎁', donation: '💰', bits: '◆', raid: '➜', superchat: '💬', membership: '✦', channel_points: '●', host: '⌂' };
+
+function metricValue(s: OverlayState, metric: string | undefined, vars: Record<string, string>, goalVar?: string): number {
+  switch (metric) {
+    case 'follows':
+      return s.session.follows;
+    case 'subs':
+      return s.session.subs;
+    case 'donations':
+      return s.session.donations;
+    case 'bits':
+      return s.session.bits;
+    case 'custom':
+      return Number(vars[goalVar ?? 'goal'] ?? s.vars[goalVar ?? 'goal'] ?? 0) || 0;
+    default:
+      return s.session.follows;
+  }
+}
+
+export function createWidget(host: HTMLElement, layer: Layer, initial: OverlayState, opts: { animate: boolean }): WidgetInstance {
+  const w = layer.widget!;
+  const st = layer.style;
+  host.style.color = st.color ?? '#fff';
+  const boxed = st.fill || st.gradient;
+  const panel = el('div');
+  panel.style.cssText = `width:100%;height:100%;box-sizing:border-box;padding:${st.padding ?? 0}px;${w.type !== 'goal' && boxed ? `background:${st.fill ?? ''};border-radius:${st.radius ?? 0}px;` : ''}`;
+  host.append(panel);
+  let state = initial;
+  const timers: ReturnType<typeof setInterval>[] = [];
+  const live: OverlayEventPayload[] = [];
+  const max = Math.min(Math.max(w.max ?? 6, 1), 30);
+
+  const title = () => (w.label ? el('div', 'sf-w-title', w.label) : null);
+
+  let render: () => void = () => {};
+  switch (w.type) {
+    case 'goal': {
+      const wrap = el('div', 'sf-w-goal');
+      const top = el('div', 'sf-w-goal-top');
+      const lab = el('span', '', w.label ?? '');
+      const val = el('span');
+      top.append(lab, val);
+      const bar = el('div', 'sf-w-goal-bar');
+      bar.style.cssText += `background:${st.fill ?? '#ffffff22'};border-radius:${st.radius ?? 8}px;${st.borderColor ? `border:1px solid ${st.borderColor};` : ''}`;
+      const fill = el('div', 'sf-w-goal-fill');
+      fill.style.background = st.gradient ? cssGradient(st.gradient) : (st.color ?? '#7c5cff');
+      fill.style.borderRadius = `${st.radius ?? 8}px`;
+      if (st.shadows?.length) fill.style.boxShadow = st.shadows.map((s) => `${s.x}px ${s.y}px ${s.blur}px ${s.spread}px ${s.color}`).join(',');
+      bar.append(fill);
+      wrap.append(top, bar);
+      panel.append(wrap);
+      let last = 0;
+      render = () => {
+        const cur = metricValue(state, w.metric, {}, w.goalVar);
+        const target = Math.max(1, w.target ?? 100);
+        const pct = Math.min(100, (cur / target) * 100);
+        fill.style.width = `${pct}%`;
+        const fmt = (n: number) => (w.metric === 'donations' ? `${Math.round(n)} / ${target}` : `${Math.round(n)} / ${target}`);
+        if (opts.animate && cur !== last) countTo(val, last, cur, 1200, fmt);
+        else val.textContent = fmt(cur);
+        last = cur;
+      };
+      break;
+    }
+    case 'recent-events':
+    case 'event-feed': {
+      const list = el('div', 'sf-w-list');
+      panel.append(list);
+      render = () => {
+        list.replaceChildren();
+        const t = title();
+        if (t) list.append(t);
+        // Solo dallo stato del server (aggiornato a ogni evento): niente doppioni con gli eventi live.
+        const evs = state.recent.filter((r) => !w.events?.length || w.events.includes(r.type));
+        for (const r of evs.slice(0, max)) {
+          const row = el('div', 'sf-w-row');
+          row.append(el('span', '', ICON[r.type] ?? '•'), el('span', 'sf-w-name', r.displayName ?? '—'), el('span', 'sf-w-meta', r.amount ? formatAmount(r.amount) : (DEFAULT_LABELS[r.type] ?? r.type)));
+          list.append(row);
+        }
+      };
+      break;
+    }
+    case 'top-donor': {
+      const c = el('div', 'sf-w-center');
+      panel.append(c);
+      render = () => {
+        c.textContent = state.topDonor ? `${state.topDonor.displayName} · ${formatAmount({ value: state.topDonor.total, currency: state.topDonor.currency })}` : '—';
+      };
+      break;
+    }
+    case 'leaderboard': {
+      const list = el('div', 'sf-w-list');
+      panel.append(list);
+      render = () => {
+        list.replaceChildren();
+        const t = title();
+        if (t) list.append(t);
+        const top = state.leaderboard.slice(0, max);
+        const best = Math.max(1, ...top.map((x) => x.points));
+        top.forEach((p, i) => {
+          const row = el('div');
+          const line = el('div', 'sf-w-row');
+          line.append(el('span', '', ['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`), el('span', 'sf-w-name', p.displayName), el('span', 'sf-w-meta', String(p.points)));
+          const bar = el('div', 'sf-w-lb-bar');
+          bar.style.width = `${(p.points / best) * 100}%`;
+          row.append(line, bar);
+          list.append(row);
+        });
+      };
+      break;
+    }
+    case 'chat': {
+      const list = el('div', 'sf-w-list sf-w-chat');
+      list.style.justifyContent = 'flex-end';
+      panel.append(list);
+      render = () => {
+        list.replaceChildren();
+        for (const m of live.filter((e) => e.type === 'chat_message').slice(0, max).reverse()) {
+          const row = el('div', 'sf-w-row');
+          const name = el('span', 'sf-w-name', m.displayName ?? '');
+          const color = m.extra?.color;
+          if (typeof color === 'string' && /^#[0-9a-f]{3,8}$/i.test(color)) name.style.color = color;
+          row.append(name, el('span', '', m.message ?? ''));
+          list.append(row);
+        }
+      };
+      break;
+    }
+    case 'countdown': {
+      const c = el('div', 'sf-w-center');
+      panel.append(c);
+      const end = w.endsAt ? Date.parse(w.endsAt) : Date.now() + (w.durationSec ?? 300) * 1000;
+      const tick = () => {
+        const s = Math.max(0, Math.round((end - Date.now()) / 1000));
+        c.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+      };
+      tick();
+      timers.push(setInterval(tick, 500));
+      break;
+    }
+    case 'clock': {
+      const c = el('div', 'sf-w-center');
+      panel.append(c);
+      const tick = () => {
+        const d = new Date();
+        c.textContent = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      };
+      tick();
+      timers.push(setInterval(tick, 5000));
+      break;
+    }
+    case 'now-playing':
+    case 'counter': {
+      const c = el('div', 'sf-w-np');
+      panel.append(c);
+      render = () => {
+        c.replaceChildren();
+        if (w.label) c.append(el('small', '', w.label));
+        const v = state.vars[w.variable ?? (w.type === 'counter' ? 'counter' : 'nowPlaying')] ?? '—';
+        c.append(el('span', 'sf-fade-swap', v));
+      };
+      break;
+    }
+    case 'ticker':
+    case 'social-rotator': {
+      const c = el('div', 'sf-w-center');
+      if (st.align === 'left') c.style.justifyContent = 'flex-start';
+      panel.append(c);
+      let i = 0;
+      const items = (w.items ?? []).filter(Boolean);
+      const show = () => {
+        const span = el('span', 'sf-fade-swap', fillText(items[i % Math.max(1, items.length)] ?? '', { state }));
+        c.replaceChildren(span);
+        i++;
+      };
+      render = () => {
+        if (!c.firstChild) show();
+      };
+      if (items.length > 1) timers.push(setInterval(show, Math.max(1500, w.intervalMs ?? 5000)));
+      break;
+    }
+  }
+  render();
+  return {
+    state(s) {
+      state = s;
+      render();
+    },
+    event(e) {
+      live.unshift(e);
+      if (live.length > 50) live.length = 50;
+      if (w.type === 'chat') render();
+    },
+    destroy() {
+      for (const t of timers) clearInterval(t);
+      panel.remove();
+    },
+  };
+}

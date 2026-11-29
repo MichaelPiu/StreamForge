@@ -197,7 +197,7 @@ describe('overlay: client reale con riconnessione automatica', () => {
         WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
         minDelayMs: 100,
         maxDelayMs: 400,
-        onEvent: (p) => void shown.push(p),
+        onEvent: (p) => void shown.push(p as OverlayEventPayload),
         onState: (st) => states.push(st),
       });
       conn.start();
@@ -232,7 +232,7 @@ describe('overlay: client reale con riconnessione automatica', () => {
         token: tokenOf(o.url!),
         storage,
         WebSocketImpl: WebSocket as unknown as typeof globalThis.WebSocket,
-        onEvent: (p) => void shownAfterReload.push(p),
+        onEvent: (p) => void shownAfterReload.push(p as OverlayEventPayload),
       });
       reloaded.start();
       await waitUntil(() => reloaded.state === 'open');

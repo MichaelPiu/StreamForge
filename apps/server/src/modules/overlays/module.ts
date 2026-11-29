@@ -1,11 +1,15 @@
 import { Type } from 'typebox';
 import type { FastifyRequest } from 'fastify';
-import type { OverlayDto } from '@streamforge/shared';
+import type { OverlayDto, OverlayPayload, OverlayServerMessage, OverlayState } from '@streamforge/shared';
 import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { OverlayGateway } from './gateway.ts';
 import { OVERLAY_KINDS, OVERLAY_MIGRATIONS, OverlayService, toOverlayPayload, type OverlayKind } from './service.ts';
+import { STUDIO_MIGRATIONS, StudioStore } from './studio-store.ts';
+import { createStudio } from './studio.ts';
+import { randomToken } from '../../core/ids.ts';
+import type { AutomationEngine } from '../automation/engine.ts';
 
 export const OVERLAY_SUBSCRIBER = 'overlays.feed';
 
@@ -14,9 +18,34 @@ function overlayUrl(req: FastifyRequest, kind: string, token: string): string {
   return `${req.protocol}://${req.host}/overlay/${kind}/${token}`;
 }
 
-export function overlaysModule(ctx: AppContext): AppModule & { service: OverlayService; gateway: OverlayGateway } {
+export interface OverlaysModule extends AppModule {
+  service: OverlayService;
+  gateway: OverlayGateway;
+  studio: StudioStore;
+  /** Invia un comando numerato (replay dopo riconnessione) a un overlay. */
+  command(overlayId: string, payload: OverlayPayload): number;
+  /** Overlay di un certo tipo. */
+  overlaysWithMode(mode: 'events' | 'studio' | 'effects'): string[];
+  /** Collegati dal modulo effetti. */
+  setEffectsHooks(h: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void }): void;
+  sendConfig(overlayId: string): void;
+}
+
+export function overlaysModule(ctx: AppContext): OverlaysModule {
   const service = new OverlayService(ctx.db, ctx.keys);
   const gateway = new OverlayGateway(service, ctx.log);
+  const studio = new StudioStore(ctx.db);
+  let effectsHooks: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void } = { config: () => null, mixer: () => undefined, onAck: () => {} };
+  const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer() });
+  gateway.onWelcome = (id) => st.configFor(id);
+  gateway.onAck = (overlayId, seq) => {
+    const eventId = service.eventIdOf(overlayId, seq);
+    if (eventId) effectsHooks.onAck(overlayId, eventId);
+  };
+  const command = (overlayId: string, payload: OverlayPayload) => {
+    const { seq } = service.enqueue(overlayId, payload);
+    return gateway.push(overlayId, seq, payload);
+  };
   ctx.keys.registerField({
     name: 'overlay token',
     table: 'overlay_tokens',
@@ -30,9 +59,18 @@ export function overlaysModule(ctx: AppContext): AppModule & { service: OverlayS
   return {
     name: 'overlays',
     dependsOn: ['auth'],
-    migrations: OVERLAY_MIGRATIONS,
+    migrations: [...OVERLAY_MIGRATIONS, ...STUDIO_MIGRATIONS],
     service,
     gateway,
+    studio,
+    command,
+    overlaysWithMode: (mode) => studio.overlaysWithMode(mode),
+    setEffectsHooks(h) {
+      effectsHooks = h;
+    },
+    sendConfig(overlayId) {
+      st.pushDoc(overlayId);
+    },
 
     init() {
       const { app, guards, bus, audit } = ctx;
@@ -45,21 +83,31 @@ export function overlaysModule(ctx: AppContext): AppModule & { service: OverlayS
           const { seq } = service.enqueue(o.id, payload);
           gateway.push(o.id, seq, payload);
         }
+        // Obiettivi, ultimi eventi e classifiche degli overlay connessi.
+        st.scheduleState();
       });
+      st.routes();
 
       gateway.onClientsChange = (overlayId, clients) => ctx.adminHub.broadcast({ type: 'overlay_clients', overlayId, clients });
 
       app.get('/ws/overlay', { websocket: true }, (socket, req) => gateway.handle(socket, req.ip));
 
-      const toDto = (req: FastifyRequest, o: ReturnType<OverlayService['list']>[number]): OverlayDto => ({
+      const toDto = (req: FastifyRequest, o: ReturnType<OverlayService['list']>[number]): OverlayDto => {
+        const info = studio.docInfo(o.id);
+        return {
         id: o.id,
         name: o.name,
         kind: o.kind,
+        mode: info?.mode ?? 'events',
+        templateId: info?.templateId ?? null,
+        packageId: info?.packageId ?? null,
+        updatedAt: info?.updatedAt ?? null,
         createdAt: o.createdAt,
         url: o.token ? overlayUrl(req, o.kind, o.token) : null,
         tokenHint: o.tokenHint,
         clients: gateway.count(o.id),
-      });
+        };
+      };
 
       app.get('/api/v1/overlays', { preHandler: guards.auth }, async (req) => service.list().map((o) => toDto(req, o)));
 
@@ -76,7 +124,8 @@ export function overlaysModule(ctx: AppContext): AppModule & { service: OverlayS
         },
         async (req, reply) => {
           const body = req.body as { name: string; kind?: OverlayKind };
-          const o = service.create(body.name.trim(), body.kind ?? 'events');
+          const o = st.createOverlay(body.name.trim(), 'events', null, null);
+          void (body.kind satisfies OverlayKind | undefined);
           audit.record({ actorType: 'user', actorId: req.session!.user.id, action: 'overlay.create', target: o.id, ip: req.ip });
           const listed = service.list().find((x) => x.id === o.id)!;
           return reply.code(201).send(toDto(req, listed));
@@ -134,4 +183,35 @@ export function overlaysModule(ctx: AppContext): AppModule & { service: OverlayS
       gateway.close();
     },
   };
+}
+
+/** Sub-action degli overlay (alert, livelli), registrate dal punto di composizione. */
+export function registerOverlaySubActions(engine: AutomationEngine, m: OverlaysModule): void {
+  const targets = (id: string) => (id ? [id] : [...m.overlaysWithMode('studio'), ...m.overlaysWithMode('events')]);
+  engine.register('overlay.alert', (ctx, p) => {
+    const eventId = `auto-${randomToken(9)}`;
+    const alert = {
+      eventId,
+      platform: 'system' as const,
+      type: ctx.sub(p.alertType) || 'custom',
+      displayName: ctx.sub(p.title).slice(0, 64) || null,
+      amount: null,
+      message: ctx.sub(p.message).slice(0, 500) || null,
+      test: false,
+      occurredAt: new Date().toISOString(),
+    };
+    let n = 0;
+    for (const id of targets(ctx.sub(p.overlayId))) n += m.command(id, { eventId, type: 'sf.alert', alert });
+    ctx.args.set('overlayClients', n);
+  });
+  engine.register('overlay.set_layer', (ctx, p) => {
+    const id = ctx.sub(p.overlayId);
+    if (!m.service.get(id)) throw new Error('Overlay non trovato');
+    m.command(id, { eventId: `layer-${randomToken(9)}`, type: 'sf.layer', layer: { name: ctx.sub(p.layer), visible: p.visible !== false } });
+  });
+  engine.register('overlay.set_text', (ctx, p) => {
+    const id = ctx.sub(p.overlayId);
+    if (!m.service.get(id)) throw new Error('Overlay non trovato');
+    m.command(id, { eventId: `layer-${randomToken(9)}`, type: 'sf.layer', layer: { name: ctx.sub(p.layer), text: ctx.sub(p.text).slice(0, 500) } });
+  });
 }

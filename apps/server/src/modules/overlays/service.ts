@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { OverlayEventPayload, StreamEvent } from '@streamforge/shared';
+import type { OverlayEventPayload, OverlayPayload, StreamEvent } from '@streamforge/shared';
 import type { Database } from '../../core/db/database.ts';
 import type { Migration } from '../../core/db/migrate.ts';
 import { KeysLockedError } from '../../core/security/keys.ts';
@@ -61,12 +61,20 @@ export interface OverlayRecord {
 
 export interface StoredMessage {
   seq: number;
-  payload: OverlayEventPayload;
+  payload: OverlayPayload;
 }
 
 export type TokenLookup = { status: 'ok'; overlay: OverlayRecord } | { status: 'revoked' } | { status: 'invalid' };
 
+const EXTRA_KEYS = ['months', 'tier', 'count', 'viewers', 'rewardTitle', 'rewardId', 'color', 'isGift', 'gifter', 'level'] as const;
+
 export function toOverlayPayload(e: StreamEvent): OverlayEventPayload {
+  const extra: Record<string, string | number | boolean | null> = {};
+  for (const k of EXTRA_KEYS) {
+    const v = e.data[k];
+    if (v === null || typeof v === 'number' || typeof v === 'boolean') extra[k] = v;
+    else if (typeof v === 'string') extra[k] = v.slice(0, 120);
+  }
   return {
     eventId: e.id,
     platform: e.platform,
@@ -76,6 +84,7 @@ export function toOverlayPayload(e: StreamEvent): OverlayEventPayload {
     message: e.message?.slice(0, 500) ?? null,
     test: e.test,
     occurredAt: e.occurredAt,
+    ...(Object.keys(extra).length ? { extra } : {}),
   };
 }
 
@@ -193,9 +202,15 @@ export class OverlayService {
     return { status: 'ok', overlay };
   }
 
-  /** Overlay che devono ricevere un evento. Sprint 1: il tipo "events" riceve tutti gli eventi. */
-  targetsFor(_e: StreamEvent): OverlayRecord[] {
-    return this.db.all<{ id: string; name: string; kind: OverlayKind; created_at: string }>("SELECT * FROM overlays WHERE kind = 'events'").map((r) => ({
+  /**
+   * Overlay che devono ricevere un evento: tutti tranne gli overlay "effects" (che ricevono solo
+   * i comandi degli effetti interattivi). Gli eventi interni (comandi, timer...) non vanno agli overlay.
+   */
+  targetsFor(e: StreamEvent): OverlayRecord[] {
+    if (e.platform === 'system' && !e.test) return [];
+    if (e.platform === 'obs' || e.platform === 'bridge' || e.platform === 'webhook') return [];
+    if (e.platform === 'system' && ['command', 'command_cooldown', 'timer', 'schedule', 'started', 'global_changed', 'group_changed', 'quote_added', 'effect_played', 'file_changed'].includes(e.type)) return [];
+    return this.db.all<{ id: string; name: string; kind: OverlayKind; created_at: string }>("SELECT o.* FROM overlays o LEFT JOIN overlay_docs d ON d.overlay_id = o.id WHERE o.kind = 'events' AND (d.mode IS NULL OR d.mode <> 'effects')").map((r) => ({
       id: r.id,
       name: r.name,
       kind: r.kind,
@@ -204,7 +219,7 @@ export class OverlayService {
   }
 
   /** Accoda il messaggio per l'overlay. Idempotente: un secondo tentativo di consegna non crea duplicati. */
-  enqueue(overlayId: string, payload: OverlayEventPayload): { seq: number; inserted: boolean } {
+  enqueue(overlayId: string, payload: OverlayPayload): { seq: number; inserted: boolean } {
     const ins = this.db.run('INSERT INTO overlay_messages (overlay_id, event_id, payload, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (overlay_id, event_id) DO NOTHING', [
       overlayId,
       payload.eventId,
@@ -229,11 +244,15 @@ export class OverlayService {
         this.now() - REPLAY_WINDOW_MS,
         limit,
       ])
-      .map((r) => ({ seq: r.seq, payload: JSON.parse(r.payload) as OverlayEventPayload }));
+      .map((r) => ({ seq: r.seq, payload: JSON.parse(r.payload) as OverlayPayload }));
   }
 
   ack(overlayId: string, seq: number): boolean {
     return this.db.run('UPDATE overlay_messages SET acked_at = ? WHERE overlay_id = ? AND seq = ? AND acked_at IS NULL', [this.now(), overlayId, seq]).changes > 0;
+  }
+
+  eventIdOf(overlayId: string, seq: number): string | null {
+    return this.db.get<{ event_id: string }>('SELECT event_id FROM overlay_messages WHERE overlay_id = ? AND seq = ?', [overlayId, seq])?.event_id ?? null;
   }
 
   messageState(overlayId: string, eventId: string): { seq: number; acked: boolean } | null {

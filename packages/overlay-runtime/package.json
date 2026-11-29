@@ -1,0 +1,17 @@
+{
+  "name": "@streamforge/overlay-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./doc": "./src/doc.ts",
+    "./templates": "./src/templates/index.ts",
+    "./custom-frame": "./src/custom-frame.ts",
+    "./style.css": "./src/style.css"
+  },
+  "dependencies": {
+    "@streamforge/shared": "0.1.0"
+  },
+  "license": "MIT"
+}

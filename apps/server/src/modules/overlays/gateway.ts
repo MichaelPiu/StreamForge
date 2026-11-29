@@ -3,7 +3,7 @@ import {
   OVERLAY_CLOSE,
   OVERLAY_PROTOCOL_VERSION,
   type OverlayClientMessage,
-  type OverlayEventPayload,
+  type OverlayPayload,
   type OverlayServerMessage,
 } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
@@ -38,6 +38,10 @@ export class OverlayGateway {
   private readonly pingTimer: NodeJS.Timeout;
   private readonly log: Logger;
   onClientsChange: ((overlayId: string, clients: number) => void) | null = null;
+  /** Dopo il welcome e il replay: messaggi di configurazione/stato per il nuovo client. */
+  onWelcome: ((overlayId: string) => OverlayServerMessage[]) | null = null;
+  /** Un client ha confermato un messaggio (fine della visualizzazione). */
+  onAck: ((overlayId: string, seq: number) => void) | null = null;
 
   private readonly overlays: OverlayService;
 
@@ -92,7 +96,9 @@ export class OverlayGateway {
         client = this.hello(ws, msg);
         return;
       }
-      if (msg.type === 'ack' && Number.isInteger(msg.seq)) this.overlays.ack(client.overlayId, msg.seq);
+      if (msg.type === 'ack' && Number.isInteger(msg.seq)) {
+        if (this.overlays.ack(client.overlayId, msg.seq)) this.onAck?.(client.overlayId, msg.seq);
+      }
       else if (msg.type === 'pong') client.alive = true;
     });
 
@@ -141,6 +147,7 @@ export class OverlayGateway {
       }
     }
     this.send(ws, { type: 'welcome', protocol: OVERLAY_PROTOCOL_VERSION, overlayId: overlay.id, overlayName: overlay.name, kind: overlay.kind, currentSeq: current, replayed: missed.length });
+    for (const m of this.onWelcome?.(overlay.id) ?? []) this.send(ws, m);
     for (const m of missed) this.send(ws, { type: 'event', seq: m.seq, payload: m.payload });
     if (missed.length) this.log.info({ overlayId: overlay.id, replayed: missed.length }, 'Overlay riconnesso: eventi persi rimandati');
     this.onClientsChange?.(overlay.id, set.size);
@@ -156,7 +163,19 @@ export class OverlayGateway {
   }
 
   /** Invia un messaggio già persistito a tutte le sorgenti connesse di un overlay. */
-  push(overlayId: string, seq: number, payload: OverlayEventPayload): number {
+  /** Messaggio non numerato (configurazione, stato) a tutte le sorgenti di un overlay. */
+  sendTo(overlayId: string, msg: OverlayServerMessage): number {
+    const set = this.clients.get(overlayId);
+    if (!set) return 0;
+    for (const c of set) this.send(c.ws, msg);
+    return set.size;
+  }
+
+  connectedOverlayIds(): string[] {
+    return [...this.clients.keys()];
+  }
+
+  push(overlayId: string, seq: number, payload: OverlayPayload): number {
     const set = this.clients.get(overlayId);
     if (!set) return 0;
     for (const c of set) this.send(c.ws, { type: 'event', seq, payload });

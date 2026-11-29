@@ -1,0 +1,42 @@
+/* Runtime degli overlay StreamForge (Browser Source di OBS). Sfondo trasparente. */
+.sf-root{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;pointer-events:none}
+.sf-layer{position:absolute;box-sizing:border-box;transform-origin:50% 50%}
+.sf-layer[data-hidden="1"]{visibility:hidden}
+.sf-text{display:flex;white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden}
+.sf-text>span{display:block;width:100%}
+.sf-media{width:100%;height:100%;display:block}
+.sf-svg>svg{width:100%;height:100%;display:block}
+.sf-frame{width:100%;height:100%;border:0;display:block;background:transparent;color-scheme:normal}
+.sf-fx{position:absolute;inset:0;pointer-events:none;border-radius:inherit;overflow:hidden}
+.sf-fx-scanline{background:repeating-linear-gradient(180deg,rgba(255,255,255,.07) 0 2px,transparent 2px 5px);animation:sf-scan var(--sf-d,2s) linear infinite;mix-blend-mode:overlay}
+.sf-fx-shimmer{background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.45) 48%,transparent 66%);background-size:250% 100%;animation:sf-shimmer var(--sf-d,2.4s) linear infinite;mix-blend-mode:overlay}
+.sf-fx-holo{background:linear-gradient(115deg,rgba(255,0,200,.25),rgba(0,255,230,.25),rgba(255,230,0,.25),rgba(140,0,255,.25),rgba(255,0,200,.25));background-size:300% 300%;animation:sf-holo var(--sf-d,3s) ease-in-out infinite alternate;mix-blend-mode:color-dodge}
+.sf-fx-light-sweep{background:linear-gradient(100deg,transparent 0 40%,rgba(255,255,255,.55) 50%,transparent 60% 100%);background-size:300% 100%;animation:sf-sweep var(--sf-d,3s) cubic-bezier(.6,0,.4,1) infinite;mix-blend-mode:soft-light}
+@keyframes sf-scan{from{background-position:0 0}to{background-position:0 50px}}
+@keyframes sf-shimmer{from{background-position:150% 0}to{background-position:-100% 0}}
+@keyframes sf-holo{from{background-position:0% 50%}to{background-position:100% 50%}}
+@keyframes sf-sweep{0%{background-position:120% 0}60%,100%{background-position:-120% 0}}
+.sf-w-goal{display:flex;flex-direction:column;justify-content:center;height:100%;gap:8px}
+.sf-w-goal-top{display:flex;justify-content:space-between;align-items:baseline;font-weight:700;letter-spacing:.04em}
+.sf-w-goal-bar{position:relative;flex:1;max-height:28px;min-height:10px;overflow:hidden}
+.sf-w-goal-fill{position:absolute;left:0;top:0;bottom:0;transition:width 1.2s cubic-bezier(.16,1,.3,1)}
+.sf-w-list{display:flex;flex-direction:column;gap:8px;height:100%;overflow:hidden}
+.sf-w-title{font-weight:800;letter-spacing:.08em;text-transform:uppercase;opacity:.8;font-size:.75em}
+.sf-w-row{display:flex;gap:10px;align-items:baseline;animation:sf-row-in .5s cubic-bezier(.16,1,.3,1) both}
+.sf-w-row .sf-w-name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sf-w-row .sf-w-meta{opacity:.7;margin-left:auto;white-space:nowrap}
+.sf-w-chat .sf-w-row{display:block;line-height:1.3}
+.sf-w-chat .sf-w-name{margin-right:.4em}
+.sf-w-lb-bar{height:6px;border-radius:3px;background:currentColor;opacity:.25;margin-top:4px}
+.sf-w-center{display:flex;align-items:center;justify-content:center;height:100%;text-align:center}
+.sf-w-np{display:flex;flex-direction:column;justify-content:center;height:100%;overflow:hidden}
+.sf-w-np small{opacity:.65;font-size:.6em;letter-spacing:.12em;text-transform:uppercase}
+.sf-w-np span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sf-fade-swap{animation:sf-swap .6s ease both}
+@keyframes sf-row-in{from{opacity:0;transform:translateX(-14px)}to{opacity:1;transform:none}}
+@keyframes sf-swap{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.sf-attrib{position:absolute;right:12px;bottom:12px;font:600 14px/1 Inter Variable,system-ui,sans-serif;color:#fff;background:#000a;padding:6px 10px;border-radius:6px;letter-spacing:.02em}
+.sf-effect{position:absolute;transform:translate(-50%,-50%);will-change:transform,opacity}
+.sf-effect img,.sf-effect video{width:100%;height:auto;display:block}
+.sf-effect-caption{text-align:center;font:800 42px/1.1 Inter Variable,system-ui,sans-serif;color:#fff;-webkit-text-stroke:2px #000;paint-order:stroke;text-shadow:0 4px 14px #000a;margin-top:8px}
+@media (prefers-reduced-motion: reduce){.sf-reduce .sf-fx,.sf-reduce .sf-w-row{animation:none!important}}

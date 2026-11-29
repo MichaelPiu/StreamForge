@@ -40,7 +40,8 @@ async function upload(base: string, sess: Session, data: Buffer): Promise<number
 function eventNames(dataDir: string): string[] {
   const db = new DatabaseSync(join(dataDir, 'streamforge.db'), { readOnly: true });
   try {
-    return (db.prepare('SELECT user_display_name AS n FROM events ORDER BY id').all() as { n: string }[]).map((r) => r.n);
+    // Esclusi gli eventi interni del motore di automazione (avvio, timer, comandi): non hanno utente.
+    return (db.prepare("SELECT user_display_name AS n FROM events WHERE NOT (platform = 'system' AND is_test = 0) ORDER BY id").all() as { n: string }[]).map((r) => r.n);
   } finally {
     db.close();
   }

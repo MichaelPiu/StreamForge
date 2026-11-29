@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import WebSocket from 'ws';
-import type { OverlayServerMessage } from '@streamforge/shared';
+import type { OverlayEventPayload, OverlayServerMessage } from '@streamforge/shared';
 import { loadConfig, type Config } from '../src/core/config.ts';
 import { LogRing, createLogger } from '../src/core/logger.ts';
 import { buildApp, type StreamForge } from '../src/app.ts';
@@ -128,8 +128,9 @@ export class RawOverlayClient {
     }
   }
 
-  events() {
-    return this.messages.filter((m): m is Extract<OverlayServerMessage, { type: 'event' }> => m.type === 'event');
+  /** Messaggi "event" con payload di evento (i comandi "sf.*" degli overlay sono esclusi). */
+  events(): { type: 'event'; seq: number; payload: OverlayEventPayload }[] {
+    return this.messages.filter((m) => m.type === 'event' && !m.payload.type.startsWith('sf.')) as { type: 'event'; seq: number; payload: OverlayEventPayload }[];
   }
 
   close() {

@@ -3,6 +3,13 @@
 
 export const APP_NAME = 'StreamForge';
 
+export * from './automation.ts';
+export * from './overlay-doc.ts';
+export * from './effects.ts';
+import type { OverlayDoc, OverlayState } from './overlay-doc.ts';
+import type { EffectCommand, EffectJob } from './effects.ts';
+import type { ActionRunDto } from './automation.ts';
+
 /** Piattaforme note. Le integrazioni aggiunte dai plugin usano il prefisso `plugin:`. */
 export type Platform =
   | 'system'
@@ -14,6 +21,8 @@ export type Platform =
   | 'obs'
   | 'meld'
   | 'custom'
+  | 'webhook'
+  | 'bridge'
   | `plugin:${string}`;
 
 /** Tipi di evento noti. Le integrazioni possono emetterne altri (stringa libera, validata). */
@@ -33,6 +42,7 @@ export const KNOWN_EVENT_TYPES = [
   'supersticker',
   'membership',
   'custom',
+  'host',
 ] as const;
 export type KnownEventType = (typeof KNOWN_EVENT_TYPES)[number];
 
@@ -80,6 +90,31 @@ export interface OverlayEventPayload {
   message: string | null;
   test: boolean;
   occurredAt: string;
+  /** Dati aggiuntivi utili alla visualizzazione (mesi, livello, ricompensa, ruoli...). */
+  extra?: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * Messaggi di controllo per gli overlay (Overlay Studio ed effetti interattivi), numerati e
+ * riprodotti dopo una riconnessione come gli eventi. Si distinguono per `type` con prefisso "sf.".
+ */
+export interface OverlayCommandPayload {
+  eventId: string;
+  type: 'sf.effect' | 'sf.doc' | 'sf.layer' | 'sf.alert';
+  effect?: EffectCommand;
+  /** sf.doc: documento aggiornato dall'editor (l'overlay si ridisegna senza ricaricare). */
+  doc?: OverlayDoc;
+  /** sf.layer: mostra/nasconde o cambia il testo di un livello per nome. */
+  layer?: { name: string; visible?: boolean; text?: string };
+  /** sf.alert: alert generato da un'automazione. */
+  alert?: OverlayEventPayload;
+  test?: boolean;
+}
+
+export type OverlayPayload = OverlayEventPayload | OverlayCommandPayload;
+
+export function isCommandPayload(p: OverlayPayload): p is OverlayCommandPayload {
+  return p.type.startsWith('sf.');
 }
 
 export type OverlayClientMessage =
@@ -89,9 +124,15 @@ export type OverlayClientMessage =
 
 export type OverlayServerMessage =
   | { type: 'welcome'; protocol: number; overlayId: string; overlayName: string; kind: string; currentSeq: number; replayed: number }
-  | { type: 'event'; seq: number; payload: OverlayEventPayload }
+  | { type: 'event'; seq: number; payload: OverlayPayload }
   | { type: 'ping'; t: number }
-  | { type: 'error'; code: OverlayErrorCode; message: string };
+  | { type: 'error'; code: OverlayErrorCode; message: string }
+  /** Documento dell'overlay e stato calcolato, inviati dopo il welcome e a ogni aggiornamento (non numerati). */
+  | { type: 'config'; mode: OverlayMode; doc: OverlayDoc | null; state: OverlayState; effects?: EffectCommand }
+  | { type: 'state'; state: OverlayState };
+
+/** Tipo di overlay: events = card degli eventi (0.1.0); studio = documento dell'Overlay Studio; effects = GIF & suoni interattivi. */
+export type OverlayMode = 'events' | 'studio' | 'effects';
 
 /** Codici con cui il server chiude la connessione overlay. 4401/4403 = non riprovare con lo stesso token. */
 export const OVERLAY_CLOSE = {
@@ -111,6 +152,9 @@ export type AdminServerMessage =
   | { type: 'event'; event: StreamEvent }
   | { type: 'overlay_clients'; overlayId: string; clients: number }
   | { type: 'delivery_stats'; stats: DeliveryStats }
+  | { type: 'action_run'; run: ActionRunDto }
+  | { type: 'effect_job'; job: EffectJob }
+  | { type: 'integration'; integration: IntegrationDto }
   | { type: 'ping'; t: number };
 
 export interface DeliveryStats {
@@ -136,6 +180,10 @@ export interface OverlayDto {
   id: string;
   name: string;
   kind: string;
+  mode: OverlayMode;
+  templateId: string | null;
+  packageId: string | null;
+  updatedAt: string | null;
   createdAt: string;
   url: string | null;
   tokenHint: string | null;
@@ -148,6 +196,9 @@ export interface IntegrationDto {
   status: ConnectorStatus;
   statusDetail: string | null;
   capabilities: string[];
+  /** Account collegato (nome visualizzato), se l'integrazione lo prevede. */
+  account?: string | null;
+  configured?: boolean;
 }
 
 export type ConnectorStatus = 'disabled' | 'disconnected' | 'connecting' | 'connected' | 'degraded' | 'error' | 'needs_auth';

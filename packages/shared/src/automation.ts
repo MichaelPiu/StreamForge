@@ -1,0 +1,405 @@
+// Motore di automazione: tipi e cataloghi condivisi tra server e dashboard.
+// I cataloghi descrivono trigger e sub-action (etichette, parametri): la dashboard
+// genera i moduli di modifica da qui, il server li usa per validare e per eseguire.
+
+export type ParamKind = 'text' | 'textarea' | 'number' | 'bool' | 'select' | 'action' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command' | 'json';
+
+export interface ParamDef {
+  key: string;
+  label: string;
+  kind: ParamKind;
+  options?: { value: string; label: string }[];
+  default?: unknown;
+  required?: boolean;
+  hint?: string;
+  min?: number;
+  max?: number;
+}
+
+/** Nodo di sub-action. `children`/`elseChildren` per If/Else, While, Group, Random Group. */
+export interface SubActionNode {
+  id: string;
+  type: string;
+  enabled: boolean;
+  params: Record<string, unknown>;
+  weight?: number;
+  children?: SubActionNode[];
+  elseChildren?: SubActionNode[];
+}
+
+export interface ActionDef {
+  id: string;
+  name: string;
+  group: string;
+  queueId: string;
+  enabled: boolean;
+  /** Esegue una sola sub-action di primo livello scelta a caso (pesata). */
+  random: boolean;
+  /** Esegue le sub-action di primo livello in parallelo. */
+  concurrent: boolean;
+  /** Esegue anche se la coda è in pausa. */
+  alwaysRun: boolean;
+  /** Tentativi in caso di errore (1 = nessun nuovo tentativo). */
+  maxAttempts: number;
+  retryDelayMs: number;
+  onError: 'stop' | 'continue';
+  /** Timeout complessivo di un'esecuzione. */
+  timeoutMs: number;
+  subActions: SubActionNode[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface TriggerDef {
+  id: string;
+  actionId: string;
+  type: string;
+  enabled: boolean;
+  criteria: Record<string, unknown>;
+}
+
+export interface QueueDef {
+  id: string;
+  name: string;
+  blocking: boolean;
+  paused: boolean;
+}
+
+export interface CommandDef {
+  id: string;
+  name: string;
+  enabled: boolean;
+  group: string;
+  aliases: string[];
+  mode: 'start' | 'exact' | 'anywhere' | 'regex';
+  caseSensitive: boolean;
+  platforms: string[];
+  /** Ruoli ammessi (vuoto = tutti): broadcaster, moderator, vip, subscriber, viewer. */
+  roles: string[];
+  allowUsers: string[];
+  denyUsers: string[];
+  /** Gruppi utenti ammessi (vuoto = nessun vincolo). */
+  allowGroups: string[];
+  globalCooldownSec: number;
+  userCooldownSec: number;
+  /** Costo in punti interni (0 = gratis). */
+  cost: number;
+  /** Massimo di esecuzioni per utente per live (0 = illimitato). */
+  maxPerUser: number;
+  /** Massimo di esecuzioni totali per live (0 = illimitato). */
+  maxTotal: number;
+  ignoreBot: boolean;
+  reply: string;
+  cooldownReply: string;
+}
+
+export interface TimerDef {
+  id: string;
+  name: string;
+  enabled: boolean;
+  repeat: boolean;
+  intervalSec: number;
+  /** Se > 0 l'intervallo è casuale tra intervalSec e randomMaxSec. */
+  randomMaxSec: number;
+  /** Messaggi di chat minimi dall'ultima esecuzione (0 = nessun vincolo). */
+  lines: number;
+}
+
+export interface ScheduleDef {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Espressione cron a 5 campi (minuto ora giorno mese giorno-della-settimana), ora locale del server. */
+  cron: string;
+}
+
+export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+
+export interface ActionRunDto {
+  id: string;
+  actionId: string;
+  actionName: string;
+  queueId: string;
+  status: RunStatus;
+  attempt: number;
+  source: string;
+  queuedAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  error: string | null;
+  steps: number;
+  args?: Record<string, unknown>;
+  log?: string[];
+}
+
+export interface GlobalVarDto {
+  name: string;
+  value: unknown;
+  persisted: boolean;
+  updatedAt: number;
+}
+
+export interface AutomationBundle {
+  format: 'streamforge.automation';
+  version: 1;
+  exportedAt: string;
+  name: string;
+  author: string;
+  description: string;
+  actions: ActionDef[];
+  triggers: TriggerDef[];
+  queues: QueueDef[];
+  commands: CommandDef[];
+  timers: TimerDef[];
+  schedules: ScheduleDef[];
+}
+
+// ---------------------------------------------------------------------------
+// Catalogo dei trigger
+// ---------------------------------------------------------------------------
+
+export interface TriggerDescriptor {
+  type: string;
+  category: string;
+  label: string;
+  /** Tipo di evento sul bus (platform:type, * = qualsiasi piattaforma). */
+  match?: { platform: string; type: string };
+  params: ParamDef[];
+  /** Dove nasce l'evento: verificato solo se l'integrazione corrispondente è collegata. */
+  source: 'core' | 'twitch' | 'youtube' | 'kick' | 'obs' | 'webhook' | 'api' | 'bridge';
+}
+
+const AMOUNT: ParamDef[] = [
+  { key: 'minAmount', label: 'Importo minimo', kind: 'number' },
+  { key: 'maxAmount', label: 'Importo massimo', kind: 'number' },
+];
+const TEXT_FILTER: ParamDef = { key: 'contains', label: 'Il messaggio contiene', kind: 'text', hint: 'Vuoto = qualsiasi' };
+const USER_FILTER: ParamDef = { key: 'user', label: 'Solo questo utente (login)', kind: 'text' };
+const PLATFORMS = [
+  { value: '*', label: 'Qualsiasi' },
+  { value: 'twitch', label: 'Twitch' },
+  { value: 'youtube', label: 'YouTube' },
+  { value: 'kick', label: 'Kick' },
+  { value: 'system', label: 'StreamForge (test)' },
+];
+const PLATFORM_PARAM: ParamDef = { key: 'platform', label: 'Piattaforma', kind: 'select', options: PLATFORMS, default: '*' };
+
+function ev(type: string, label: string, category: string, extra: ParamDef[] = [], source: TriggerDescriptor['source'] = 'core'): TriggerDescriptor {
+  return { type: `event.${type}`, category, label, match: { platform: '*', type }, params: [PLATFORM_PARAM, USER_FILTER, ...extra], source };
+}
+
+export const TRIGGER_CATALOG: TriggerDescriptor[] = [
+  ev('follow', 'Nuovo follower', 'Canale'),
+  ev('sub', 'Abbonamento', 'Abbonamenti', [{ key: 'tier', label: 'Livello (1000/2000/3000)', kind: 'text' }]),
+  ev('resub', 'Rinnovo abbonamento', 'Abbonamenti', [{ key: 'minMonths', label: 'Mesi minimi', kind: 'number' }]),
+  ev('gift_sub', 'Abbonamenti regalati', 'Abbonamenti', [{ key: 'minCount', label: 'Quantità minima', kind: 'number' }]),
+  ev('bits', 'Bits / Cheer', 'Supporto', AMOUNT),
+  ev('donation', 'Donazione', 'Supporto', AMOUNT),
+  ev('superchat', 'Super Chat (YouTube)', 'Supporto', AMOUNT, 'youtube'),
+  ev('supersticker', 'Super Sticker (YouTube)', 'Supporto', [], 'youtube'),
+  ev('membership', 'Membership (YouTube)', 'Abbonamenti', [], 'youtube'),
+  ev('raid', 'Raid', 'Canale', [{ key: 'minViewers', label: 'Spettatori minimi', kind: 'number' }]),
+  ev('channel_points', 'Riscatto punti canale', 'Punti canale', [
+    { key: 'rewardId', label: 'Id ricompensa', kind: 'text', hint: 'Vuoto = qualsiasi ricompensa' },
+    { key: 'rewardTitle', label: 'Titolo ricompensa', kind: 'text' },
+  ], 'twitch'),
+  ev('chat_message', 'Messaggio in chat', 'Chat', [TEXT_FILTER, { key: 'firstWords', label: 'Solo primo messaggio dell’utente nella live', kind: 'bool' }]),
+  ev('stream_online', 'Live iniziata', 'Canale'),
+  ev('stream_offline', 'Live terminata', 'Canale'),
+  ev('ban', 'Utente bannato', 'Moderazione'),
+  ev('timeout', 'Utente in timeout', 'Moderazione'),
+  ev('hype_train', 'Hype Train', 'Canale'),
+  ev('poll', 'Sondaggio', 'Canale'),
+  ev('prediction', 'Pronostico', 'Canale'),
+  ev('shoutout', 'Shoutout', 'Canale'),
+  ev('ad_break', 'Pubblicità', 'Canale'),
+  ev('custom', 'Evento personalizzato', 'Personalizzati', [{ key: 'name', label: 'Nome evento', kind: 'text' }], 'api'),
+  { type: 'command', category: 'Core', label: 'Comando attivato', match: { platform: 'system', type: 'command' }, params: [{ key: 'commandId', label: 'Comando', kind: 'command', required: true }], source: 'core' },
+  { type: 'command_cooldown', category: 'Core', label: 'Comando in cooldown', match: { platform: 'system', type: 'command_cooldown' }, params: [{ key: 'commandId', label: 'Comando', kind: 'command' }], source: 'core' },
+  { type: 'timer', category: 'Core', label: 'Timer', match: { platform: 'system', type: 'timer' }, params: [{ key: 'timerId', label: 'Timer', kind: 'timer', required: true }], source: 'core' },
+  { type: 'schedule', category: 'Core', label: 'Pianificazione (cron)', match: { platform: 'system', type: 'schedule' }, params: [{ key: 'scheduleId', label: 'Pianificazione', kind: 'text', required: true }], source: 'core' },
+  { type: 'started', category: 'Core', label: 'Avvio di StreamForge', match: { platform: 'system', type: 'started' }, params: [], source: 'core' },
+  { type: 'global_changed', category: 'Core', label: 'Variabile globale modificata', match: { platform: 'system', type: 'global_changed' }, params: [{ key: 'name', label: 'Nome variabile', kind: 'text' }], source: 'core' },
+  { type: 'group_changed', category: 'Core', label: 'Gruppo utenti modificato', match: { platform: 'system', type: 'group_changed' }, params: [{ key: 'group', label: 'Gruppo', kind: 'group' }], source: 'core' },
+  { type: 'quote_added', category: 'Core', label: 'Citazione aggiunta', match: { platform: 'system', type: 'quote_added' }, params: [], source: 'core' },
+  { type: 'webhook', category: 'Rete', label: 'Webhook in entrata', match: { platform: 'webhook', type: '*' }, params: [{ key: 'hookId', label: 'Id webhook', kind: 'text' }], source: 'webhook' },
+  { type: 'effect_played', category: 'Effetti interattivi', label: 'Effetto riprodotto', match: { platform: 'system', type: 'effect_played' }, params: [{ key: 'effectId', label: 'Effetto', kind: 'effect' }], source: 'core' },
+  { type: 'obs.scene_changed', category: 'OBS Studio', label: 'Scena cambiata', match: { platform: 'obs', type: 'scene_changed' }, params: [{ key: 'scene', label: 'Scena', kind: 'text' }], source: 'obs' },
+  { type: 'obs.streaming', category: 'OBS Studio', label: 'Streaming avviato/fermato', match: { platform: 'obs', type: 'streaming' }, params: [{ key: 'state', label: 'Stato', kind: 'select', options: [{ value: '', label: 'Qualsiasi' }, { value: 'started', label: 'Avviato' }, { value: 'stopped', label: 'Fermato' }] }], source: 'obs' },
+  { type: 'obs.recording', category: 'OBS Studio', label: 'Registrazione avviata/fermata', match: { platform: 'obs', type: 'recording' }, params: [{ key: 'state', label: 'Stato', kind: 'select', options: [{ value: '', label: 'Qualsiasi' }, { value: 'started', label: 'Avviata' }, { value: 'stopped', label: 'Fermata' }] }], source: 'obs' },
+  { type: 'obs.connection', category: 'OBS Studio', label: 'OBS connesso/disconnesso', match: { platform: 'obs', type: 'connection' }, params: [], source: 'obs' },
+  { type: 'bridge.midi', category: 'Desktop Bridge', label: 'Messaggio MIDI', match: { platform: 'bridge', type: 'midi' }, params: [{ key: 'command', label: 'Comando (es. 144 = note on)', kind: 'number' }, { key: 'data1', label: 'Nota / controllo', kind: 'number' }], source: 'bridge' },
+  { type: 'bridge.voice', category: 'Desktop Bridge', label: 'Comando vocale', match: { platform: 'bridge', type: 'voice' }, params: [{ key: 'phrase', label: 'Frase', kind: 'text', required: true }, { key: 'location', label: 'Posizione', kind: 'select', options: [{ value: 'exact', label: 'Esatta' }, { value: 'start', label: 'Inizio' }, { value: 'anywhere', label: 'Ovunque' }] }], source: 'bridge' },
+  { type: 'bridge.hotkey', category: 'Desktop Bridge', label: 'Tasto (pagina Bridge in primo piano)', match: { platform: 'bridge', type: 'hotkey' }, params: [{ key: 'key', label: 'Combinazione (es. ctrl+shift+F1)', kind: 'text', required: true }], source: 'bridge' },
+  { type: 'bridge.gamepad', category: 'Desktop Bridge', label: 'Pulsante controller', match: { platform: 'bridge', type: 'gamepad' }, params: [{ key: 'button', label: 'Pulsante', kind: 'number' }], source: 'bridge' },
+  { type: 'file_changed', category: 'File', label: 'File modificato (cartella file di StreamForge)', match: { platform: 'system', type: 'file_changed' }, params: [{ key: 'path', label: 'Percorso (relativo)', kind: 'text' }], source: 'core' },
+];
+
+// ---------------------------------------------------------------------------
+// Catalogo delle sub-action
+// ---------------------------------------------------------------------------
+
+export interface SubActionDescriptor {
+  type: string;
+  category: string;
+  label: string;
+  params: ParamDef[];
+  /** Contenitore: ha figli (e per If/Else un ramo "altrimenti"). */
+  container?: 'children' | 'if';
+  /** Richiede un'integrazione collegata per funzionare. */
+  requires?: string;
+}
+
+const OPERATORS = [
+  { value: 'eq', label: '=' },
+  { value: 'ne', label: '≠' },
+  { value: 'lt', label: '<' },
+  { value: 'le', label: '≤' },
+  { value: 'gt', label: '>' },
+  { value: 'ge', label: '≥' },
+  { value: 'contains', label: 'contiene' },
+  { value: 'not_contains', label: 'non contiene' },
+  { value: 'starts', label: 'inizia con' },
+  { value: 'ends', label: 'finisce con' },
+  { value: 'regex', label: 'regex' },
+  { value: 'empty', label: 'è vuoto' },
+  { value: 'not_empty', label: 'non è vuoto' },
+  { value: 'exists', label: 'esiste' },
+  { value: 'not_exists', label: 'non esiste' },
+  { value: 'in_group', label: 'utente nel gruppo' },
+  { value: 'has_role', label: 'utente ha il ruolo' },
+];
+export const CONDITION_OPERATORS = OPERATORS;
+
+const CHAT_PLATFORM: ParamDef = { key: 'platform', label: 'Piattaforma', kind: 'select', options: [{ value: 'source', label: 'Quella dell’evento' }, { value: 'twitch', label: 'Twitch' }, { value: 'youtube', label: 'YouTube' }, { value: 'kick', label: 'Kick' }], default: 'source' };
+
+export const SUBACTION_CATALOG: SubActionDescriptor[] = [
+  // Logica
+  { type: 'logic.if', category: 'Logica', label: 'Se / Altrimenti', container: 'if', params: [
+    { key: 'left', label: 'Valore', kind: 'text', required: true, hint: 'Es. %user% o %amount%' },
+    { key: 'op', label: 'Operatore', kind: 'select', options: OPERATORS, default: 'eq' },
+    { key: 'right', label: 'Confronto', kind: 'text' },
+    { key: 'ignoreCase', label: 'Ignora maiuscole', kind: 'bool', default: true },
+  ] },
+  { type: 'logic.while', category: 'Logica', label: 'Ripeti finché', container: 'children', params: [
+    { key: 'left', label: 'Valore', kind: 'text', required: true },
+    { key: 'op', label: 'Operatore', kind: 'select', options: OPERATORS.slice(0, 6), default: 'lt' },
+    { key: 'right', label: 'Confronto', kind: 'text' },
+    { key: 'maxIterations', label: 'Iterazioni massime', kind: 'number', default: 100, min: 1, max: 1000 },
+  ] },
+  { type: 'logic.repeat', category: 'Logica', label: 'Ripeti N volte', container: 'children', params: [{ key: 'count', label: 'Volte', kind: 'text', default: '3', hint: 'Numero o variabile; massimo 1000. %loopIndex% = iterazione' }] },
+  { type: 'logic.group', category: 'Logica', label: 'Gruppo', container: 'children', params: [{ key: 'random', label: 'Esegui un solo figlio a caso (pesato)', kind: 'bool', default: false }, { key: 'concurrent', label: 'Esegui i figli in parallelo', kind: 'bool', default: false }] },
+  { type: 'logic.switch', category: 'Logica', label: 'Scegli per valore', container: 'children', params: [{ key: 'value', label: 'Valore', kind: 'text', required: true, hint: 'Ogni figlio deve essere un "Caso"' }] },
+  { type: 'logic.case', category: 'Logica', label: 'Caso', container: 'children', params: [{ key: 'match', label: 'Uguale a (vuoto = predefinito)', kind: 'text' }] },
+  { type: 'logic.break', category: 'Logica', label: 'Interrompi azione', params: [] },
+  { type: 'logic.loop_break', category: 'Logica', label: 'Esci dal ciclo', params: [] },
+  { type: 'logic.loop_continue', category: 'Logica', label: 'Prossima iterazione', params: [] },
+  { type: 'core.delay', category: 'Logica', label: 'Attendi', params: [{ key: 'ms', label: 'Millisecondi', kind: 'text', default: '1000' }, { key: 'maxMs', label: 'Fino a (casuale)', kind: 'text' }] },
+  { type: 'core.fail', category: 'Logica', label: 'Genera errore', params: [{ key: 'message', label: 'Messaggio', kind: 'text', default: 'Errore' }] },
+  // Argomenti e variabili
+  { type: 'core.set_argument', category: 'Variabili', label: 'Imposta argomento', params: [{ key: 'name', label: 'Nome', kind: 'text', required: true }, { key: 'value', label: 'Valore', kind: 'text', hint: 'Supporta %variabili% e $math(...)$' }] },
+  { type: 'core.random_number', category: 'Variabili', label: 'Numero casuale', params: [{ key: 'name', label: 'Variabile', kind: 'text', default: 'randomNumber' }, { key: 'min', label: 'Minimo', kind: 'text', default: '1' }, { key: 'max', label: 'Massimo', kind: 'text', default: '100' }] },
+  { type: 'core.random_choice', category: 'Variabili', label: 'Scelta casuale da elenco', params: [{ key: 'name', label: 'Variabile', kind: 'text', default: 'choice' }, { key: 'options', label: 'Opzioni (una per riga)', kind: 'textarea' }] },
+  { type: 'core.global_set', category: 'Variabili', label: 'Imposta variabile globale', params: [{ key: 'name', label: 'Nome', kind: 'text', required: true }, { key: 'value', label: 'Valore', kind: 'text' }, { key: 'persisted', label: 'Persistente (sopravvive ai riavvii)', kind: 'bool', default: true }, { key: 'operation', label: 'Operazione', kind: 'select', options: [{ value: 'set', label: 'Imposta' }, { value: 'add', label: 'Somma' }, { value: 'append', label: 'Accoda testo' }], default: 'set' }] },
+  { type: 'core.global_get', category: 'Variabili', label: 'Leggi variabile globale', params: [{ key: 'name', label: 'Nome', kind: 'text', required: true }, { key: 'into', label: 'Nell’argomento', kind: 'text' }, { key: 'default', label: 'Valore predefinito', kind: 'text' }] },
+  { type: 'core.global_delete', category: 'Variabili', label: 'Elimina variabile globale', params: [{ key: 'name', label: 'Nome', kind: 'text', required: true }] },
+  { type: 'core.user_var_set', category: 'Variabili', label: 'Imposta variabile utente', params: [{ key: 'user', label: 'Utente', kind: 'text', default: '%userLogin%' }, { key: 'name', label: 'Nome', kind: 'text', required: true }, { key: 'value', label: 'Valore', kind: 'text' }, { key: 'operation', label: 'Operazione', kind: 'select', options: [{ value: 'set', label: 'Imposta' }, { value: 'add', label: 'Somma' }], default: 'set' }] },
+  { type: 'core.user_var_get', category: 'Variabili', label: 'Leggi variabile utente', params: [{ key: 'user', label: 'Utente', kind: 'text', default: '%userLogin%' }, { key: 'name', label: 'Nome', kind: 'text', required: true }, { key: 'into', label: 'Nell’argomento', kind: 'text' }, { key: 'default', label: 'Predefinito', kind: 'text' }] },
+  { type: 'core.clear_temp_globals', category: 'Variabili', label: 'Cancella globali non persistenti', params: [] },
+  // Azioni e code
+  { type: 'core.run_action', category: 'Azioni', label: 'Esegui azione', params: [{ key: 'actionId', label: 'Azione', kind: 'action', required: true }, { key: 'wait', label: 'Attendi la fine (subito, con gli stessi argomenti)', kind: 'bool', default: true }] },
+  { type: 'core.set_action_state', category: 'Azioni', label: 'Abilita/disabilita azione', params: [{ key: 'actionId', label: 'Azione', kind: 'action', required: true }, { key: 'enabled', label: 'Abilitata', kind: 'bool', default: true }] },
+  { type: 'core.set_trigger_state', category: 'Azioni', label: 'Abilita/disabilita trigger', params: [{ key: 'triggerId', label: 'Id trigger', kind: 'text', required: true }, { key: 'enabled', label: 'Abilitato', kind: 'bool', default: true }] },
+  { type: 'core.set_command_state', category: 'Azioni', label: 'Abilita/disabilita comando', params: [{ key: 'commandId', label: 'Comando', kind: 'command', required: true }, { key: 'enabled', label: 'Abilitato', kind: 'bool', default: true }] },
+  { type: 'core.set_timer_state', category: 'Azioni', label: 'Abilita/disabilita timer', params: [{ key: 'timerId', label: 'Timer', kind: 'timer', required: true }, { key: 'enabled', label: 'Abilitato', kind: 'bool', default: true }] },
+  { type: 'queue.pause', category: 'Code', label: 'Metti in pausa / riprendi coda', params: [{ key: 'queueId', label: 'Coda', kind: 'queue', required: true }, { key: 'paused', label: 'In pausa', kind: 'bool', default: true }] },
+  { type: 'queue.blocking', category: 'Code', label: 'Coda bloccante sì/no', params: [{ key: 'queueId', label: 'Coda', kind: 'queue', required: true }, { key: 'blocking', label: 'Bloccante', kind: 'bool', default: true }] },
+  { type: 'queue.clear', category: 'Code', label: 'Svuota coda', params: [{ key: 'queueId', label: 'Coda', kind: 'queue', required: true }] },
+  { type: 'queue.pending_count', category: 'Code', label: 'Azioni in attesa nella coda', params: [{ key: 'queueId', label: 'Coda', kind: 'queue', required: true }, { key: 'into', label: 'Nell’argomento', kind: 'text', default: 'queuePending' }] },
+  { type: 'core.trigger_custom_event', category: 'Azioni', label: 'Genera evento personalizzato', params: [{ key: 'name', label: 'Nome evento', kind: 'text', required: true }, { key: 'data', label: 'Dati (JSON, con %variabili%)', kind: 'textarea' }] },
+  // Chat
+  { type: 'chat.send', category: 'Chat', label: 'Invia messaggio in chat', requires: 'chat', params: [CHAT_PLATFORM, { key: 'message', label: 'Messaggio', kind: 'textarea', required: true }, { key: 'reply', label: 'Rispondi al messaggio originale', kind: 'bool', default: false }] },
+  { type: 'chat.announce', category: 'Chat', label: 'Annuncio (Twitch)', requires: 'twitch', params: [{ key: 'message', label: 'Messaggio', kind: 'textarea', required: true }, { key: 'color', label: 'Colore', kind: 'select', options: ['primary', 'blue', 'green', 'orange', 'purple'].map((c) => ({ value: c, label: c })), default: 'primary' }] },
+  { type: 'chat.shoutout', category: 'Chat', label: 'Shoutout (Twitch)', requires: 'twitch', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%targetUser%' }] },
+  { type: 'chat.timeout', category: 'Moderazione', label: 'Timeout utente', requires: 'twitch', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'seconds', label: 'Secondi', kind: 'text', default: '60' }, { key: 'reason', label: 'Motivo', kind: 'text' }] },
+  { type: 'chat.ban', category: 'Moderazione', label: 'Ban utente', requires: 'twitch', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', required: true }, { key: 'reason', label: 'Motivo', kind: 'text' }] },
+  { type: 'chat.delete_message', category: 'Moderazione', label: 'Elimina messaggio', requires: 'twitch', params: [{ key: 'messageId', label: 'Id messaggio', kind: 'text', default: '%messageId%' }] },
+  // Twitch
+  { type: 'twitch.set_title', category: 'Twitch', label: 'Imposta titolo live', requires: 'twitch', params: [{ key: 'title', label: 'Titolo', kind: 'text', required: true }] },
+  { type: 'twitch.set_game', category: 'Twitch', label: 'Imposta categoria', requires: 'twitch', params: [{ key: 'game', label: 'Nome categoria', kind: 'text', required: true }] },
+  { type: 'twitch.marker', category: 'Twitch', label: 'Crea marker', requires: 'twitch', params: [{ key: 'description', label: 'Descrizione', kind: 'text' }] },
+  { type: 'twitch.clip', category: 'Twitch', label: 'Crea clip', requires: 'twitch', params: [] },
+  { type: 'twitch.redemption_status', category: 'Twitch', label: 'Completa/rimborsa riscatto', requires: 'twitch', params: [{ key: 'status', label: 'Stato', kind: 'select', options: [{ value: 'FULFILLED', label: 'Completato' }, { value: 'CANCELED', label: 'Annullato (punti restituiti)' }], default: 'FULFILLED' }] },
+  { type: 'twitch.reward_state', category: 'Twitch', label: 'Abilita/pausa ricompensa', requires: 'twitch', params: [{ key: 'rewardId', label: 'Id ricompensa', kind: 'text', required: true }, { key: 'enabled', label: 'Abilitata', kind: 'bool', default: true }, { key: 'paused', label: 'In pausa', kind: 'bool', default: false }] },
+  // OBS
+  { type: 'obs.set_scene', category: 'OBS Studio', label: 'Cambia scena', requires: 'obs', params: [{ key: 'scene', label: 'Scena', kind: 'text', required: true }] },
+  { type: 'obs.source_visibility', category: 'OBS Studio', label: 'Mostra/nascondi sorgente', requires: 'obs', params: [{ key: 'scene', label: 'Scena', kind: 'text', required: true }, { key: 'source', label: 'Sorgente', kind: 'text', required: true }, { key: 'visible', label: 'Visibile', kind: 'select', options: [{ value: 'true', label: 'Mostra' }, { value: 'false', label: 'Nascondi' }, { value: 'toggle', label: 'Inverti' }], default: 'true' }] },
+  { type: 'obs.filter_state', category: 'OBS Studio', label: 'Abilita/disabilita filtro', requires: 'obs', params: [{ key: 'source', label: 'Sorgente', kind: 'text', required: true }, { key: 'filter', label: 'Filtro', kind: 'text', required: true }, { key: 'enabled', label: 'Abilitato', kind: 'bool', default: true }] },
+  { type: 'obs.mute', category: 'OBS Studio', label: 'Muto ingresso audio', requires: 'obs', params: [{ key: 'input', label: 'Ingresso', kind: 'text', required: true }, { key: 'muted', label: 'Stato', kind: 'select', options: [{ value: 'true', label: 'Muto' }, { value: 'false', label: 'Attivo' }, { value: 'toggle', label: 'Inverti' }], default: 'toggle' }] },
+  { type: 'obs.text', category: 'OBS Studio', label: 'Imposta testo sorgente', requires: 'obs', params: [{ key: 'input', label: 'Sorgente testo', kind: 'text', required: true }, { key: 'text', label: 'Testo', kind: 'textarea' }] },
+  { type: 'obs.browser_url', category: 'OBS Studio', label: 'Imposta URL Browser Source', requires: 'obs', params: [{ key: 'input', label: 'Browser Source', kind: 'text', required: true }, { key: 'url', label: 'URL', kind: 'text', required: true }] },
+  { type: 'obs.media', category: 'OBS Studio', label: 'Controllo media', requires: 'obs', params: [{ key: 'input', label: 'Sorgente media', kind: 'text', required: true }, { key: 'action', label: 'Azione', kind: 'select', options: ['PLAY', 'PAUSE', 'STOP', 'RESTART', 'NEXT', 'PREVIOUS'].map((a) => ({ value: `OBS_WEBSOCKET_MEDIA_INPUT_ACTION_${a}`, label: a })) }] },
+  { type: 'obs.stream', category: 'OBS Studio', label: 'Avvia/ferma streaming', requires: 'obs', params: [{ key: 'state', label: 'Azione', kind: 'select', options: [{ value: 'start', label: 'Avvia' }, { value: 'stop', label: 'Ferma' }, { value: 'toggle', label: 'Inverti' }] }] },
+  { type: 'obs.record', category: 'OBS Studio', label: 'Avvia/ferma registrazione', requires: 'obs', params: [{ key: 'state', label: 'Azione', kind: 'select', options: [{ value: 'start', label: 'Avvia' }, { value: 'stop', label: 'Ferma' }, { value: 'toggle', label: 'Inverti' }] }] },
+  { type: 'obs.replay', category: 'OBS Studio', label: 'Salva replay buffer', requires: 'obs', params: [] },
+  { type: 'obs.screenshot', category: 'OBS Studio', label: 'Screenshot sorgente (su disco del PC)', requires: 'obs', params: [{ key: 'source', label: 'Sorgente', kind: 'text', required: true }, { key: 'path', label: 'Percorso file sul PC', kind: 'text', required: true }] },
+  { type: 'obs.get_scene', category: 'OBS Studio', label: 'Leggi scena attuale', requires: 'obs', params: [{ key: 'into', label: 'Nell’argomento', kind: 'text', default: 'obsScene' }] },
+  { type: 'obs.raw', category: 'OBS Studio', label: 'Richiesta OBS WebSocket', requires: 'obs', params: [{ key: 'requestType', label: 'requestType', kind: 'text', required: true }, { key: 'requestData', label: 'requestData (JSON)', kind: 'textarea' }, { key: 'into', label: 'Risposta nell’argomento', kind: 'text' }] },
+  // Overlay ed effetti
+  { type: 'overlay.alert', category: 'Overlay', label: 'Mostra alert negli overlay', params: [{ key: 'overlayId', label: 'Overlay (vuoto = tutti)', kind: 'overlay' }, { key: 'title', label: 'Titolo', kind: 'text', default: '%user%' }, { key: 'message', label: 'Messaggio', kind: 'text' }, { key: 'alertType', label: 'Tipo', kind: 'text', default: 'custom' }] },
+  { type: 'overlay.set_layer', category: 'Overlay', label: 'Mostra/nascondi livello overlay', params: [{ key: 'overlayId', label: 'Overlay', kind: 'overlay', required: true }, { key: 'layer', label: 'Nome livello', kind: 'text', required: true }, { key: 'visible', label: 'Visibile', kind: 'bool', default: true }] },
+  { type: 'overlay.set_text', category: 'Overlay', label: 'Imposta testo livello overlay', params: [{ key: 'overlayId', label: 'Overlay', kind: 'overlay', required: true }, { key: 'layer', label: 'Nome livello', kind: 'text', required: true }, { key: 'text', label: 'Testo', kind: 'text' }] },
+  { type: 'effects.play', category: 'Effetti interattivi', label: 'Riproduci effetto (GIF/suono)', params: [{ key: 'effectId', label: 'Effetto', kind: 'effect', required: true }, { key: 'priority', label: 'Priorità (0–100)', kind: 'number', default: 50 }] },
+  { type: 'effects.play_random', category: 'Effetti interattivi', label: 'Riproduci GIF casuale da collezione', params: [{ key: 'collection', label: 'Collezione', kind: 'text', required: true }, { key: 'priority', label: 'Priorità', kind: 'number', default: 50 }] },
+  { type: 'effects.search', category: 'Effetti interattivi', label: 'Cerca e riproduci GIF', params: [{ key: 'query', label: 'Ricerca', kind: 'text', default: '%rawInput%' }, { key: 'provider', label: 'Provider', kind: 'select', options: [{ value: 'giphy', label: 'GIPHY' }, { value: 'tenor', label: 'Tenor' }, { value: 'local', label: 'Libreria locale' }], default: 'giphy' }, { key: 'soundId', label: 'Suono (facoltativo)', kind: 'sound' }] },
+  { type: 'effects.sound', category: 'Effetti interattivi', label: 'Riproduci suono', params: [{ key: 'soundId', label: 'Suono', kind: 'sound', required: true }, { key: 'volume', label: 'Volume (0–100)', kind: 'number', default: 80 }] },
+  { type: 'effects.sound_pack', category: 'Effetti interattivi', label: 'Suono casuale da pacchetto', params: [{ key: 'pack', label: 'Pacchetto', kind: 'text', required: true }, { key: 'volume', label: 'Volume', kind: 'number', default: 80 }] },
+  { type: 'effects.random', category: 'Effetti interattivi', label: 'Effetto casuale', params: [{ key: 'tag', label: 'Solo effetti con tag', kind: 'text' }] },
+  { type: 'effects.stop', category: 'Effetti interattivi', label: 'Ferma effetto in corso', params: [] },
+  { type: 'effects.stop_all', category: 'Effetti interattivi', label: 'Ferma tutti gli effetti', params: [] },
+  { type: 'effects.clear_queue', category: 'Effetti interattivi', label: 'Svuota coda effetti', params: [] },
+  { type: 'effects.pause', category: 'Effetti interattivi', label: 'Pausa/ripresa coda effetti', params: [{ key: 'paused', label: 'In pausa', kind: 'bool', default: true }] },
+  { type: 'effects.set_volume', category: 'Effetti interattivi', label: 'Volume generale effetti', params: [{ key: 'volume', label: 'Volume (0–100)', kind: 'text', default: '80' }] },
+  { type: 'effects.set_defaults', category: 'Effetti interattivi', label: 'Durata/priorità predefinite', params: [{ key: 'durationMs', label: 'Durata (ms)', kind: 'text' }, { key: 'priority', label: 'Priorità', kind: 'text' }] },
+  { type: 'effects.queue_state', category: 'Effetti interattivi', label: 'Leggi stato coda effetti', params: [{ key: 'into', label: 'Prefisso argomenti', kind: 'text', default: 'effects' }] },
+  // Contatori, citazioni, gruppi, punti
+  { type: 'counter.update', category: 'Contatori', label: 'Aggiorna contatore', params: [{ key: 'name', label: 'Contatore', kind: 'counter', required: true }, { key: 'operation', label: 'Operazione', kind: 'select', options: [{ value: 'add', label: 'Somma' }, { value: 'set', label: 'Imposta' }, { value: 'reset', label: 'Azzera' }], default: 'add' }, { key: 'value', label: 'Valore', kind: 'text', default: '1' }] },
+  { type: 'counter.get', category: 'Contatori', label: 'Leggi contatore', params: [{ key: 'name', label: 'Contatore', kind: 'counter', required: true }, { key: 'into', label: 'Nell’argomento', kind: 'text', default: 'counter' }] },
+  { type: 'quote.add', category: 'Citazioni', label: 'Aggiungi citazione', params: [{ key: 'text', label: 'Testo', kind: 'text', default: '%rawInput%' }, { key: 'author', label: 'Autore', kind: 'text', default: '%user%' }] },
+  { type: 'quote.get', category: 'Citazioni', label: 'Leggi citazione', params: [{ key: 'number', label: 'Numero (vuoto = casuale)', kind: 'text', default: '%input0%' }] },
+  { type: 'quote.delete', category: 'Citazioni', label: 'Elimina citazione', params: [{ key: 'number', label: 'Numero', kind: 'text', required: true }] },
+  { type: 'quote.count', category: 'Citazioni', label: 'Numero di citazioni', params: [{ key: 'into', label: 'Nell’argomento', kind: 'text', default: 'quoteCount' }] },
+  { type: 'group.add_user', category: 'Utenti e gruppi', label: 'Aggiungi utente al gruppo', params: [{ key: 'group', label: 'Gruppo', kind: 'group', required: true }, { key: 'user', label: 'Utente', kind: 'text', default: '%userLogin%' }] },
+  { type: 'group.remove_user', category: 'Utenti e gruppi', label: 'Rimuovi utente dal gruppo', params: [{ key: 'group', label: 'Gruppo', kind: 'group', required: true }, { key: 'user', label: 'Utente', kind: 'text', default: '%userLogin%' }] },
+  { type: 'group.clear', category: 'Utenti e gruppi', label: 'Svuota gruppo', params: [{ key: 'group', label: 'Gruppo', kind: 'group', required: true }] },
+  { type: 'points.add', category: 'Punti', label: 'Assegna/togli punti', params: [{ key: 'user', label: 'Utente', kind: 'text', default: '%userLogin%' }, { key: 'amount', label: 'Punti (negativo = togli)', kind: 'text', default: '10' }] },
+  { type: 'points.get', category: 'Punti', label: 'Leggi punti', params: [{ key: 'user', label: 'Utente', kind: 'text', default: '%userLogin%' }, { key: 'into', label: 'Nell’argomento', kind: 'text', default: 'points' }] },
+  { type: 'points.transfer', category: 'Punti', label: 'Trasferisci punti', params: [{ key: 'from', label: 'Da', kind: 'text', default: '%userLogin%' }, { key: 'to', label: 'A', kind: 'text', default: '%targetUser%' }, { key: 'amount', label: 'Punti', kind: 'text', default: '%input1%' }] },
+  { type: 'points.leaderboard', category: 'Punti', label: 'Classifica punti', params: [{ key: 'limit', label: 'Posizioni', kind: 'number', default: 5 }, { key: 'into', label: 'Prefisso argomenti', kind: 'text', default: 'top' }] },
+  { type: 'points.award_active', category: 'Punti', label: 'Punti a chi ha scritto di recente', params: [{ key: 'amount', label: 'Punti', kind: 'text', default: '5' }, { key: 'minutes', label: 'Attivi negli ultimi minuti', kind: 'number', default: 10 }] },
+  // Rete e file
+  { type: 'net.fetch', category: 'Rete', label: 'Richiesta HTTP', params: [{ key: 'url', label: 'URL', kind: 'text', required: true, hint: 'Solo http/https; gli indirizzi della rete locale sono bloccati salvo autorizzazione nelle impostazioni' }, { key: 'method', label: 'Metodo', kind: 'select', options: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => ({ value: m, label: m })), default: 'GET' }, { key: 'body', label: 'Corpo', kind: 'textarea' }, { key: 'headers', label: 'Header (JSON)', kind: 'textarea' }, { key: 'into', label: 'Risposta nell’argomento', kind: 'text', default: 'response' }, { key: 'parseJson', label: 'Interpreta JSON (campi come %response.campo%)', kind: 'bool', default: true }] },
+  { type: 'net.discord', category: 'Rete', label: 'Webhook Discord', params: [{ key: 'webhookUrl', label: 'URL webhook Discord', kind: 'text', required: true }, { key: 'content', label: 'Messaggio', kind: 'textarea', required: true }, { key: 'username', label: 'Nome mittente', kind: 'text' }] },
+  { type: 'net.websocket_broadcast', category: 'Rete', label: 'Invia ai client WebSocket API', params: [{ key: 'name', label: 'Nome evento', kind: 'text', required: true }, { key: 'data', label: 'Dati (JSON)', kind: 'textarea' }] },
+  { type: 'file.write', category: 'File', label: 'Scrivi su file', params: [{ key: 'path', label: 'File (nella cartella file di StreamForge)', kind: 'text', required: true }, { key: 'text', label: 'Testo', kind: 'textarea' }, { key: 'append', label: 'Accoda', kind: 'bool', default: true }] },
+  { type: 'file.read_lines', category: 'File', label: 'Leggi righe da file', params: [{ key: 'path', label: 'File', kind: 'text', required: true }, { key: 'mode', label: 'Modalità', kind: 'select', options: [{ value: 'all', label: 'Tutte' }, { value: 'random', label: 'Riga casuale' }, { value: 'line', label: 'Riga specifica' }], default: 'random' }, { key: 'line', label: 'Numero riga', kind: 'text' }, { key: 'into', label: 'Nell’argomento', kind: 'text', default: 'line' }] },
+  { type: 'file.exists', category: 'File', label: 'Il file esiste?', params: [{ key: 'path', label: 'File', kind: 'text', required: true }, { key: 'into', label: 'Nell’argomento', kind: 'text', default: 'fileExists' }] },
+  // Varie
+  { type: 'core.log', category: 'Varie', label: 'Scrivi nel log', params: [{ key: 'message', label: 'Messaggio', kind: 'text', required: true }, { key: 'level', label: 'Livello', kind: 'select', options: ['info', 'warn', 'error'].map((l) => ({ value: l, label: l })), default: 'info' }] },
+  { type: 'core.comment', category: 'Varie', label: 'Commento', params: [{ key: 'text', label: 'Testo', kind: 'textarea' }] },
+  { type: 'bridge.notify', category: 'Desktop Bridge', label: 'Notifica sul PC (Bridge)', requires: 'bridge', params: [{ key: 'title', label: 'Titolo', kind: 'text', required: true }, { key: 'body', label: 'Testo', kind: 'text' }] },
+  { type: 'bridge.midi_out', category: 'Desktop Bridge', label: 'Invia MIDI (Bridge)', requires: 'bridge', params: [{ key: 'command', label: 'Status byte (es. 144)', kind: 'number', required: true }, { key: 'data1', label: 'Data 1', kind: 'number' }, { key: 'data2', label: 'Data 2', kind: 'number' }] },
+  { type: 'bridge.speak', category: 'Desktop Bridge', label: 'Sintesi vocale (Bridge)', requires: 'bridge', params: [{ key: 'text', label: 'Testo', kind: 'textarea', required: true }, { key: 'lang', label: 'Lingua', kind: 'text', default: 'it-IT' }] },
+];
+
+export function triggerDescriptor(type: string): TriggerDescriptor | undefined {
+  return TRIGGER_CATALOG.find((t) => t.type === type);
+}
+
+export function subActionDescriptor(type: string): SubActionDescriptor | undefined {
+  return SUBACTION_CATALOG.find((s) => s.type === type);
+}
+
+export const DEFAULT_QUEUE_ID = 'default';
+
+export const USER_ROLES = ['broadcaster', 'moderator', 'vip', 'subscriber', 'viewer'] as const;

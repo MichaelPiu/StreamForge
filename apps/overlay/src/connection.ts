@@ -2,7 +2,7 @@ import {
   OVERLAY_CLOSE,
   OVERLAY_PROTOCOL_VERSION,
   type OverlayClientMessage,
-  type OverlayEventPayload,
+  type OverlayPayload,
   type OverlayServerMessage,
 } from '@streamforge/shared';
 
@@ -32,7 +32,9 @@ export interface OverlayConnectionOptions {
   url: string;
   token: string;
   /** Chiamata per ogni nuovo evento; l'ack viene inviato quando la Promise si risolve (evento mostrato). */
-  onEvent: (payload: OverlayEventPayload, seq: number) => Promise<void> | void;
+  onEvent: (payload: OverlayPayload, seq: number) => Promise<void> | void;
+  /** Documento, stato e configurazione dell'overlay (dopo il welcome e a ogni modifica). */
+  onConfig?: (msg: Extract<OverlayServerMessage, { type: 'config' | 'state' }>) => void;
   onState?: (state: ConnectionState, detail?: string) => void;
   storage?: KeyValueStorage | null;
   WebSocketImpl?: typeof WebSocket;
@@ -50,7 +52,7 @@ export function reconnectDelay(attempt: number, min: number, max: number, random
 }
 
 export class OverlayConnection {
-  private readonly o: Required<Omit<OverlayConnectionOptions, 'storage' | 'onState'>> & Pick<OverlayConnectionOptions, 'storage' | 'onState'>;
+  private readonly o: Required<Omit<OverlayConnectionOptions, 'storage' | 'onState' | 'onConfig'>> & Pick<OverlayConnectionOptions, 'storage' | 'onState' | 'onConfig'>;
   private ws: WebSocket | null = null;
   private attempt = 0;
   private stopped = false;
@@ -163,6 +165,14 @@ export class OverlayConnection {
         case 'ping':
           this.send({ type: 'pong', t: msg.t });
           break;
+        case 'config':
+        case 'state':
+          try {
+            this.o.onConfig?.(msg);
+          } catch {
+            /* errore di rendering: la connessione resta valida */
+          }
+          break;
         case 'error':
           if (msg.code !== 'rate_limited') fatal = msg.message;
           break;
@@ -193,7 +203,7 @@ export class OverlayConnection {
     this.retryTimer = setTimeout(() => this.open(), delay);
   }
 
-  private handleEvent(seq: number, payload: OverlayEventPayload) {
+  private handleEvent(seq: number, payload: OverlayPayload) {
     if ((this.lastSeq !== null && seq <= this.lastSeq) || this.inFlight.has(seq)) {
       this.stats.duplicates++;
       return;
