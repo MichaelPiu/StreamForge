@@ -45,7 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (port > 65535) throw new Error('PORT fuori intervallo');
   const adminPassword = str(env.ADMIN_PASSWORD);
   return {
-    version: env.STREAMFORGE_VERSION ?? '0.1.0-dev',
+    version: env.STREAMFORGE_VERSION ?? '0.2.0-dev',
     host: env.HOST ?? '0.0.0.0',
     port,
     dataDir: resolve(env.DATA_DIR ?? '.data'),

@@ -6,7 +6,7 @@ storage:
   dataRoot: data
 category: media
 name: StreamForge
-version: "0.1.0"
+version: "0.2.0"
 tagline: Self-hosted streaming automation, alerts and overlays
 # Community App Store: l'icona è un URL (lo store ufficiale la ospita altrove).
 icon: https://raw.githubusercontent.com/MichaelPiu/StreamForge/main/assets/icon.svg
@@ -16,21 +16,40 @@ description: >-
   an encrypted backup cannot be restored on another server.
 
 
-  StreamForge is a self-hosted platform for streamers: an event engine,
-  alert overlays for OBS and (in future releases) automations and
-  integrations with Twitch, YouTube, Kick, OBS and more.
+  StreamForge is a self-hosted platform for streamers: automations, alerts,
+  overlays for OBS, interactive GIFs and sounds, with Twitch and OBS
+  integrations.
 
 
-  This is an early release (0.1.0) with the foundation only: sign-in, a
-  persistent event bus, a live dashboard, an OBS overlay that reconnects
-  automatically and recovers missed events, encrypted secrets with a recovery
-  key, and encrypted backups. No streaming platform integration is available
-  yet: use "Send test event" to try the overlay.
+  - Automation engine: triggers, actions with sub-actions, queues, variables,
+    conditions, chat commands, timers and schedules, history and import/export.
+
+  - Overlay Studio: visual editor, 37 original templates, advanced animations,
+    custom HTML/CSS/JS in a sandbox, .sf-overlay import/export with a security
+    review (ZIP, HTML, SVG, media, StreamElements widgets with documented limits).
+
+  - Interactive GIF & Sound: GIPHY and Tenor (your own API key), local library,
+    original synthesized sounds, chat commands, Twitch Channel Points, request
+    mode with moderation, queue modes.
+
+  - Twitch (EventSub, chat, Helix) and OBS WebSocket 5 integrations; external
+    API keys and incoming webhooks for Stream Deck and scripts.
+
+  - Encrypted secrets with a recovery key, encrypted backups, persistent event
+    bus with missed-event recovery.
 
 
-  OBS reaches the overlay URL without the Umbrel login (only the overlay
-  routes are excluded, and they are protected by a 256-bit revocable token).
-releaseNotes: ""
+  OBS reaches the overlay URLs without the Umbrel login (only the overlay
+  routes are excluded, protected by a 256-bit revocable token). External API
+  and webhook routes are also excluded and protected by API keys and webhook
+  tokens (stored as hashes, revocable).
+releaseNotes: >-
+  Overlay Studio with 37 original templates, .sf-overlay import/export,
+  automation engine (actions, triggers, queues, commands, timers), Interactive
+  GIF & Sound, Twitch and OBS integrations, external API and webhooks. Your
+  data is migrated automatically; a copy of the database is saved in
+  data/backups before the migration. Download an encrypted backup before
+  updating.
 developer: MichaelPiu
 website: https://github.com/MichaelPiu/StreamForge
 dependencies: []

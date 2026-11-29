@@ -1,0 +1,224 @@
+name: Prova di aggiornamento e rollback su umbrelOS
+
+# Aggiornamento reale da una versione pubblicata nello store a una versione candidata, e ritorno
+# indietro, dentro umbrelOS containerizzato (stessa procedura di umbrel-e2e.yml), su runner nativi
+# amd64 e arm64. Il Community App Store pubblico NON viene modificato:
+#   1. installa la versione attuale dallo store pubblico e ci scrive dei dati;
+#   2. copia il pacchetto candidato (deploy/umbrel di questo commit) nella copia locale dello store
+#      dentro umbrelOS e lancia l'aggiornamento di umbreld, come farebbe l'utente da Umbrel;
+#   3. verifica dati, migrazione con copia automatica, routing, login, overlay, API esterne;
+#   4. rollback: rimette il pacchetto precedente, verifica che la versione vecchia si fermi sul
+#      database migrato, riporta i dati alla copia pre-migration (ROLLBACK.md, punto B) e verifica
+#      che i dati scritti prima dell'aggiornamento ci siano tutti.
+# Immagine candidata: se `candidate_image` è vuoto, si costruisce da questo commit e si serve da un
+# registry locale al runner (nessuna pubblicazione); altrimenti si usa il riferimento dato
+# (es. l'immagine pubblicata su GHCR, prima di aggiornare lo store).
+# Non sostituisce la prova su un Umbrel reale né quella con OBS.
+
+on:
+  workflow_dispatch:
+    inputs:
+      store_url:
+        description: URL del Community App Store (sola lettura)
+        default: https://github.com/MichaelPiu/umbrel-store-michaelpiu
+      app_id:
+        description: ID dell'app
+        default: michaelpiu-streamforge
+      from_version:
+        description: Versione attualmente nello store
+        default: 0.1.0
+      candidate_image:
+        description: "Immagine candidata con digest (vuoto = build locale da questo commit)"
+        default: ""
+      umbrelos:
+        description: Versione dell'immagine ghcr.io/getumbrel/umbrelos
+        default: 2.0.2
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: ${{ inputs.from_version }} → candidata, rollback (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      APP: ${{ inputs.app_id }}
+      C: ${{ inputs.app_id }}_web_1
+      DATA: /home/umbrel/umbrel/app-data/${{ inputs.app_id }}/data
+      REG: localhost:5555
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Immagine candidata
+        env:
+          CANDIDATE: ${{ inputs.candidate_image }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p 'require("./package.json").version')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [ -n "$CANDIDATE" ]; then
+            [[ "$CANDIDATE" == *@sha256:* ]] || { echo "::error::serve un riferimento con digest"; exit 1; }
+            echo "IMAGE=$CANDIDATE" >> "$GITHUB_ENV"
+            echo "Candidata: $CANDIDATE (data)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Registry locale al runner: umbrelOS (rete host) lo raggiunge come localhost, nessun push esterno.
+          docker run -d --name reg --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:5555 registry:2
+          docker build -f deploy/docker/Dockerfile --build-arg VERSION="$VERSION" -t "$REG/streamforge:$VERSION" .
+          for _ in $(seq 1 20); do curl -fs "http://$REG/v2/" >/dev/null && break; sleep 1; done
+          docker push "$REG/streamforge:$VERSION"
+          REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$REG/streamforge:$VERSION")
+          echo "IMAGE=$REG/streamforge:$VERSION@${REF#*@}" >> "$GITHUB_ENV"
+          echo "Candidata: build locale $VERSION @ ${REF#*@} (commit ${GITHUB_SHA::7}), servita dal registry del runner" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Funzioni di supporto
+        run: |
+          cat > "$RUNNER_TEMP/u.sh" <<'EOF'
+          U() { docker exec umbrelos-test umbreld client "$@"; }
+          D() { docker exec umbrelos-test docker "$@"; }
+          S() { docker exec umbrelos-test sh -c "$1"; }
+          wait_state() { # wait_state <stato> <secondi>
+            for _ in $(seq 1 $(( $2 / 5 ))); do
+              ST=$(U apps.state.query --appId "$APP" 2>/dev/null | jq -r .state || true)
+              [ "$ST" = "$1" ] && { echo "stato: $ST"; return 0; }
+              sleep 5
+            done
+            echo "::error::stato atteso $1, trovato ${ST:-?}"; return 1
+          }
+          wait_healthy() {
+            for _ in $(seq 1 60); do
+              [ "$(D inspect -f '{{.State.Health.Status}}' "$C" 2>/dev/null)" = healthy ] && { echo "container healthy"; return 0; }
+              sleep 3
+            done
+            echo "::error::container non healthy"; return 1
+          }
+          image_label() { D image inspect "$(D inspect "$C" --format '{{.Image}}')" --format '{{index .Config.Labels "org.opencontainers.image.version"}}'; }
+          in_app() { docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" "$@"; }
+          EOF
+
+      - name: Avvio di umbrelOS ${{ inputs.umbrelos }}
+        run: |
+          docker run -d -t --name umbrelos-test --privileged --network host \
+            --volume umbrelos-test:/data "ghcr.io/getumbrel/umbrelos:${{ inputs.umbrelos }}" /sbin/init
+          . "$RUNNER_TEMP/u.sh"
+          for i in $(seq 1 120); do U user.exists.query >/dev/null 2>&1 && break; sleep 5; done
+          UP="ci-$(openssl rand -hex 16)"; echo "::add-mask::$UP"; echo "UMBREL_PASSWORD=$UP" >> "$GITHUB_ENV"
+          U user.register.mutate --name CI --password "$UP" >/dev/null && echo "account creato"
+
+      - name: Installazione di ${{ inputs.from_version }} dallo store pubblico
+        env:
+          STORE_URL: ${{ inputs.store_url }}
+          FROM: ${{ inputs.from_version }}
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U appStore.addRepository.mutate --url "$STORE_URL" >/dev/null
+          U apps.install.mutate --appId "$APP"
+          wait_state ready 900
+          wait_healthy
+          [ "$(image_label)" = "$FROM" ] || { echo "::error::versione installata $(image_label), attesa $FROM"; exit 1; }
+          U apps.details.query --appId "$APP" > "$RUNNER_TEMP/details.json"
+          AP=$(jq -r .credentials.password "$RUNNER_TEMP/details.json"); echo "::add-mask::$AP"; echo "APP_PASSWORD=$AP" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/details.json"
+          PKG=$(S "ls -d /home/umbrel/umbrel/app-stores/*/$APP" | head -1)
+          [ -n "$PKG" ] || { echo "::error::pacchetto non trovato nella copia locale dello store"; exit 1; }
+          echo "PKG=$PKG" >> "$GITHUB_ENV"
+          S "cp -a '$PKG' /root/pkg-from"
+          echo "installata $FROM dallo store ($PKG)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dati scritti con ${{ inputs.from_version }}
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          in_app node persistence-check.mjs write /data/sf-before-update.json
+          S "ls -la '$DATA'"
+
+      - name: Aggiornamento alla candidata con umbreld (pacchetto di questo commit)
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          mkdir -p "$RUNNER_TEMP/pkg" && cp deploy/umbrel/michaelpiu-streamforge/* "$RUNNER_TEMP/pkg/"
+          sed -i -E "s#^(\s*image: ).*streamforge.*#\1$IMAGE#" "$RUNNER_TEMP/pkg/docker-compose.yml"
+          grep -n 'image:' "$RUNNER_TEMP/pkg/docker-compose.yml"
+          grep -n '^version:' "$RUNNER_TEMP/pkg/umbrel-app.yml"
+          for f in "$RUNNER_TEMP"/pkg/*; do docker cp "$f" "umbrelos-test:$PKG/"; done
+          S "chown -R 1000:1000 '$PKG' 2>/dev/null || true"
+          START=$(date +%s)
+          U apps.update.mutate --appId "$APP"
+          wait_state ready 900
+          wait_healthy
+          echo "aggiornamento in $(( $(date +%s) - START )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          IMG=$(D inspect "$C" --format '{{.Config.Image}}'); echo "immagine: $IMG"
+          [ "$IMG" = "$IMAGE" ] || { echo "::error::dopo l'aggiornamento gira $IMG, non la candidata"; exit 1; }
+          [ "$(image_label)" = "$VERSION" ] || { echo "::error::versione $(image_label), attesa $VERSION"; exit 1; }
+          [ "$(D image inspect "$(D inspect "$C" --format '{{.Image}}')" --format '{{.Architecture}}')" = "${{ matrix.arch }}" ]
+          [ "$(D exec "$C" id -u)" = 1000 ]
+          [ -z "$(D port "$C")" ] || { echo "::error::il container pubblica porte proprie"; exit 1; }
+
+      - name: Dopo l'aggiornamento — dati, migrazione, routing, overlay, API esterne
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          D logs "$C" 2>&1 | grep -i 'migrazion' | tail -5 || true
+          S "ls -la '$DATA/backups'"
+          S "ls '$DATA'/backups/pre-migration-*.db" >/dev/null || { echo "::error::nessuna copia pre-migration"; exit 1; }
+          echo "copia automatica pre-migration presente" >> "$GITHUB_STEP_SUMMARY"
+          in_app node persistence-check.mjs verify /data/sf-before-update.json
+          in_app node smoke.mjs
+          CHECK_EXT=1 node scripts/umbrel-e2e.mjs
+          echo "$VERSION: dati della ${{ inputs.from_version }} presenti, smoke, gateway, overlay e API esterne superati" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Riavvio dell'app sulla candidata
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          in_app node persistence-check.mjs write /data/sf-after-update.json
+          U apps.restart.mutate --appId "$APP"
+          wait_state ready 300
+          wait_healthy
+          in_app node persistence-check.mjs verify /data/sf-after-update.json
+
+      - name: "Rollback, passo 1: la versione precedente si ferma sul database migrato"
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          S "rm -rf '$PKG' && cp -a /root/pkg-from '$PKG'"
+          U apps.update.mutate --appId "$APP" || echo "::warning::apps.update verso la versione precedente ha restituito errore"
+          sleep 45
+          IMG=$(D inspect "$C" --format '{{.Config.Image}}' 2>/dev/null || true); echo "immagine: $IMG"
+          case "$IMG" in *":${{ inputs.from_version }}@"*) ;; *) echo "::error::umbreld non ha rimesso la ${{ inputs.from_version }} (immagine: ${IMG:-nessuna})"; exit 1 ;; esac
+          if D logs "$C" 2>&1 | grep -q 'versione più recente'; then
+            echo "la ${{ inputs.from_version }} si rifiuta di partire sul database migrato (atteso, ADR-033)" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            D logs --tail 30 "$C" 2>&1 || true
+            echo "::error::la ${{ inputs.from_version }} non ha segnalato il database più recente"; exit 1
+          fi
+
+      - name: "Rollback, passo 2: dati di prima dell'aggiornamento (ROLLBACK.md, punto B)"
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U apps.stop.mutate --appId "$APP"
+          wait_state stopped 300
+          S "cd '$DATA' && PRE=\$(ls backups/pre-migration-*.db | sort | tail -1) && echo \"copia: \$PRE\" && ASIDE=backups/rollback-\$(date +%s) && mkdir -p \"\$ASIDE\" && (mv streamforge.db streamforge.db-wal streamforge.db-shm \"\$ASIDE\"/ 2>/dev/null || true) && cp \"\$PRE\" streamforge.db && chown 1000:1000 streamforge.db && chmod 600 streamforge.db && ls -la \"\$ASIDE\""
+          U apps.start.mutate --appId "$APP"
+          wait_state ready 300
+          wait_healthy
+          [ "$(image_label)" = "${{ inputs.from_version }}" ]
+          in_app node persistence-check.mjs verify /data/sf-before-update.json
+          in_app node smoke.mjs
+          node scripts/umbrel-e2e.mjs
+          echo "rollback alla ${{ inputs.from_version }}: dati di prima dell'aggiornamento presenti, smoke e gateway superati" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log in caso di errore
+        if: failure()
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U apps.logs.query --appId "$APP" 2>&1 | tail -80 || true
+          D ps -a 2>&1 | head -30 || true
+          docker exec umbrelos-test journalctl -u umbrel --no-pager -n 150 2>&1 || true

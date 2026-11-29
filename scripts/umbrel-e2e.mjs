@@ -143,6 +143,30 @@ await until(() => closed, 5000);
 if (badWelcome || !closed) fail('un token overlay non valido è stato accettato');
 ok(`token overlay non valido rifiutato dall'app (${badError ?? 'connessione chiusa'})`);
 
+// 8. API esterne e webhook (dalla 0.2.0): fuori dal login di Umbrel, ma protetti da chiave/token.
+// Si attiva con CHECK_EXT=1: la 0.1.0 non ha queste rotte.
+let extCleanup = async () => {};
+if (process.env.CHECK_EXT === '1') {
+  const noKey = await fetch(`${base}/api/ext/v1/actions`, { redirect: 'manual' });
+  if (noKey.status !== 401) fail(`API esterna senza chiave: atteso 401 dall'app, ricevuto HTTP ${noKey.status} ${noKey.headers.get('location') ?? ''}`);
+  const key = await api('POST', '/api/v1/extapi/keys', { name: 'umbrel-e2e', scopes: ['actions:read'] });
+  if (key.status !== 201) fail(`creazione chiave API: HTTP ${key.status}`);
+  const withKey = await fetch(`${base}/api/ext/v1/actions`, { redirect: 'manual', headers: { authorization: `Bearer ${key.body.key}` } });
+  if (withKey.status !== 200 || !Array.isArray(await withKey.json())) fail(`API esterna con chiave: HTTP ${withKey.status}`);
+  const hook = await api('POST', '/api/v1/extapi/webhooks', { name: 'umbrel-e2e' });
+  if (hook.status !== 201) fail(`creazione webhook: HTTP ${hook.status}`);
+  const badHook = await fetch(`${base}/hooks/wh_${'x'.repeat(43)}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json' }, body: '{}' });
+  if (badHook.status !== 404) fail(`webhook con token errato: atteso 404 dall'app, ricevuto HTTP ${badHook.status}`);
+  const goodHook = await fetch(`${base}${hook.body.path}`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json' }, body: '{"from":"umbrel-e2e"}' });
+  if (goodHook.status !== 202) fail(`webhook valido senza login di Umbrel: HTTP ${goodHook.status}`);
+  ok('API esterne e webhook raggiungibili senza login di Umbrel e protetti da chiave/token (401 e 404 senza credenziali valide)');
+  extCleanup = async () => {
+    await api('DELETE', `/api/v1/extapi/keys/${key.body.id}`);
+    await api('DELETE', `/api/v1/extapi/webhooks/${hook.body.id}`);
+  };
+}
+
 await api('DELETE', `/api/v1/overlays/${ov.body.id}`);
+await extCleanup();
 ok('pulizia');
 console.log('Prova attraverso Umbrel superata');
