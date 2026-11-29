@@ -146,11 +146,11 @@ jobs:
       - name: Aggiornamento alla candidata con umbreld (pacchetto di questo commit)
         run: |
           . "$RUNNER_TEMP/u.sh"
-          mkdir -p "$RUNNER_TEMP/pkg" && cp deploy/umbrel/michaelpiu-streamforge/* "$RUNNER_TEMP/pkg/"
+          rm -rf "$RUNNER_TEMP/pkg" && cp -R deploy/umbrel/michaelpiu-streamforge "$RUNNER_TEMP/pkg"
           sed -i -E "s#^(\s*image: ).*streamforge.*#\1$IMAGE#" "$RUNNER_TEMP/pkg/docker-compose.yml"
           grep -n 'image:' "$RUNNER_TEMP/pkg/docker-compose.yml"
           grep -n '^version:' "$RUNNER_TEMP/pkg/umbrel-app.yml"
-          for f in "$RUNNER_TEMP"/pkg/*; do docker cp "$f" "umbrelos-test:$PKG/"; done
+          docker cp "$RUNNER_TEMP/pkg/." "umbrelos-test:$PKG/"
           S "chown -R 1000:1000 '$PKG' 2>/dev/null || true"
           START=$(date +%s)
           U apps.update.mutate --appId "$APP"

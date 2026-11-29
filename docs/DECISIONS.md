@@ -224,3 +224,27 @@ Alla riconnessione l'overlay riceve **tutti** gli eventi persi entro la finestra
 - Nessuna protezione è stata disattivata. Il login di Umbrel resta attivo; la whitelist è limitata ai percorsi dell'overlay. Il login di StreamForge resta attivo dietro Umbrel.
 - La prova di riferimento prima di ogni aggiornamento dello store è `umbrel-e2e.yml`, cioè umbrelOS containerizzato secondo la skill ufficiale. Non sostituisce la prova su hardware reale.
 
+
+## Decisioni della milestone Overlay Studio, import/export e parità con Streamer.bot (0.2.0, 2026-11-29)
+
+### D-12 — I file degli overlay stanno nel database
+Immagini, suoni, font e pacchetti importati sono salvati come BLOB in SQLite (tabelle `assets` e `overlay_package_files`), deduplicati per SHA-256, con una quota di 300 MB.
+- **Perché:** finiscono automaticamente nei backup cifrati `.sfbak` e nel ripristino, senza un secondo meccanismo per una cartella di file; nessun percorso del filesystem è mai costruito da un nome scelto dall'utente.
+- **Costo:** il database cresce con i media. La quota totale, il limite per caricamento (60 MB) e quello per file dentro un pacchetto ZIP (25 MB) lo tengono sotto controllo; se servirà più spazio si valuterà un archivio a parte con lo stesso backup.
+
+### D-13 — Twitch con Device Code Flow e Client ID pubblico
+StreamForge si collega a Twitch con il Device Code Flow (client pubblico, nessun client secret): l'utente autorizza su `twitch.tv/activate` dal proprio browser. I token sono cifrati con la master key.
+- **Perché:** su Umbrel l'indirizzo del server è locale e varia: un redirect OAuth richiederebbe di registrare un URL per ogni installazione. Il Device Code Flow non ha redirect e non chiede di mettere un segreto nel container.
+- **Limite:** il Client ID lo registra l'utente nella propria console Twitch (istruzioni nella pagina Integrazioni). Twitch e OBS sono provati solo contro server simulati in CI.
+
+### D-14 — Nessun codice di terze parti eseguito dal server
+Il codice HTML/CSS/JS di un overlay importato o scritto a mano gira **solo nel browser** (OBS o anteprima), in un `iframe sandbox="allow-scripts"` senza `allow-same-origin`, con CSP `connect-src 'none'` salvo host approvati nella schermata di revisione. Il server non esegue mai script degli utenti; le sub-action "codice" di Streamer.bot (C#) non hanno equivalente lato server (riga NON APPLICABILE nella matrice di parità).
+
+### D-15 — GIF cercate dal browser, mai dal server
+Ricerche e trending di GIPHY e Tenor partono dalla dashboard o dall'overlay, con la chiave API dell'utente, senza proxy e senza cache lato server, come chiedono i termini dei provider; l'attribuzione ("Powered By GIPHY", "Via Tenor") è sempre visibile. Le richieste dalla chat passano dai filtri e dalla blocklist prima della ricerca. Tenor non accetta nuovi client dal gennaio 2026: funziona solo con chiavi già esistenti.
+
+### D-16 — Desktop Bridge nel browser, non un servizio sul PC
+MIDI, sintesi vocale, tasti e gamepad passano da una pagina della dashboard aperta sul PC dello streamer (Web MIDI, Web Speech, Gamepad API), collegata al server. Niente servizio nativo da installare e niente accesso all'hardware dal container. Limiti: i tasti funzionano solo con la pagina in primo piano; niente scorciatoie globali di sistema (BLOCCATA nella matrice).
+
+### D-17 — Un'unica release e prova di aggiornamento prima dello store
+La milestone esce come 0.2.0, senza versioni intermedie. Prima di aggiornare lo store, `umbrel-update.yml` installa la 0.1.0 dallo store pubblico dentro umbrelOS containerizzato, la aggiorna alla candidata con `umbreld` e prova il rollback con la copia pre-migration, su amd64 e arm64. Lo store pubblico non viene toccato durante la prova.

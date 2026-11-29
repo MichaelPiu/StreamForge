@@ -8,6 +8,21 @@
 - **Ogni milestone produce un'immagine Docker installabile** sul tuo store Umbrel come versione `0.x` di prova.
 - **Strategia di test**: unit (Vitest), integrazione con server mock per ogni provider (`test/mocks/`), E2E dashboard e overlay (Playwright), test di carico eventi, test manuali documentati contro servizi reali.
 
+## Stato al 2026-11-29 — versione 0.2.0
+
+La milestone "Overlay Studio, import/export e parità con Streamer.bot" (più la Fase 11, Interactive GIF & Sound) ha anticipato parti delle fasi 2–6. Dettaglio riga per riga in [STREAMERBOT_FEATURE_PARITY.md](STREAMERBOT_FEATURE_PARITY.md); riepilogo in [RELEASE_MILESTONE_REPORT.md](RELEASE_MILESTONE_REPORT.md).
+
+| Fase | Stato nella 0.2.0 | Cosa manca per i criteri di completamento |
+|---|---|---|
+| 1 — Foundation | completata (0.1.0) | prova su Umbrel reale e in OBS (responsabile) |
+| 2 — Integrations | Twitch (EventSub, chat, Helix) e OBS WebSocket 5 implementati, provati **solo contro server simulati** | prove reali registrate; YouTube, Kick, StreamElements/Streamlabs (donazioni), Meld |
+| 3 — Automation Engine | motore, trigger, 101 sub-action, code, variabili, comandi, timer, cron, cronologia, import/export | editor a grafo (oggi editor ad albero), `wait` persistente oltre il riavvio, scenari su OBS reale |
+| 4 — Alert Studio | alert, coda, varianti per evento, media library, template, editor | accorpamento gift, profanity filter, test visivi anteprima/OBS |
+| 5 — Overlay Studio & Chat | editor a canvas, widget, 37 template, import/export `.sf-overlay` | multi-chat oltre Twitch, ruolo moderatore |
+| 6 — Plugins & Advanced | API esterne con chiavi, webhook, Desktop Bridge nel browser | plugin host in sandbox (QuickJS), plugin di esempio |
+| 7 — Release | — | QA completo, Pi 5, 1.0 |
+
+
 ---
 
 ## FASE 0 — Research & Architecture *(questa consegna)*

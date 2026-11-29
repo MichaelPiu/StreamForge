@@ -1,8 +1,35 @@
 # Changelog
 
-Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [SemVer](https://semver.org/lang/it/). Nessuna versione è ancora stata rilasciata.
+Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [SemVer](https://semver.org/lang/it/). 
 
 ## [Non rilasciato]
+
+## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
+
+### Aggiunto
+- **Motore di automazione** (Event Bus unificato): azioni con sub-action annidate (101 tipi), circa 40 trigger, code con concorrenza e blocco, variabili (argomenti, globali persistenti, utente), condizioni, cicli, espressioni matematiche, regex con limiti, tentativi, cronologia delle esecuzioni, import/export delle azioni.
+- **Comandi di chat** con alias, permessi, cooldown globali e per utente; **timer**, **pianificazioni cron**, gruppi e citazioni.
+- **Overlay Studio**: editor visuale (livelli, trascinamento, maniglie, proprietà, griglia, annulla/ripeti), 37 template originali in 20 stili, 22 animazioni d'ingresso e 14 di ciclo con durata, intensità, velocità e rispetto di "riduci movimento", widget (alert, goal, contatori, timer, chat, ultimi eventi, testo dinamico), anteprima dal vivo con eventi di esempio, URL da copiare per OBS.
+- **Editor avanzato HTML/CSS/JS** per livelli personalizzati, in un iframe sandbox con CSP e host di rete approvati uno per uno.
+- **Formato `.sf-overlay`** ([specifica](docs/OVERLAY_FORMAT_SPEC.md)) con manifest, licenza e attribuzione (nessun DRM); export di overlay e collezioni.
+- **Import** di `.sf-overlay`, ZIP, HTML, SVG, immagini, audio, font e widget StreamElements (con shim di compatibilità e limiti documentati), con **schermata di revisione** obbligatoria prima di attivare codice o host di rete.
+- **Libreria**: template ufficiali, importati, collezioni, preferiti, recenti, pacchetti, ricerca e filtri.
+- **Interactive GIF & Sound**: GIPHY e Tenor (chiave dell'utente, ricerca dal browser, attribuzione), libreria locale, 16 suoni sintetizzati originali, 12 effetti visivi, mixer con volumi per canale, coda Sequenziale/Pila/Casuale/Schermo intero/Caos limitato, comandi di chat, Channel Points di Twitch (stati di riscatto gestiti), modalità richieste GIF con filtri, blocklist e moderazione; overlay "Interactive GIF & Sound"; 13 sub-action.
+- **Twitch**: collegamento con Device Code Flow, EventSub WebSocket (16 sottoscrizioni), chat, azioni Helix (annunci, shoutout, titolo e categoria, riscatti, moderazione).
+- **OBS WebSocket 5**: scene, sorgenti, filtri, registrazione e streaming, eventi.
+- **API esterne** (`/api/ext/v1`, `/ws/ext`) con chiavi a permessi e **webhook in entrata**; su Umbrel fuori dal login di Umbrel, protetti da chiavi e token.
+- **Desktop Bridge** nel browser: MIDI, sintesi vocale, tasti (pagina in primo piano), gamepad.
+- Nuove pagine: Automazioni, Comandi, Variabili, Chat, Studio, Libreria, Effetti, Import/Export, Integrazioni, Plugin, Bridge.
+- Prova di aggiornamento e rollback su umbrelOS containerizzato (`umbrel-update.yml`).
+- Documentazione: [matrice di parità con Streamer.bot](docs/STREAMERBOT_FEATURE_PARITY.md), [Overlay Studio](docs/OVERLAY_STUDIO.md), [import/export](docs/OVERLAY_IMPORT_EXPORT.md), [sicurezza degli overlay](docs/OVERLAY_SECURITY.md), [libreria](docs/OVERLAY_LIBRARY.md), [effetti interattivi](docs/INTERACTIVE_EFFECTS.md), [provider GIF](docs/GIF_PROVIDER_INTEGRATION.md), [motore audio](docs/SOUND_ENGINE.md), [Channel Points](docs/CHANNEL_POINTS_INTEGRATION.md), [coda GIF](docs/GIF_QUEUE_MANAGER.md), [report della milestone](docs/RELEASE_MILESTONE_REPORT.md).
+
+### Sicurezza
+- Import: controllo ZIP Slip, zip bomb (limiti per voce, totale e rapporto di compressione), tipo reale dei file dai magic byte, SVG ripuliti, scansione del codice, nessuna esecuzione lato server.
+- Le chiavi dei provider GIF e i token di Twitch e OBS sono cifrati con la master key e inclusi nei backup cifrati.
+
+### Modificato
+- Migrazioni automatiche dalla 0.1.0, con copia del database in `data/backups/pre-migration-…` prima di applicarle. La 0.1.0 si rifiuta di partire su un database 0.2.0: per tornare indietro serve la copia ([ROLLBACK.md](docs/ROLLBACK.md)).
+- Il server registra un evento `system.started` a ogni avvio (trigger delle automazioni); le misure contano solo gli eventi iniettati.
 
 ### Community App Store Umbrel (2026-11-29)
 - StreamForge 0.1.0 pubblicato in `umbrel-store-michaelpiu` (app `michaelpiu-streamforge`). Linter ufficiale pulito; installazione dallo store provata su umbrelOS 2.0.2 containerizzato amd64 e arm64 ([report](docs/UMBREL_STORE_RELEASE_REPORT.md)). Prova su Umbrel reale e OBS in attesa.

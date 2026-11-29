@@ -97,7 +97,7 @@ docs/            architettura, decisioni, sicurezza, roadmap, report degli sprin
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Inventario delle dipendenze e delle licenze (generato) |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Guida per sviluppatori: configurazione, moduli, come aggiungere un'integrazione |
 | [docs/PROJECT_ARCHITECTURE.md](docs/PROJECT_ARCHITECTURE.md) | Architettura, componenti, stack |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Decisioni ufficiali D-01…D-09 e registro ADR-001 → ADR-034 |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Decisioni ufficiali D-01…D-17 e registro ADR-001 → ADR-034 |
 | [docs/SECURITY_PLAN.md](docs/SECURITY_PLAN.md) | Modello delle minacce e controlli |
 | [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md) | Schema, migrazioni implementate |
 | [docs/API_INTEGRATIONS.md](docs/API_INTEGRATIONS.md) | Piattaforme: auth, eventi, limiti |

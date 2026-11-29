@@ -1,0 +1,145 @@
+{
+  "host": {
+    "platform": "linux",
+    "arch": "arm64",
+    "node": "v26.13.1",
+    "cpus": 4,
+    "cpuModel": "unknown",
+    "ramGb": 17
+  },
+  "idle": {
+    "seconds": 30,
+    "rssAtStartMb": 142.8,
+    "rssMb": 142.8,
+    "cpuPercentAvg": 0.1
+  },
+  "latencySteady": {
+    "events": 200,
+    "ratePerSec": 20,
+    "p50Ms": 2.4,
+    "p95Ms": 3.5,
+    "p99Ms": 16.2,
+    "maxMs": 49.2
+  },
+  "bursts": [
+    {
+      "events": 100,
+      "acceptedMs": 125,
+      "allDeliveredMs": 179,
+      "eventsPerSec": 560,
+      "latency": {
+        "p50Ms": 88.7,
+        "p95Ms": 160.2,
+        "p99Ms": 167.7,
+        "maxMs": 168.2
+      },
+      "peakRssMb": 145.6,
+      "cpuPercentDuring": 100.8,
+      "rssAfter1sMb": 145.7,
+      "check": {
+        "eventsInDb": 300,
+        "expectedInDb": 300,
+        "overlayMessages": 300,
+        "duplicateOverlayMessages": 0,
+        "deliveriesNotDone": 0,
+        "receivedByOverlay": 100,
+        "ok": true
+      }
+    },
+    {
+      "events": 300,
+      "acceptedMs": 248,
+      "allDeliveredMs": 466,
+      "eventsPerSec": 643,
+      "latency": {
+        "p50Ms": 255.1,
+        "p95Ms": 273.2,
+        "p99Ms": 282.4,
+        "maxMs": 310.5
+      },
+      "peakRssMb": 159.3,
+      "cpuPercentDuring": 87.9,
+      "rssAfter1sMb": 159.3,
+      "check": {
+        "eventsInDb": 600,
+        "expectedInDb": 600,
+        "overlayMessages": 600,
+        "duplicateOverlayMessages": 0,
+        "deliveriesNotDone": 0,
+        "receivedByOverlay": 300,
+        "ok": true
+      }
+    },
+    {
+      "events": 1000,
+      "acceptedMs": 709,
+      "allDeliveredMs": 1419,
+      "eventsPerSec": 705,
+      "latency": {
+        "p50Ms": 718.6,
+        "p95Ms": 737.6,
+        "p99Ms": 752.3,
+        "maxMs": 758.8
+      },
+      "peakRssMb": 171.5,
+      "cpuPercentDuring": 81.1,
+      "rssAfter1sMb": 171.5,
+      "check": {
+        "eventsInDb": 1600,
+        "expectedInDb": 1600,
+        "overlayMessages": 1600,
+        "duplicateOverlayMessages": 0,
+        "deliveriesNotDone": 0,
+        "receivedByOverlay": 1000,
+        "ok": true
+      }
+    },
+    {
+      "events": 5000,
+      "acceptedMs": 3480,
+      "allDeliveredMs": 6929,
+      "eventsPerSec": 722,
+      "latency": {
+        "p50Ms": 3408.4,
+        "p95Ms": 3476,
+        "p99Ms": 3485.4,
+        "maxMs": 3507.6
+      },
+      "peakRssMb": 192.4,
+      "cpuPercentDuring": 78.8,
+      "rssAfter1sMb": 190.3,
+      "check": {
+        "eventsInDb": 6600,
+        "expectedInDb": 6600,
+        "overlayMessages": 6600,
+        "duplicateOverlayMessages": 0,
+        "deliveriesNotDone": 0,
+        "receivedByOverlay": 5000,
+        "ok": true
+      }
+    }
+  ],
+  "afterBurstsRssMb": 190.3,
+  "restart": {
+    "gracefulStopMs": 51,
+    "startToHealthyMs": 581,
+    "overlayReconnectAfterReadyMs": 952,
+    "note": "il client riprova con backoff 0,5–30 s: il tempo dipende da quanti tentativi sono falliti durante il riavvio"
+  },
+  "recovery": {
+    "missedEvents": 1000,
+    "allRecoveredMs": 34,
+    "received": 1000,
+    "duplicates": 0,
+    "ok": true
+  },
+  "final": {
+    "events": 7600,
+    "overlayMessages": 7600,
+    "duplicateMessages": 0,
+    "deliveriesNotDone": 0,
+    "expectedEvents": 7600,
+    "rssMb": 148,
+    "ok": true
+  }
+}
