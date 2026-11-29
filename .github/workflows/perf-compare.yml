@@ -4,6 +4,11 @@ name: Confronto prestazioni con la 0.2.0
 # vengono misurati in sequenza A, B, A, B. I runner condivisi cambiano hardware da un'esecuzione
 # all'altra: solo un confronto sulla stessa macchina dice se c'è una regressione.
 on:
+  # Su un branch di milestone parte da solo quando cambiano lo script o il workflow
+  # (workflow_dispatch funziona solo dal branch principale).
+  push:
+    branches: ['milestone/**']
+    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs']
   workflow_dispatch:
     inputs:
       baseline:
@@ -18,7 +23,7 @@ permissions:
 
 jobs:
   compare:
-    name: ${{ inputs.baseline }} vs commit (${{ matrix.arch }})
+    name: ${{ inputs.baseline || 'v0.2.0' }} vs commit (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -41,14 +46,14 @@ jobs:
         run: npm ci && npm run build
       - name: Build della versione di riferimento (worktree)
         run: |
-          git worktree add "$RUNNER_TEMP/base" "${{ inputs.baseline }}"
+          git worktree add "$RUNNER_TEMP/base" "${{ inputs.baseline || 'v0.2.0' }}"
           cd "$RUNNER_TEMP/base" && npm ci && npm run build
       - name: Misure alternate
         env:
           SF_MEASURE_IDLE: '30'
         run: |
           set -euo pipefail
-          for i in $(seq 1 ${{ inputs.rounds }}); do
+          for i in $(seq 1 ${{ inputs.rounds || '2' }}); do
             SF_SERVER_DIR="$RUNNER_TEMP/base/apps/server" node scripts/measure.mjs > "base-$i.json"
             node scripts/measure.mjs > "head-$i.json"
           done
@@ -68,7 +73,7 @@ jobs:
             const ok=[...B,...H].every(o=>o.final.ok&&o.recovery.ok&&o.bursts.every(b=>b.check.ok));
             out.push("",`Eventi persi o duplicati: ${ok?"nessuno":"SÌ"}`, `CPU: ${H[0].host.cpuModel}`);
             fs.writeFileSync("compare.md",out.join("\n")); console.log(out.join("\n")); if(!ok) process.exit(1);
-          ' "${{ inputs.rounds }}"
+          ' "${{ inputs.rounds || '2' }}"
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
