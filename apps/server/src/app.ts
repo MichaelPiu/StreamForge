@@ -21,6 +21,9 @@ import { overlaysModule, registerOverlaySubActions } from './modules/overlays/mo
 import { systemModule } from './modules/system/module.ts';
 import { securityModule } from './modules/security/module.ts';
 import { automationModule } from './modules/automation/module.ts';
+import { effectsModule } from './modules/effects/module.ts';
+import { integrationsModule, registerIntegrationSubActions } from './modules/integrations/module.ts';
+import { extApiModule } from './modules/extapi/module.ts';
 import { createConnectors } from './integrations/index.ts';
 
 export interface StreamForge {
@@ -89,6 +92,10 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   const automation = automationModule(ctx);
   host.add(automation);
   registerOverlaySubActions(automation.engine, overlays);
+  host.add(effectsModule(ctx, { overlays, automation }));
+  host.add(integrationsModule(ctx));
+  registerIntegrationSubActions(automation.engine, ctx);
+  host.add(extApiModule(ctx, { automation }));
   host.add(systemModule(ctx, { overlayClients: () => overlays.gateway.count() }));
   const allMigrations = () => [...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...host.migrations()];
   host.add(securityModule(ctx, { knownMigrations: () => new Set(allMigrations().map((m) => m.id)) }));

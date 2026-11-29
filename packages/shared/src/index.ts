@@ -155,6 +155,8 @@ export type AdminServerMessage =
   | { type: 'action_run'; run: ActionRunDto }
   | { type: 'effect_job'; job: EffectJob }
   | { type: 'integration'; integration: IntegrationDto }
+  /** Comando per la pagina Desktop Bridge aperta su un PC (notifiche, MIDI in uscita, sintesi vocale). */
+  | { type: 'bridge'; command: { op: 'notify' | 'midi_out' | 'speak'; params: Record<string, string | number> } }
   | { type: 'ping'; t: number };
 
 export interface DeliveryStats {
