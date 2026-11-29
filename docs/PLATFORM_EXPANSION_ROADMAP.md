@@ -30,7 +30,7 @@ StreamForge è un monolite modulare event-driven (ADR-001, [PROJECT_ARCHITECTURE
 **Dimensioni del codice:**
 - circa 19 400 righe TypeScript lato server e pacchetti;
 - 177 casi di test;
-- una sola dipendenza nativa: nessuna (SQLite è incluso in Node 26).
+- nessuna dipendenza nativa (SQLite è incluso in Node 26).
 
 | Componente | Dove | Stato |
 |---|---|---|
