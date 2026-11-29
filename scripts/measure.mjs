@@ -45,7 +45,7 @@ const dist = (arr) => {
 
 let server = null;
 function startServer() {
-  server = spawn(process.execPath, ['--max-old-space-size=192', 'dist/main.js'], {
+  server = spawn(process.execPath, ['--max-old-space-size=192', '--expose-gc', 'dist/main.js'], {
     cwd: serverCwd,
     env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, PUBLIC_DIR: 'dist/public', LOG_LEVEL: 'warn', API_RATE_LIMIT_PER_MINUTE: '10000000', TEST_EVENTS_PER_MINUTE: '10000000' },
     stdio: ['ignore', 'ignore', 'inherit'],

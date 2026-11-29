@@ -73,4 +73,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD wget -qO- http://127.0.0.1:3990/healthz >/dev/null || exit 1
 
 # --max-old-space-size: limite di sicurezza dell'heap (uso tipico < 40 MB).
-CMD ["node", "--disable-warning=ExperimentalWarning", "--enable-source-maps", "--max-old-space-size=192", "main.js"]
+CMD ["node", "--disable-warning=ExperimentalWarning", "--enable-source-maps", "--max-old-space-size=192", "--expose-gc", "main.js"]

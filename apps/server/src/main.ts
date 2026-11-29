@@ -19,6 +19,19 @@ function exitAfterFlush(code: number): void {
   process.stdout.write('', () => process.exit(code));
 }
 
+/**
+ * Una sola raccolta completa della memoria qualche secondo dopo l'avvio (e dopo ogni
+ * ricostruzione dell'app). A riposo il server non ha più timer periodici: senza attività V8
+ * non esegue da solo una raccolta completa, e la memoria temporanea dell'avvio (migrazioni,
+ * template, compilazione) resterebbe occupata. Attiva solo con --expose-gc (immagine Docker).
+ */
+function settleMemory(): void {
+  const gc = (globalThis as { gc?: () => void }).gc;
+  if (typeof gc !== 'function') return;
+  const t = setTimeout(() => gc(), 5000);
+  t.unref();
+}
+
 let current: StreamForge | null = null;
 let stopping = false;
 
@@ -42,6 +55,7 @@ try {
   for (;;) {
     current = await buildApp(config, { log, logRing });
     await current.listen();
+    settleMemory();
     const reason = await current.restartRequested;
     if (stopping) break;
     log.info({ reason }, 'Riavvio del server');

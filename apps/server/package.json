@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --watch --disable-warning=ExperimentalWarning src/main.ts",
     "build": "node build.mjs",
-    "start": "PUBLIC_DIR=dist/public node --disable-warning=ExperimentalWarning dist/main.js"
+    "start": "PUBLIC_DIR=dist/public node --disable-warning=ExperimentalWarning --expose-gc dist/main.js"
   },
   "dependencies": {
     "@fastify/cookie": "11.1.5",
