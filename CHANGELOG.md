@@ -6,6 +6,8 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 
+Immagine pubblica `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, costruita dal commit `6c55b1a` (tag `v0.2.0`). Community App Store aggiornato. Aggiornamento dalla 0.1.0 e rollback verificati in umbrelOS containerizzato su amd64 e arm64. **Non** verificati: Umbrel reale, OBS Studio, Twitch e OBS WebSocket reali ([report](docs/RELEASE_MILESTONE_REPORT.md)).
+
 ### Aggiunto
 - **Motore di automazione** (Event Bus unificato): azioni con sub-action annidate (101 tipi), circa 40 trigger, code con concorrenza e blocco, variabili (argomenti, globali persistenti, utente), condizioni, cicli, espressioni matematiche, regex con limiti, tentativi, cronologia delle esecuzioni, import/export delle azioni.
 - **Comandi di chat** con alias, permessi, cooldown globali e per utente; **timer**, **pianificazioni cron**, gruppi e citazioni.

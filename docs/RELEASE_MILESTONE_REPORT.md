@@ -122,7 +122,9 @@ Tabella completa in [OVERLAY_IMPORT_EXPORT.md](OVERLAY_IMPORT_EXPORT.md#compatib
 | Linter ufficiale Umbrel (`getumbrel/umbrel-apps` `44be2b0`) | pacchetto 0.2.0: **No issues found** |
 | Migrazione di un database 0.1.0 di sviluppo | riuscita, con copia automatica `pre-migration-…` |
 | Browser (sviluppo) | libreria con anteprime reali; template → editor → salvataggio → Browser Source; alert di prova nella posizione modificata; effetto Bonk riprodotto nell'overlay effetti e confermato; bordo del parallelogramma lungo i lati obliqui e menu della barra dell'editor non più tagliati (corretti prima del rilascio) |
-| Aggiornamento e rollback su umbrelOS containerizzato | vedi § 18 |
+| Aggiornamento e rollback su umbrelOS 2.0.2 containerizzato, amd64 e arm64 (`umbrel-update.yml`) | **superato** con l'immagine costruita da `main` e servita da un registry locale ([run 46287153782](https://github.com/MichaelPiu/StreamForge/actions/runs/46287153782)) e con l'immagine pubblicata su GHCR ([run 46288218353](https://github.com/MichaelPiu/StreamForge/actions/runs/46288218353)). Sequenza:<br>1. 0.1.0 installata dallo store pubblico, con dati scritti;<br>2. `apps.update.mutate` alla 0.2.0 (10–12 s): migrazioni applicate con copia `pre-migration-…db`, dati della 0.1.0 presenti, evento perso recuperato senza duplicati;<br>3. smoke test, gateway, login, overlay via WebSocket, API esterne e webhook, riavvio;<br>4. rollback: il pacchetto 0.1.0 viene accettato da umbreld, la 0.1.0 si ferma sul database migrato (come previsto), si ripristina la copia pre-migration, i dati di prima dell'aggiornamento sono presenti e smoke test e gateway passano |
+| Verifica pubblica anonima (`verify-public.yml`) | [run 46288215754](https://github.com/MichaelPiu/StreamForge/actions/runs/46288215754): **superata** |
+| Installazione della 0.2.0 dal Community App Store pubblico (`umbrel-e2e.yml`), umbrelOS 2.0.2 amd64 e arm64 | [run 46288808642](https://github.com/MichaelPiu/StreamForge/actions/runs/46288808642): **superata**. Lo store letto da umbreld riporta la 0.2.0; installazione in 14–15 s; immagine giusta per l'architettura; utente 1000 e nessuna porta propria. Passano anche gateway e login (HTTP e HTTPS, da un altro dispositivo della LAN), overlay, API esterne, persistenza dopo riavvio dell'app, stop/start e riavvio di umbrelOS, e disinstallazione |
 
 **Prestazioni** (`scripts/measure.mjs`, stesso carico della 0.1.0; dati in [measurements/](measurements/)):
 
@@ -154,28 +156,43 @@ Durante la milestone è fallita una volta la CI del branch ([run 46270638471](ht
 
 ## 12. Commit finale
 
-Da compilare dopo la pubblicazione.
+- **Immagine 0.2.0** costruita da [`6c55b1a`](https://github.com/MichaelPiu/StreamForge/commit/6c55b1ae50d1359532e8de1be28b07978d415e0d) (`main`).
+- **Pacchetto Umbrel con il digest della 0.2.0:** [`c83ebda`](https://github.com/MichaelPiu/StreamForge/commit/c83ebdafce0cbe704644e6ebd20508945a50e7a3).
+- I commit successivi su `main` cambiano solo documentazione e workflow di prova, non il codice dell'immagine.
 
 ## 13. Tag
 
-Da compilare dopo la pubblicazione.
+- **Git:** `v0.2.0` (annotato), su `6c55b1a`.
+- **GHCR:** `0.2.0`. Il workflow rifiuta di sovrascrivere un tag esistente.
+- `0.1.0` e `v0.1.0` sono invariati. `latest` resta sulla 0.1.0: spostarlo non era richiesto, e `promote-latest.yml` lo fa solo con conferma esplicita.
 
 ## 14. Digest AMD64
 
-Da compilare dopo la pubblicazione.
+`sha256:010987c95cefea26528263ec4b224501a2f5e0d038dd0787a7aa464167ed666d` (66,3 MiB da scaricare).
+
+Indice multi-arch da usare nei compose: `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`.
 
 ## 15. Digest ARM64
 
-Da compilare dopo la pubblicazione.
+`sha256:8151b5eae2a7e6f9837e39e15f9f37835eddedf1d413a3b83a0394588f9ed8ae` (71,2 MiB da scaricare).
 
 ## 16. Stato GitHub
 
-Da compilare dopo la pubblicazione.
+- Repository pubblico [MichaelPiu/StreamForge](https://github.com/MichaelPiu/StreamForge).
+- `main` contiene la milestone (avanzamento veloce dal branch `milestone/overlay-studio`, che resta come riferimento).
+- La CI su `main` è verde, compreso il commit dell'immagine.
+- Nessuna GitHub Release creata: per la 0.1.0 c'era solo il tag, e si è mantenuta la stessa convenzione.
 
 ## 17. Stato GHCR
 
-Da compilare dopo la pubblicazione.
+- `ghcr.io/michaelpiu/streamforge:0.2.0` **pubblico**: pull anonimo verificato su amd64 e arm64 ([run 46287792119](https://github.com/MichaelPiu/StreamForge/actions/runs/46287792119), [run 46288215754](https://github.com/MichaelPiu/StreamForge/actions/runs/46288215754)).
+- L'immagine pubblicata è stata provata di nuovo dal workflow di pubblicazione (prova dell'immagine pubblicata, amd64 e arm64).
+- La 0.1.0 è invariata: indice `65ebdae9…6170`, amd64 `2f205957…7939`, arm64 `e4ca6d1c…78f8`.
 
 ## 18. Stato Umbrel store
 
-Da compilare dopo la pubblicazione.
+- [`umbrel-store-michaelpiu`](https://github.com/MichaelPiu/umbrel-store-michaelpiu) è aggiornato alla **0.2.0** con il commit `a7fee1a`, dopo tutte le verifiche precedenti.
+- Il linter ufficiale (`--check-images`) non segnala problemi.
+- Gli unici file cambiati sono `docker-compose.yml`, `umbrel-app.yml` e il README dello store.
+- La 0.1.0 resta nella cronologia dello store (commit `fed39fe`) e su GHCR: chi l'ha installata vede l'aggiornamento, e il rollback è descritto in [INSTALL_MACPRO.md § 7](INSTALL_MACPRO.md#7-rollback-dalla-020-alla-010).
+- **Da fare dal responsabile:** installazione su Mac Pro 6,1 e prova in OBS Studio ([INSTALL_MACPRO.md](INSTALL_MACPRO.md), comprese le prove reali V7 di Twitch, OBS WebSocket e GIPHY). **In attesa della tua conferma.**
