@@ -61,7 +61,7 @@ export const ALERT_TEMPLATES: Template[] = [
     ], { alertSound: 'synth:buzzer' }),
   ),
 
-  T({ id: 'neon-sign-follow', name: 'Neon Sign', description: 'Insegna al neon su muro scuro: tubo che si accende a scatti e ronza.', style: 'neon', category: 'follower-alert', events: ['follow'], tags: ['neon', 'insegna'], aspect: '16:9' }, () =>
+  T({ id: 'neon-sign-follow', name: 'Neon Sign', description: 'Insegna al neon su muro scuro: tubo che si accende a scatti e pulsa.', style: 'neon', category: 'follower-alert', events: ['follow'], tags: ['neon', 'insegna'], aspect: '16:9' }, () =>
     doc([
       alertGroup(['follow'], { x: 610, y: 60, w: 700, h: 280 }, [
         box('Muro', { x: 0, y: 0, w: 700, h: 280 }, { gradient: rad('#1e1b4b', '#05030f'), radius: 24, borderColor: '#312e81', borderWidth: 2, shadows: [sh(0, 20, 60, '#000a')] }, { anim: anim('fade', 'none', 'fade') }),
