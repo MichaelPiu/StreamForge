@@ -12,7 +12,7 @@ import { useRun } from '../../components/forms.tsx';
 function Thumb({ id }: { id: string }) {
   const q = useQuery({ queryKey: ['studio', 'overlay', id], queryFn: () => api.get<{ doc: OverlayDoc | null; previewToken: string }>(`/api/v1/studio/overlays/${id}`), staleTime: 30_000 });
   if (!q.data?.doc) return <div className="grid aspect-video place-items-center bg-raised text-xs text-faint">nessuna anteprima</div>;
-  return <OverlayPreview doc={q.data.doc} mode="static" previewToken={q.data.previewToken} overlayId={id} />;
+  return <OverlayPreview doc={q.data.doc} mode="static" previewToken={q.data.previewToken} overlayId={id} crop />;
 }
 
 export function StudioPage() {

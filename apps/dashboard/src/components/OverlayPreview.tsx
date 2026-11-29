@@ -19,7 +19,7 @@ export interface PreviewHandle {
  * Anteprima reale di un documento: lo stesso StudioRenderer della Browser Source.
  * `static` = miniatura (tutto visibile, dati d'esempio, nessuna animazione continua).
  */
-export function OverlayPreview({ doc, mode = 'static', event, state, previewToken, overlayId, audio, className, style, onReady, checker = true }: { doc: OverlayDoc; mode?: 'static' | 'live'; event?: OverlayEventPayload | null; state?: OverlayState; previewToken?: string | null; overlayId?: string; audio?: () => boolean; className?: string; style?: CSSProperties; onReady?: (h: PreviewHandle) => void; checker?: boolean }) {
+export function OverlayPreview({ doc, mode = 'static', event, state, previewToken, overlayId, audio, className, style, onReady, checker = true, crop = false }: { doc: OverlayDoc; mode?: 'static' | 'live'; event?: OverlayEventPayload | null; state?: OverlayState; previewToken?: string | null; overlayId?: string; audio?: () => boolean; className?: string; style?: CSSProperties; onReady?: (h: PreviewHandle) => void; checker?: boolean; crop?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const r = useRef<StudioRenderer | null>(null);
   useEffect(() => {
@@ -30,6 +30,7 @@ export function OverlayPreview({ doc, mode = 'static', event, state, previewToke
       staticPreview: mode === 'static',
       previewEvent: event ?? SAMPLE_EVENTS[doc.layers.length ? 'follow' : 'follow'] ?? null,
       audio: audio ?? (() => false),
+      cropToContent: crop,
     });
     r.current = renderer;
     renderer.setState(state ?? SAMPLE_STATE);
@@ -40,7 +41,7 @@ export function OverlayPreview({ doc, mode = 'static', event, state, previewToke
       r.current = null;
     };
     // Ricrea solo se cambia il tipo di anteprima o il token; il documento si aggiorna sotto.
-  }, [mode, previewToken, overlayId]);
+  }, [mode, previewToken, overlayId, crop]);
   useEffect(() => {
     r.current?.setDoc(doc);
   }, [doc]);
@@ -54,7 +55,7 @@ export function OverlayPreview({ doc, mode = 'static', event, state, previewToke
       style={{
         position: 'relative',
         overflow: 'hidden',
-        aspectRatio: `${doc.width} / ${doc.height}`,
+        aspectRatio: crop ? '16 / 9' : `${doc.width} / ${doc.height}`,
         background: checker ? 'repeating-conic-gradient(#1b1d2b 0% 25%, #141621 0% 50%) 50% / 24px 24px' : 'transparent',
         ...style,
       }}

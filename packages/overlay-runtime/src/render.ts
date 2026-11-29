@@ -30,6 +30,19 @@ export interface RendererOptions {
   /** Volume di alert (0–1) dal mixer. */
   alertVolume?: () => number;
   onAlertStart?: (e: OverlayEventPayload) => void;
+  /** Miniature: inquadra solo l'area occupata dai livelli. */
+  cropToContent?: boolean;
+}
+
+/** Riquadro occupato dai livelli visibili (con margine), limitato alla tela. */
+export function contentBounds(doc: OverlayDoc, pad = 40): { x: number; y: number; w: number; h: number } {
+  const ls = doc.layers.filter((l) => l.visible && l.kind !== 'audio' && !(l.w >= doc.width * 0.98 && l.h >= doc.height * 0.98 && l.kind === 'particles'));
+  if (!ls.length) return { x: 0, y: 0, w: doc.width, h: doc.height };
+  const x0 = Math.max(0, Math.min(...ls.map((l) => l.x)) - pad);
+  const y0 = Math.max(0, Math.min(...ls.map((l) => l.y)) - pad);
+  const x1 = Math.min(doc.width, Math.max(...ls.map((l) => l.x + l.w)) + pad);
+  const y1 = Math.min(doc.height, Math.max(...ls.map((l) => l.y + l.h)) + pad);
+  return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
 }
 
 interface Node {
@@ -96,12 +109,13 @@ export class StudioRenderer {
 
   fit(): void {
     if (!this.doc) return;
-    const cw = this.container.clientWidth || this.doc.width;
-    const ch = this.container.clientHeight || this.doc.height;
-    const s = Math.min(cw / this.doc.width, ch / this.doc.height);
+    const v = this.o.cropToContent ? contentBounds(this.doc) : { x: 0, y: 0, w: this.doc.width, h: this.doc.height };
+    const cw = this.container.clientWidth || v.w;
+    const ch = this.container.clientHeight || v.h;
+    const s = Math.min(cw / v.w, ch / v.h);
     this.root.style.width = `${this.doc.width}px`;
     this.root.style.height = `${this.doc.height}px`;
-    this.root.style.transform = `translate(${(cw - this.doc.width * s) / 2}px, ${(ch - this.doc.height * s) / 2}px) scale(${s})`;
+    this.root.style.transform = `translate(${(cw - v.w * s) / 2 - v.x * s}px, ${(ch - v.h * s) / 2 - v.y * s}px) scale(${s})`;
   }
 
   setDoc(doc: OverlayDoc): void {

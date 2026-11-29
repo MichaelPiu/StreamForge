@@ -51,9 +51,9 @@ function TemplateCard({ t, fav, onFav, onUse, onCollect }: { t: TemplateMeta; fa
       >
         {doc ? (
           live ? (
-            <OverlayPreview doc={doc} mode="live" onReady={(h) => { handle.current = h; if (t.events.length) void h.play(sample); }} />
+            <OverlayPreview doc={doc} mode="live" crop onReady={(h) => { handle.current = h; if (t.events.length) void h.play(sample); }} />
           ) : (
-            <OverlayPreview doc={doc} mode="static" event={sample} />
+            <OverlayPreview doc={doc} mode="static" event={sample} crop />
           )
         ) : (
           <div className="aspect-video bg-raised" />

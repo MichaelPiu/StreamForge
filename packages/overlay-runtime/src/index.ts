@@ -1,6 +1,6 @@
 export * from './doc.ts';
 export * from './anim.ts';
-export { StudioRenderer, type RendererOptions } from './render.ts';
+export { StudioRenderer, contentBounds, type RendererOptions } from './render.ts';
 export { EffectsPlayer, type PlayerOptions } from './effects-player.ts';
 export { giphyProvider, tenorProvider, checkQuery, ProviderError, type GifProvider, type SearchPage } from './providers.ts';
 export { playSynth, unlockAudio, audioReady } from './synth.ts';
