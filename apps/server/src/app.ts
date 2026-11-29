@@ -17,12 +17,12 @@ import type { AppContext } from './app-context.ts';
 import { AUTH_MIGRATIONS, AuthService } from './modules/auth/service.ts';
 import { registerAuthRoutes } from './modules/auth/routes.ts';
 import { eventsModule } from './modules/events/module.ts';
-import { overlaysModule, registerOverlaySubActions } from './modules/overlays/module.ts';
+import { overlaysModule, registerOverlaySubActions, type OverlaysModule } from './modules/overlays/module.ts';
 import { systemModule } from './modules/system/module.ts';
 import { securityModule } from './modules/security/module.ts';
-import { automationModule } from './modules/automation/module.ts';
-import { effectsModule } from './modules/effects/module.ts';
-import { integrationsModule, registerIntegrationSubActions } from './modules/integrations/module.ts';
+import { automationModule, type AutomationModule } from './modules/automation/module.ts';
+import { effectsModule, type EffectsModule } from './modules/effects/module.ts';
+import { integrationsModule, registerIntegrationSubActions, type IntegrationsModule } from './modules/integrations/module.ts';
 import { extApiModule } from './modules/extapi/module.ts';
 import { createConnectors } from './integrations/index.ts';
 
@@ -35,6 +35,8 @@ export interface StreamForge {
   close(): Promise<void>;
   /** Si risolve quando un modulo chiede il riavvio (main.ts chiude e ricostruisce l'app). */
   restartRequested: Promise<string>;
+  /** Moduli della milestone, per diagnostica e test. */
+  modules: { automation: AutomationModule; overlays: OverlaysModule; effects: EffectsModule; integrations: IntegrationsModule };
 }
 
 /**
@@ -92,8 +94,10 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   const automation = automationModule(ctx);
   host.add(automation);
   registerOverlaySubActions(automation.engine, overlays);
-  host.add(effectsModule(ctx, { overlays, automation }));
-  host.add(integrationsModule(ctx));
+  const effects = effectsModule(ctx, { overlays, automation });
+  host.add(effects);
+  const integrationsMod = integrationsModule(ctx);
+  host.add(integrationsMod);
   registerIntegrationSubActions(automation.engine, ctx);
   host.add(extApiModule(ctx, { automation }));
   host.add(systemModule(ctx, { overlayClients: () => overlays.gateway.count() }));
@@ -134,6 +138,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     ctx,
     start,
     restartRequested,
+    modules: { automation, overlays, effects, integrations: integrationsMod },
     async listen() {
       await start();
       const addr = await app.listen({ host: config.host, port: config.port });

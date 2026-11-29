@@ -1,6 +1,6 @@
 import type { Layer, OverlayEventPayload, OverlayState } from '@streamforge/shared';
 import { DEFAULT_LABELS, fillText, formatAmount } from './doc.ts';
-import { countTo } from './anim.ts';
+import { countTo } from './anim-dom.ts';
 import { cssGradient } from './style-utils.ts';
 
 // Widget dati: obiettivi, ultimi eventi, feed, classifica, chat, countdown, now playing, ticker.

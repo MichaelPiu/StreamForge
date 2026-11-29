@@ -112,7 +112,8 @@ export function readZip(buf: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): Zi
     if (size > limits.maxEntryBytes) throw new ZipError('limit', `File troppo grande: ${path}`);
     totalBytes += size;
     if (totalBytes > limits.maxTotalBytes) throw new ZipError('limit', 'Contenuto dell\'archivio troppo grande');
-    if (compSize > 0 && size / compSize > limits.maxRatio) throw new ZipError('bomb', `Rapporto di compressione sospetto: ${path}`);
+    // Il rapporto conta solo per file grandi: testi piccoli e ripetitivi si comprimono molto senza essere bombe.
+    if (compSize > 0 && size > 1024 * 1024 && size / compSize > limits.maxRatio) throw new ZipError('bomb', `Rapporto di compressione sospetto: ${path}`);
     if (compSize === 0 && size > 0) throw new ZipError('bomb', `Dimensioni non coerenti: ${path}`);
 
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== LOC_SIG) throw new ZipError('format', `Intestazione locale non valida: ${path}`);

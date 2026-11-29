@@ -214,7 +214,7 @@ const NETWORK_PATTERNS: [RegExp, CodeFinding['kind'], string][] = [
   [/<(iframe|object|embed)\b/gi, 'embed', 'contenuto incorporato'],
 ];
 
-const URL_RE = /\b(?:https?:)?\/\/[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?[^\s"'`)<>]*/gi;
+const URL_RE = /(?:\b(?:https?|wss?):)?\/\/[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?[^\s"'`)<>]*/gi;
 
 export function scanCode(file: string, text: string): CodeFinding[] {
   const out: CodeFinding[] = [];
@@ -240,7 +240,7 @@ export function hostsOf(findings: CodeFinding[]): string[] {
   for (const f of findings) {
     if (f.kind !== 'external-url' && f.kind !== 'external-script') continue;
     try {
-      hosts.add(new URL(f.detail.startsWith('//') ? `https:${f.detail}` : f.detail).host);
+      hosts.add(new URL(f.detail.startsWith('//') ? `https:${f.detail}` : f.detail.replace(/^wss?:/, 'https:')).host);
     } catch {
       /* */
     }

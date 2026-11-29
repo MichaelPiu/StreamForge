@@ -1,5 +1,6 @@
 export * from './doc.ts';
 export * from './anim.ts';
+export * from './anim-dom.ts';
 export { StudioRenderer, contentBounds, type RendererOptions } from './render.ts';
 export { EffectsPlayer, type PlayerOptions } from './effects-player.ts';
 export { giphyProvider, tenorProvider, checkQuery, ProviderError, type GifProvider, type SearchPage } from './providers.ts';

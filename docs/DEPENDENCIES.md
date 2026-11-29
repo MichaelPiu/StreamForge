@@ -9,7 +9,7 @@ Runtime: Node.js >=26.0.0 (vedi `.node-version`). Il codice originale di StreamF
 
 | | Pacchetti | Licenze |
 |---|---|---|
-| Distribuite (immagine Docker, bundle di dashboard e overlay) | 97 | MIT 78, ISC 8, BlueOak-1.0.0 6, BSD-3-Clause 4, OFL-1.1 1 |
+| Distribuite (immagine Docker, bundle di dashboard e overlay) | 102 | MIT 78, ISC 8, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 4 |
 | Solo sviluppo e build | 209 | MIT 167, Apache-2.0 15, MPL-2.0 12, BSD-2-Clause 6, ISC 5, BSD-3-Clause 2, BlueOak-1.0.0 1, 0BSD 1 |
 
 Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, OFL-1.1. Nessuna dipendenza distribuita è copyleft. Licenze MPL-2.0 solo tra gli strumenti di build, che non finiscono nell'immagine né nei bundle: lightningcss, lightningcss-android-arm64, lightningcss-darwin-arm64, lightningcss-darwin-x64, lightningcss-freebsd-x64, lightningcss-linux-arm-gnueabihf, lightningcss-linux-arm64-gnu, lightningcss-linux-arm64-musl, lightningcss-linux-x64-gnu, lightningcss-linux-x64-musl, lightningcss-win32-arm64-msvc, lightningcss-win32-x64-msvc.
@@ -42,6 +42,11 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @fastify/type-provider-typebox | 6.3.0 | MIT | |
 | @fastify/websocket | 11.3.7 | MIT | |
 | @fontsource-variable/inter | 5.3.0 | OFL-1.1 | |
+| @fontsource-variable/jetbrains-mono | 5.3.0 | OFL-1.1 | |
+| @fontsource-variable/orbitron | 5.3.0 | OFL-1.1 | |
+| @fontsource-variable/playfair-display | 5.3.0 | OFL-1.1 | |
+| @fontsource-variable/space-grotesk | 5.3.0 | OFL-1.1 | |
+| @fontsource/press-start-2p | 5.3.0 | OFL-1.1 | |
 | @isaacs/nonrecursive-glob-match | 1.1.0 | BlueOak-1.0.0 | |
 | @lukeed/ms | 2.0.2 | MIT | |
 | @pinojs/redact | 0.4.0 | MIT | |

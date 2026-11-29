@@ -1,5 +1,6 @@
 import type { AnimStep, Layer, LoopPreset, OverlayDoc, OverlayEventPayload, OverlayState } from '@streamforge/shared';
-import { EASE, OVERLAY_LOOPS, enterFrames, exitFrames, loopFrames, scale, typewriter, type MotionPrefs } from './anim.ts';
+import { EASE, OVERLAY_LOOPS, enterFrames, exitFrames, loopFrames, scale, type MotionPrefs } from './anim.ts';
+import { typewriter } from './anim-dom.ts';
 import { SAMPLE_STATE, fillText, layerMatches } from './doc.ts';
 import { startParticles, type ParticleHandle } from './particles.ts';
 import { applyStyle, applyTextGradient } from './style-utils.ts';
