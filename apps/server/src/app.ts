@@ -21,9 +21,15 @@ import { overlaysModule, registerOverlaySubActions, type OverlaysModule } from '
 import { systemModule } from './modules/system/module.ts';
 import { securityModule } from './modules/security/module.ts';
 import { automationModule, type AutomationModule } from './modules/automation/module.ts';
-import { effectsModule, type EffectsModule } from './modules/effects/module.ts';
+import type { EffectsModule } from './modules/effects/module.ts';
+import { EFFECTS_MIGRATIONS } from './modules/effects/store.ts';
+import { registerEffectsStatic } from './modules/effects/static.ts';
 import { integrationsModule, registerIntegrationSubActions, type IntegrationsModule } from './modules/integrations/module.ts';
-import { extApiModule } from './modules/extapi/module.ts';
+import { EXTAPI_MIGRATIONS } from './modules/extapi/migrations.ts';
+import { MODULE_REGISTRY_MIGRATIONS, ModuleRegistry, parseDisabledEnv } from './core/module-registry.ts';
+import { Scheduler } from './core/scheduler.ts';
+import { QueueManager } from './core/queue.ts';
+import { OutboundHttp } from './core/net/outbound.ts';
 import { createConnectors } from './integrations/index.ts';
 
 export interface StreamForge {
@@ -35,8 +41,8 @@ export interface StreamForge {
   close(): Promise<void>;
   /** Si risolve quando un modulo chiede il riavvio (main.ts chiude e ricostruisce l'app). */
   restartRequested: Promise<string>;
-  /** Moduli della milestone, per diagnostica e test. */
-  modules: { automation: AutomationModule; overlays: OverlaysModule; effects: EffectsModule; integrations: IntegrationsModule };
+  /** Moduli, per diagnostica e test. `effects` è null se il modulo è disattivato. */
+  modules: { automation: AutomationModule; overlays: OverlaysModule; effects: EffectsModule | null; integrations: IntegrationsModule };
 }
 
 /**
@@ -55,12 +61,16 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   let restartReason: (r: string) => void = () => {};
   const restartRequested = new Promise<string>((resolve) => (restartReason = resolve));
 
+  const scheduler = new Scheduler({ log });
+  const queues = new QueueManager();
   const audit = new AuditLog(db);
   const bus = new EventBus({ db, log });
   const integrations = new IntegrationRegistry({ bus, log });
   const auth = new AuthService(db, audit, log.child({ module: 'auth' }));
   const { app, guards } = await createHttp({ config, log, auth });
-  const adminHub = new AdminHub((id) => auth.sessionExists(id));
+  const adminHub = new AdminHub((id) => auth.sessionExists(id), scheduler);
+  const registry = new ModuleRegistry({ db, forcedOff: parseDisabledEnv(process.env.STREAMFORGE_DISABLED_MODULES) });
+  const outbound = new OutboundHttp({ log: log.child({ module: 'outbound' }) });
   adminHub.register(app, config);
 
   const ctx: AppContext = {
@@ -76,6 +86,10 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     app,
     guards,
     adminHub,
+    scheduler,
+    queues,
+    modules: registry,
+    outbound,
     requestRestart: (reason) => {
       log.warn({ reason }, 'Riavvio richiesto');
       restartReason(reason);
@@ -86,7 +100,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   host.add({
     name: 'auth',
     migrations: AUTH_MIGRATIONS,
-    init: () => registerAuthRoutes(app, { auth, guards, config, audit, onSessionEnded: (id) => adminHub.endSession(id) }),
+    init: () => registerAuthRoutes(app, { auth, guards, config, audit, onSessionEnded: (id) => adminHub.endSession(id), enabledModules: () => registry.enabledIds() }),
   });
   host.add(eventsModule(ctx));
   const overlays = overlaysModule(ctx);
@@ -94,18 +108,46 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   const automation = automationModule(ctx);
   host.add(automation);
   registerOverlaySubActions(automation.engine, overlays);
-  const effects = effectsModule(ctx, { overlays, automation });
-  host.add(effects);
-  const integrationsMod = integrationsModule(ctx);
+  // Parte statica dei moduli opzionali (campi cifrati), attiva anche con il modulo spento.
+  registerEffectsStatic(ctx);
+  const integrationsMod = integrationsModule(ctx, { enabled: (id) => registry.isEnabled(id) });
   host.add(integrationsMod);
   registerIntegrationSubActions(automation.engine, ctx);
-  host.add(extApiModule(ctx, { automation }));
   host.add(systemModule(ctx, { overlayClients: () => overlays.gateway.count() }));
-  const allMigrations = () => [...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...host.migrations()];
+  // Schema di tutti i moduli, anche di quelli disattivati: il database resta coerente e i dati di
+  // un modulo spento tornano disponibili quando lo si riattiva.
+  const optionalMigrations = [...EFFECTS_MIGRATIONS, ...EXTAPI_MIGRATIONS];
+  const allMigrations = () => [...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...MODULE_REGISTRY_MIGRATIONS, ...host.migrations(), ...optionalMigrations];
   host.add(securityModule(ctx, { knownMigrations: () => new Set(allMigrations().map((m) => m.id)) }));
 
   const result = await migrate(db, allMigrations(), join(config.dataDir, 'backups'));
   if (result.applied.length) log.info({ applied: result.applied, backup: result.backupFile }, 'Migrazioni del database applicate');
+  registry.load();
+
+  // Moduli opzionali: importati solo se attivi (il codice di un modulo spento non viene caricato).
+  let effects: EffectsModule | null = null;
+  if (registry.isEnabled('effects')) {
+    const { effectsModule } = await import('./modules/effects/module.ts');
+    effects = effectsModule(ctx, { overlays, automation });
+    host.add(effects);
+  } else automation.engine.markUnavailable('effects.', 'Il modulo «Effetti interattivi» è disattivato');
+  if (registry.isEnabled('extapi')) {
+    const { extApiModule } = await import('./modules/extapi/module.ts');
+    host.add(extApiModule(ctx, { automation }));
+  }
+  // Rotte delle integrazioni con il modulo spento: 404 come per i moduli non caricati.
+  const integrationPrefixes: [string, 'twitch' | 'obs' | 'bridge'][] = [
+    ['/api/v1/integrations/twitch', 'twitch'],
+    ['/api/v1/integrations/obs', 'obs'],
+    ['/api/v1/bridge/', 'bridge'],
+  ];
+  const offPrefixes = integrationPrefixes.filter(([, id]) => !registry.isEnabled(id)).map(([p]) => p);
+  if (offPrefixes.length) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (offPrefixes.some((p) => req.url.startsWith(p))) return reply.code(404).send({ statusCode: 404, error: 'module_disabled', message: 'Modulo disattivato' });
+    });
+  }
+  log.info({ modules: registry.enabledIds() }, 'Moduli attivi');
 
   // Dopo le migrazioni (key_state) e dopo che i moduli hanno registrato i propri campi cifrati.
   keys.open();
@@ -154,6 +196,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
       await integrations.stopAll();
       await bus.stop();
       await host.stop();
+      scheduler.stop();
       try {
         db.checkpoint();
       } catch {

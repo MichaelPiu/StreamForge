@@ -1,0 +1,60 @@
+import type { Capability } from '@streamforge/shared';
+
+/**
+ * Politica dei permessi delle API della dashboard: ogni rotta `/api/v1/*` protetta richiede una
+ * capability, decisa qui in un solo posto (prefisso + metodo) invece che rotta per rotta.
+ *
+ * Regola di sicurezza: una rotta non descritta qui richiede `security:manage` (solo il
+ * proprietario). Un test verifica che nessuna rotta registrata ricada in questo caso.
+ */
+
+type Rule = { prefix: string; read: Capability; write: Capability; match?: RegExp };
+
+// Ordine: dal più specifico al più generico (vince la prima regola che corrisponde).
+const RULES: Rule[] = [
+  { prefix: '/api/v1/auth/users', read: 'users:manage', write: 'users:manage' },
+  { prefix: '/api/v1/auth/', read: 'dashboard:read', write: 'dashboard:read' },
+  { prefix: '/api/v1/automation/actions/', match: /\/run$/, read: 'automation:run', write: 'automation:run' },
+  { prefix: '/api/v1/automation/runs', read: 'automation:read', write: 'automation:run' },
+  { prefix: '/api/v1/automation/export', read: 'content:transfer', write: 'content:transfer' },
+  { prefix: '/api/v1/automation/import', read: 'content:transfer', write: 'content:transfer' },
+  { prefix: '/api/v1/automation/', read: 'automation:read', write: 'automation:write' },
+  { prefix: '/api/v1/backup', read: 'security:manage', write: 'security:manage' },
+  { prefix: '/api/v1/security', read: 'security:manage', write: 'security:manage' },
+  { prefix: '/api/v1/bridge/', read: 'bridge:use', write: 'bridge:use' },
+  { prefix: '/api/v1/chat/', read: 'chat:read', write: 'chat:moderate' },
+  { prefix: '/api/v1/effects/queue', read: 'effects:read', write: 'effects:control' },
+  { prefix: '/api/v1/effects/', match: /\/test$/, read: 'effects:control', write: 'effects:control' },
+  { prefix: '/api/v1/effects', read: 'effects:read', write: 'effects:write' },
+  { prefix: '/api/v1/events', read: 'events:read', write: 'events:write' },
+  { prefix: '/api/v1/extapi/', read: 'extapi:manage', write: 'extapi:manage' },
+  { prefix: '/api/v1/integrations', read: 'integrations:read', write: 'integrations:write' },
+  { prefix: '/api/v1/overlays', read: 'overlays:read', write: 'overlays:write' },
+  { prefix: '/api/v1/studio/export', read: 'content:transfer', write: 'content:transfer' },
+  { prefix: '/api/v1/studio/overlays/', match: /\/export-code\//, read: 'content:transfer', write: 'content:transfer' },
+  { prefix: '/api/v1/studio/overlays/', match: /\/test$/, read: 'overlays:read', write: 'events:write' },
+  { prefix: '/api/v1/studio/', read: 'overlays:read', write: 'overlays:write' },
+  { prefix: '/api/v1/system/modules', read: 'dashboard:read', write: 'system:modules' },
+  { prefix: '/api/v1/system/', read: 'system:read', write: 'system:modules' },
+];
+
+export const FALLBACK_CAPABILITY: Capability = 'security:manage';
+
+const cache = new Map<string, Capability | null>();
+
+/** Capability per metodo + URL della rotta (pattern di Fastify, per esempio `/api/v1/effects/items/:id`). */
+export function capabilityFor(method: string, routeUrl: string): Capability | null {
+  const key = `${method} ${routeUrl}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const write = !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase());
+  let cap: Capability | null = null;
+  for (const r of RULES) {
+    if (!routeUrl.startsWith(r.prefix)) continue;
+    if (r.match && !r.match.test(routeUrl)) continue;
+    cap = write ? r.write : r.read;
+    break;
+  }
+  cache.set(key, cap);
+  return cap;
+}

@@ -1,30 +1,38 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, ShieldCheck, Sparkles, Usb, Variable, Workflow, Zap } from 'lucide-react';
-import type { AdminServerMessage, AuthStatus, DeliveryStats, StreamEvent } from '@streamforge/shared';
+import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, ShieldCheck, Sparkles, Usb, Users, Boxes, Variable, Workflow, Zap } from 'lucide-react';
+import { MODULE_ROUTES, ROUTE_CAPABILITY, type AdminServerMessage, type AuthStatus, type DeliveryStats, type StreamEvent } from '@streamforge/shared';
 import { LiveCtx } from './lib/live-context.ts';
 import { api, onUnauthorized, setCsrf } from './lib/api.ts';
 import { useLive } from './lib/live.ts';
 import { Dot, cx, useToast } from './components/ui.tsx';
 import { AuthScreen } from './pages/AuthScreen.tsx';
-import { DashboardPage } from './pages/DashboardPage.tsx';
-import { EventsPage } from './pages/EventsPage.tsx';
-import { OverlaysPage } from './pages/OverlaysPage.tsx';
-import { IntegrationsPage } from './pages/IntegrationsPage.tsx';
-import { DiagnosticsPage } from './pages/DiagnosticsPage.tsx';
-import { SettingsPage } from './pages/SettingsPage.tsx';
-import { SecurityBanner, SecurityPage } from './pages/SecurityPage.tsx';
-import { AutomationsPage } from './pages/AutomationsPage.tsx';
-import { CommandsPage } from './pages/CommandsPage.tsx';
-import { VariablesPage } from './pages/VariablesPage.tsx';
-import { ChatPage } from './pages/ChatPage.tsx';
-import { StudioPage } from './pages/studio/StudioPage.tsx';
-import { StudioEditor } from './pages/studio/StudioEditor.tsx';
-import { LibraryPage } from './pages/LibraryPage.tsx';
-import { EffectsPage } from './pages/EffectsPage.tsx';
-import { ImportExportPage } from './pages/ImportExportPage.tsx';
-import { PluginsPage } from './pages/PluginsPage.tsx';
-import { BridgePage } from './pages/BridgePage.tsx';
+
+
+// Pagine caricate solo quando vengono aperte (code splitting): il primo caricamento contiene
+// solo la struttura, il login e la pagina principale.
+const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+const EventsPage = page(() => import('./pages/EventsPage.tsx'), 'EventsPage');
+const OverlaysPage = page(() => import('./pages/OverlaysPage.tsx'), 'OverlaysPage');
+const IntegrationsPage = page(() => import('./pages/IntegrationsPage.tsx'), 'IntegrationsPage');
+const DiagnosticsPage = page(() => import('./pages/DiagnosticsPage.tsx'), 'DiagnosticsPage');
+const SettingsPage = page(() => import('./pages/SettingsPage.tsx'), 'SettingsPage');
+const AutomationsPage = page(() => import('./pages/AutomationsPage.tsx'), 'AutomationsPage');
+const CommandsPage = page(() => import('./pages/CommandsPage.tsx'), 'CommandsPage');
+const VariablesPage = page(() => import('./pages/VariablesPage.tsx'), 'VariablesPage');
+const ChatPage = page(() => import('./pages/ChatPage.tsx'), 'ChatPage');
+const LibraryPage = page(() => import('./pages/LibraryPage.tsx'), 'LibraryPage');
+const EffectsPage = page(() => import('./pages/EffectsPage.tsx'), 'EffectsPage');
+const ImportExportPage = page(() => import('./pages/ImportExportPage.tsx'), 'ImportExportPage');
+const PluginsPage = page(() => import('./pages/PluginsPage.tsx'), 'PluginsPage');
+const BridgePage = page(() => import('./pages/BridgePage.tsx'), 'BridgePage');
+const DashboardPage = page(() => import('./pages/DashboardPage.tsx'), 'DashboardPage');
+const SecurityPage = page(() => import('./pages/SecurityPage.tsx'), 'SecurityPage');
+const SecurityBanner = lazy(() => import('./pages/SecurityPage.tsx').then((m) => ({ default: m.SecurityBanner })));
+const StudioPage = page(() => import('./pages/studio/StudioPage.tsx'), 'StudioPage');
+const StudioEditor = lazy(() => import('./pages/studio/StudioEditor.tsx').then((m) => ({ default: m.StudioEditor })));
+const ModulesPage = page(() => import('./pages/ModulesPage.tsx'), 'ModulesPage');
+const UsersPage = page(() => import('./pages/UsersPage.tsx'), 'UsersPage');
 
 // --- Router minimale (History API) -----------------------------------------
 
@@ -43,6 +51,8 @@ const ROUTES = [
   { path: '/plugins', label: 'Plugin e API', icon: Blocks, page: PluginsPage, section: 'Sistema' },
   { path: '/bridge', label: 'Desktop Bridge', icon: Usb, page: BridgePage, section: 'Sistema' },
   { path: '/import', label: 'Import / Export', icon: ArrowLeftRight, page: ImportExportPage, section: 'Sistema' },
+  { path: '/modules', label: 'Moduli', icon: Boxes, page: ModulesPage, section: 'Sistema' },
+  { path: '/users', label: 'Utenti e ruoli', icon: Users, page: UsersPage, section: 'Sistema' },
   { path: '/diagnostics', label: 'Diagnostica', icon: Gauge, page: DiagnosticsPage, section: 'Sistema' },
   { path: '/security', label: 'Sicurezza dati', icon: ShieldCheck, page: SecurityPage, section: 'Sistema' },
   { path: '/settings', label: 'Impostazioni', icon: Settings, page: SettingsPage, section: 'Sistema' },
@@ -89,8 +99,17 @@ function Shell({ status }: { status: AuthStatus }) {
   );
   const state = useLive(onMessage, true);
 
+  // Solo le pagine dei moduli attivi e consentite dal ruolo dell'utente.
+  const caps = new Set(status.capabilities ?? []);
+  const enabled = new Set(status.enabledModules ?? []);
+  const visible = ROUTES.filter((r) => {
+    const mod = MODULE_ROUTES[r.path];
+    if (mod && !enabled.has(mod)) return false;
+    const cap = ROUTE_CAPABILITY[r.path];
+    return !cap || caps.has(cap);
+  });
   const editorId = /^\/studio\/([0-9A-Z]{26})$/.exec(path)?.[1] ?? null;
-  const route = editorId ? ROUTES[1] : (ROUTES.find((r) => r.path === path) ?? ROUTES[0]);
+  const route = editorId ? ROUTES[1] : (visible.find((r) => r.path === path) ?? visible[0] ?? ROUTES[0]);
   const Page = route.page;
 
   const logout = async () => {
@@ -118,9 +137,9 @@ function Shell({ status }: { status: AuthStatus }) {
             </div>
           </div>
           <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
-            {ROUTES.map((r, i) => {
+            {visible.map((r, i) => {
               const active = r.path === route.path;
-              const header = r.section && r.section !== ROUTES[i - 1]?.section ? <div className="px-2.5 pt-4 pb-1 text-[10px] font-semibold tracking-wider text-faint uppercase">{r.section}</div> : null;
+              const header = r.section && r.section !== visible[i - 1]?.section ? <div className="px-2.5 pt-4 pb-1 text-[10px] font-semibold tracking-wider text-faint uppercase">{r.section}</div> : null;
               return (
                 <div key={r.path}>
                 {header}
@@ -162,15 +181,19 @@ function Shell({ status }: { status: AuthStatus }) {
         <div className="min-w-0 flex-1">
           {/* Barra di navigazione compatta per schermi stretti */}
           <div className="sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-line bg-surface/90 px-3 py-2 backdrop-blur md:hidden">
-            {ROUTES.map((r) => (
+            {visible.map((r) => (
               <button key={r.path} onClick={() => go(r.path)} className={cx('shrink-0 rounded-md px-2.5 py-1.5 text-xs', r.path === route.path ? 'bg-raised text-ink' : 'text-muted')}>
                 {r.label}
               </button>
             ))}
           </div>
           <main className={cx('mx-auto w-full px-5 py-8 md:px-8', editorId ? 'max-w-[1700px]' : 'max-w-6xl')}>
-            {route.path !== '/security' && <SecurityBanner onOpen={() => go('/security')} />}
-            {editorId ? <StudioEditor id={editorId} /> : <Page />}
+            {route.path !== '/security' && caps.has('security:manage') && (
+              <Suspense fallback={null}>
+                <SecurityBanner onOpen={() => go('/security')} />
+              </Suspense>
+            )}
+            <Suspense fallback={<div className="py-16 text-center text-sm text-faint">Caricamento…</div>}>{editorId ? <StudioEditor id={editorId} /> : <Page />}</Suspense>
           </main>
         </div>
       </div>

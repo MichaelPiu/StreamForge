@@ -1,4 +1,5 @@
 import type { Connector, ConnectorContext } from '../../core/integrations.ts';
+import { OutboundHttp } from '../../core/net/outbound.ts';
 import type { IntegrationConfigStore } from '../config-store.ts';
 
 /**
@@ -173,7 +174,20 @@ export class TwitchConnector implements Connector {
   private sent = new Set<string>();
   private device: { deviceCode: string; userCode: string; uri: string; expiresAt: number; interval: number } | null = null;
 
-  constructor(cfg: IntegrationConfigStore, endpoints: TwitchEndpoints = TWITCH_ENDPOINTS) {
+  private readonly outbound: OutboundHttp;
+
+  /**
+   * Richieste HTTP verso Twitch tramite il client in uscita comune (timeout, limite di
+   * dimensione, statistiche). Politica `trusted`: gli endpoint sono fissi nel codice (o il server
+   * simulato dei test), non arrivano dall'utente.
+   */
+  private async fx(url: string, init: { method?: string; headers?: Record<string, string>; body?: string | URLSearchParams; signal?: AbortSignal }) {
+    const r = await this.outbound.request({ url, method: init.method ?? 'GET', headers: init.headers, body: init.body === undefined ? null : String(init.body), policy: 'trusted', timeoutMs: 15_000, maxResponseBytes: 2 * 1024 * 1024, signal: init.signal });
+    return { ok: r.ok, status: r.status, json: async () => r.json(), text: async () => r.text() };
+  }
+
+  constructor(cfg: IntegrationConfigStore, endpoints: TwitchEndpoints = TWITCH_ENDPOINTS, outbound: OutboundHttp = new OutboundHttp()) {
+    this.outbound = outbound;
     this.cfg = cfg;
     this.ep = endpoints;
   }
@@ -195,7 +209,7 @@ export class TwitchConnector implements Connector {
   async startDeviceFlow(): Promise<{ userCode: string; verificationUri: string; expiresIn: number }> {
     const c = this.config();
     if (!c.clientId) throw new TwitchError(400, 'Imposta prima il Client ID dell’applicazione Twitch');
-    const res = await fetch(`${this.ep.id}/oauth2/device`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, scopes: TWITCH_SCOPES.join(' ') }), signal: AbortSignal.timeout(10_000) });
+    const res = await this.fx(`${this.ep.id}/oauth2/device`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, scopes: TWITCH_SCOPES.join(' ') }), signal: AbortSignal.timeout(10_000) });
     const j = (await res.json().catch(() => ({}))) as { device_code?: string; user_code?: string; verification_uri?: string; expires_in?: number; interval?: number; message?: string };
     if (!res.ok || !j.device_code) throw new TwitchError(res.status, `Twitch ha rifiutato la richiesta: ${j.message ?? res.status}. Il Client ID deve essere di un'app di tipo "Public".`);
     this.device = { deviceCode: j.device_code, userCode: j.user_code ?? '', uri: j.verification_uri ?? 'https://www.twitch.tv/activate', expiresAt: Date.now() + (j.expires_in ?? 1800) * 1000, interval: Math.max(1, j.interval ?? 5) };
@@ -210,7 +224,7 @@ export class TwitchConnector implements Connector {
       return { status: 'expired' };
     }
     const c = this.config();
-    const res = await fetch(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, scopes: TWITCH_SCOPES.join(' '), device_code: this.device.deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }), signal: AbortSignal.timeout(10_000) });
+    const res = await this.fx(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, scopes: TWITCH_SCOPES.join(' '), device_code: this.device.deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }), signal: AbortSignal.timeout(10_000) });
     const j = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; scope?: string[]; message?: string };
     if (!res.ok) {
       if (/pending/i.test(j.message ?? '')) return { status: 'pending' };
@@ -238,7 +252,7 @@ export class TwitchConnector implements Connector {
     const t = this.cfg.secret('twitch', 'access');
     const c = this.config();
     if (!t || !c.clientId) return;
-    await fetch(`${this.ep.id}/oauth2/revoke`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, token: t }), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+    await this.fx(`${this.ep.id}/oauth2/revoke`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, token: t }), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
   }
 
   private async refresh(): Promise<boolean> {
@@ -246,7 +260,7 @@ export class TwitchConnector implements Connector {
     const rt = this.cfg.secret('twitch', 'refresh');
     if (!rt || !c.clientId) return false;
     // Client "Public": il refresh non usa il client secret.
-    const res = await fetch(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, grant_type: 'refresh_token', refresh_token: rt }), signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    const res = await this.fx(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, grant_type: 'refresh_token', refresh_token: rt }), signal: AbortSignal.timeout(10_000) }).catch(() => null);
     if (!res || !res.ok) return false;
     const j = (await res.json()) as { access_token?: string; refresh_token?: string };
     if (!j.access_token) return false;
@@ -259,7 +273,7 @@ export class TwitchConnector implements Connector {
     const c = this.config();
     const token = this.cfg.secret('twitch', 'access');
     if (!token) throw new TwitchError(401, 'Twitch non autorizzato');
-    const res = await fetch(`${this.ep.api}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'client-id': c.clientId, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+    const res = await this.fx(`${this.ep.api}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'client-id': c.clientId, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
     if (res.status === 401 && !retried && (await this.refresh())) return this.helix<T>(method, path, body, true);
     if (res.status === 429) throw new TwitchError(429, 'Limite di richieste Twitch raggiunto');
     const text = await res.text();
@@ -294,7 +308,7 @@ export class TwitchConnector implements Connector {
   private async validate(): Promise<void> {
     const t = this.cfg.secret('twitch', 'access');
     if (!t) return;
-    const res = await fetch(`${this.ep.id}/oauth2/validate`, { headers: { authorization: `OAuth ${t}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    const res = await this.fx(`${this.ep.id}/oauth2/validate`, { headers: { authorization: `OAuth ${t}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
     if (res?.status === 401 && !(await this.refresh())) this.ctx?.setStatus('needs_auth', 'Autorizzazione scaduta o revocata: ricollega Twitch');
   }
 

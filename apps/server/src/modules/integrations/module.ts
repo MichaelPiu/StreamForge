@@ -25,21 +25,23 @@ class BridgeConnector implements Connector {
   start(ctx: ConnectorContext) {
     this.ctx = ctx;
     ctx.setStatus('disconnected', 'Apri la pagina Desktop Bridge sul PC');
-    this.timer = setInterval(() => {
-      if (this.lastSeen && Date.now() - this.lastSeen > 45_000) {
-        this.lastSeen = 0;
-        ctx.setStatus('disconnected', 'Pagina Desktop Bridge chiusa');
-      }
-    }, 15_000);
-    this.timer.unref();
   }
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
   }
+  /** Ogni heartbeat riarma un solo timeout: senza pagina Bridge aperta non c'è alcun timer. */
   heartbeat(features: string[]) {
     const was = this.lastSeen;
     this.lastSeen = Date.now();
     this.features = features;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.lastSeen = 0;
+      this.ctx?.setStatus('disconnected', 'Pagina Desktop Bridge chiusa');
+    }, 45_000);
+    this.timer.unref();
     if (!was) this.ctx?.setStatus('connected', features.length ? `Funzioni: ${features.join(', ')}` : null);
   }
   info() {
@@ -67,9 +69,10 @@ function endpointsFromEnv(): typeof TWITCH_ENDPOINTS {
   return { id: e.SF_TEST_TWITCH_ID_URL ?? TWITCH_ENDPOINTS.id, api: e.SF_TEST_TWITCH_API_URL ?? TWITCH_ENDPOINTS.api, eventsub: e.SF_TEST_TWITCH_EVENTSUB_URL ?? TWITCH_ENDPOINTS.eventsub };
 }
 
-export function integrationsModule(ctx: AppContext): IntegrationsModule {
+export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twitch' | 'obs' | 'bridge') => boolean } = {}): IntegrationsModule {
+  const on = opts.enabled ?? (() => true);
   const config = new IntegrationConfigStore(ctx.db, ctx.keys);
-  const twitch = new TwitchConnector(config, endpointsFromEnv());
+  const twitch = new TwitchConnector(config, endpointsFromEnv(), ctx.outbound);
   const obs = new ObsConnector(config);
   const bridge = new BridgeConnector();
   bridge.send = (command) => ctx.adminHub.broadcast({ type: 'bridge', command });
@@ -85,9 +88,14 @@ export function integrationsModule(ctx: AppContext): IntegrationsModule {
 
     init() {
       const { app, guards, integrations } = ctx;
-      integrations.register(twitch);
-      integrations.register(obs);
-      integrations.register(bridge);
+      // Un'integrazione disattivata non viene registrata: nessun avvio, nessuna connessione, nessun timer.
+      // Le sue rotte rispondono 404 (filtro per prefisso in app.ts).
+      if (on('twitch')) integrations.register(twitch);
+      else integrations.markDisabled('twitch', 'Twitch');
+      if (on('obs')) integrations.register(obs);
+      else integrations.markDisabled('obs', 'OBS Studio');
+      if (on('bridge')) integrations.register(bridge);
+      else integrations.markDisabled('bridge', 'Desktop Bridge');
       integrations.onStatus((dto) => ctx.adminHub.broadcast({ type: 'integration', integration: dto }));
       const audit = (req: { session: { user: { id: string } } | null; ip: string }, action: string) => ctx.audit.record({ actorType: 'user', actorId: req.session?.user.id ?? null, action, ip: req.ip });
       const tw = (e: unknown): never => {

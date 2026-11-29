@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { OutboundHttp, isNonPublicAddress } from '../../core/net/outbound.ts';
 import { BreakSignal, weightedPick, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
 import { stringify } from './vars.ts';
 import type { SubActionNode } from '@streamforge/shared';
@@ -19,7 +18,8 @@ export interface CoreOptions {
   /** Permette richieste HTTP verso la rete locale (disattivato di default: SSRF). */
   allowPrivateNetwork: () => boolean;
   broadcastWs: (name: string, data: unknown) => void;
-  fetchImpl?: typeof fetch;
+  /** Client HTTP in uscita comune (protezione SSRF nella connessione, limiti, timeout). */
+  outbound?: OutboundHttp;
 }
 
 function setArg(ctx: RunCtx, name: unknown, value: unknown) {
@@ -42,34 +42,13 @@ export function safeFilePath(base: string, rel: string): string {
   return p;
 }
 
-const PRIVATE_V4 = [/^10\./, /^127\./, /^0\./, /^169\.254\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^22[4-9]\./, /^2[3-5]\d\./];
-export function isPrivateAddress(ip: string): boolean {
-  if (isIP(ip) === 4) return PRIVATE_V4.some((r) => r.test(ip));
-  const v = ip.toLowerCase();
-  if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
-  return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80') || v.startsWith('ff');
-}
-
-export async function assertPublicUrl(raw: string, allowPrivate: boolean): Promise<URL> {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new Error('URL non valido');
-  }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('Sono ammessi solo URL http e https');
-  if (u.username || u.password) throw new Error('Credenziali nell’URL non ammesse');
-  if (allowPrivate) return u;
-  const host = u.hostname.replace(/^\[|\]$/g, '');
-  const addrs = isIP(host) ? [host] : (await lookup(host, { all: true })).map((a) => a.address);
-  if (!addrs.length || addrs.some(isPrivateAddress)) throw new Error('Indirizzo della rete locale bloccato (attivalo nelle impostazioni delle automazioni se necessario)');
-  return u;
-}
+/** Compatibilità: la verifica degli indirizzi ora sta in core/net/outbound.ts. */
+export const isPrivateAddress = isNonPublicAddress;
 
 export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions): void {
   const r = (t: string, h: (ctx: RunCtx, p: Record<string, unknown>, node: SubActionNode) => Promise<Flow> | Flow) => engine.register(t, h);
   const store = engine.store;
-  const fetchImpl = o.fetchImpl ?? fetch;
+  const outbound = o.outbound ?? new OutboundHttp();
 
   // --- Logica -----------------------------------------------------------------
   r('logic.if', async (ctx, p, node) => (engine.evalCondition(ctx, p) ? ctx.exec(node.children) : ctx.exec(node.elseChildren)));
@@ -320,7 +299,6 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
 
   // --- Rete ----------------------------------------------------------------------
   r('net.fetch', async (ctx, p) => {
-    const url = await assertPublicUrl(ctx.sub(p.url), o.allowPrivateNetwork());
     const method = String(p.method ?? 'GET').toUpperCase();
     let headers: Record<string, string> = {};
     const rawH = ctx.sub(p.headers).trim();
@@ -331,8 +309,15 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
         throw new Error('Header JSON non validi');
       }
     }
-    const res = await fetchImpl(url, { method, headers: { 'user-agent': 'StreamForge', ...headers }, body: ['GET', 'HEAD'].includes(method) ? undefined : ctx.sub(p.body), redirect: 'manual', signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]) });
-    const text = (await res.text()).slice(0, 256 * 1024);
+    const url = ctx.sub(p.url);
+    let res;
+    try {
+      res = await outbound.request({ url, method, headers, body: ['GET', 'HEAD'].includes(method) ? null : ctx.sub(p.body), policy: o.allowPrivateNetwork() ? 'lan' : 'public', timeoutMs: 10_000, maxResponseBytes: 256 * 1024, signal: ctx.signal });
+    } catch (e) {
+      if (e instanceof Error && 'code' in e && (e as { code: string }).code === 'blocked') throw new Error(`${e.message} (attiva la rete locale nelle impostazioni delle automazioni se necessario)`, { cause: e });
+      throw e;
+    }
+    const text = res.text();
     const into = ctx.sub(p.into).trim() || 'response';
     let body: unknown = text;
     if (p.parseJson !== false) {
@@ -344,7 +329,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     }
     ctx.args.set(into, body);
     ctx.args.set(`${into}Status`, res.status);
-    if (res.status >= 400) ctx.log.push(`HTTP ${res.status} da ${url.host}`);
+    if (res.status >= 400) ctx.log.push(`HTTP ${res.status} da ${new URL(res.url).host}`);
   });
   r('net.discord', async (ctx, p) => {
     const url = ctx.sub(p.webhookUrl).trim();
@@ -352,7 +337,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     const body: Record<string, unknown> = { content: ctx.sub(p.content).slice(0, 2000), allowed_mentions: { parse: [] } };
     const username = ctx.sub(p.username).trim();
     if (username) body.username = username.slice(0, 80);
-    const res = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]) });
+    const res = await outbound.request({ url, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), policy: 'public', timeoutMs: 10_000, maxResponseBytes: 64 * 1024, signal: ctx.signal });
     if (!res.ok) throw new Error(`Discord ha risposto HTTP ${res.status}`);
   });
   r('net.websocket_broadcast', (ctx, p) => {

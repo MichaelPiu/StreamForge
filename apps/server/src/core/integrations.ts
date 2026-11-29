@@ -54,6 +54,8 @@ export class IntegrationRegistry {
   private readonly log: Logger;
   private readonly bus: EventBus;
   private statusListener: ((dto: IntegrationDto) => void) | null = null;
+  /** Integrazioni il cui modulo è disattivato: non registrate, con un messaggio chiaro per chi le invoca. */
+  private readonly disabled = new Map<string, string>();
 
   constructor(opts: { bus: EventBus; log: Logger }) {
     this.bus = opts.bus;
@@ -65,6 +67,15 @@ export class IntegrationRegistry {
     if (!ID_RE.test(id)) throw new Error(`Id integrazione non valido: ${id}`);
     if (this.entries.has(id)) throw new Error(`Integrazione già registrata: ${id}`);
     this.entries.set(id, { connector, status: 'disconnected', detail: null });
+  }
+
+  /** Il modulo dell'integrazione è disattivato: nessun connettore, nessuna connessione. */
+  markDisabled(id: string, title: string): void {
+    this.disabled.set(id, title);
+  }
+
+  isDisabled(id: string): boolean {
+    return this.disabled.has(id);
   }
 
   onStatus(fn: (dto: IntegrationDto) => void): void {
@@ -131,6 +142,8 @@ export class IntegrationRegistry {
   /** Esegue un'azione su un'integrazione collegata. Errore chiaro se non è collegata o non la supporta. */
   async invoke(id: string, action: string, params: Record<string, unknown>): Promise<unknown> {
     const e = this.entries.get(id);
+    const off = this.disabled.get(id);
+    if (!e && off) throw new IntegrationUnavailableError(`Il modulo «${off}» è disattivato`);
     if (!e) throw new IntegrationUnavailableError(`Integrazione "${id}" non disponibile`);
     if (!e.connector.invoke || !e.connector.manifest.capabilities.includes(`actions:${action}`)) throw new IntegrationUnavailableError(`${e.connector.manifest.name} non supporta "${action}"`);
     if (e.status !== 'connected' && e.status !== 'degraded') throw new IntegrationUnavailableError(`${e.connector.manifest.name} non è collegato`);

@@ -33,7 +33,7 @@ export interface OverlaysModule extends AppModule {
 
 export function overlaysModule(ctx: AppContext): OverlaysModule {
   const service = new OverlayService(ctx.db, ctx.keys);
-  const gateway = new OverlayGateway(service, ctx.log);
+  const gateway = new OverlayGateway(service, ctx.log, ctx.scheduler);
   const studio = new StudioStore(ctx.db);
   let effectsHooks: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void } = { config: () => null, mixer: () => undefined, onAck: () => {} };
   const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer() });
@@ -54,7 +54,6 @@ export function overlaysModule(ctx: AppContext): OverlaysModule {
     aad: (id) => service.aad(id),
     onReset: () => service.revokeEverything(),
   });
-  let pruneTimer: NodeJS.Timeout | null = null;
 
   return {
     name: 'overlays',
@@ -174,12 +173,13 @@ export function overlaysModule(ctx: AppContext): OverlaysModule {
 
     start() {
       service.prune();
-      pruneTimer = setInterval(() => service.prune(), 3600_000);
-      pruneTimer.unref();
+      ctx.scheduler.every('overlays', 'prune', 3600_000, () => {
+        service.prune();
+      });
     },
 
     stop() {
-      if (pruneTimer) clearInterval(pruneTimer);
+      ctx.scheduler.cancelOwner('overlays');
       gateway.close();
     },
   };

@@ -1,5 +1,6 @@
 import type { EffectCommand, EffectDef, EffectJob, EffectsSettings, GifProviderId, SoundRef } from '@streamforge/shared';
 import { ulid } from '../../core/ids.ts';
+import { Lane, PriorityBacklog, type QueueManager } from '../../core/queue.ts';
 
 /**
  * GIF Queue Manager.
@@ -35,6 +36,8 @@ export interface QueueDeps {
   persist: (job: EffectJob) => void;
   onChange?: (job: EffectJob) => void;
   now?: () => number;
+  /** Queue Manager comune: la coda degli effetti è una sua lane (statistiche in Diagnostica). */
+  queues?: QueueManager;
 }
 
 const SAFETY_MS = 10_000;
@@ -42,8 +45,9 @@ const SAFETY_MS = 10_000;
 export class EffectQueue {
   private readonly d: QueueDeps;
   private readonly now: () => number;
-  private queue: EffectJob[] = [];
-  private playing = new Map<string, { job: EffectJob; timer: NodeJS.Timeout }>();
+  private readonly backlog: PriorityBacklog<EffectJob>;
+  private readonly lane: Lane<EffectJob>;
+  private playing = new Map<string, { job: EffectJob; timer: NodeJS.Timeout | null; done: () => void }>();
   private pendingApproval = new Map<string, EffectJob>();
   private lastStart = 0;
   private lastAccepted = -Infinity;
@@ -56,6 +60,27 @@ export class EffectQueue {
   constructor(d: QueueDeps) {
     this.d = d;
     this.now = d.now ?? Date.now;
+    this.backlog = new PriorityBacklog<EffectJob>({ maxSize: () => this.d.settings().maxQueue, overflow: () => this.d.settings().overflow, lane: () => this.lane });
+    const opts = {
+      backlog: this.backlog,
+      capacity: () => this.capacity(this.d.settings()),
+      paused: () => this.d.settings().paused,
+      canStart: (next: EffectJob, running: number) => {
+        const s = this.d.settings();
+        // Un effetto esclusivo in riproduzione blocca tutto il resto.
+        if ([...this.playing.values()].some((p) => p.job.effect.exclusive)) return false;
+        if (s.mode === 'chaos') {
+          const t = this.now();
+          this.startsLastMinute = this.startsLastMinute.filter((x) => t - x < 60_000);
+          if (this.startsLastMinute.length >= s.chaos.maxPerMinute) return false;
+        }
+        // L'esclusivo aspetta che lo schermo sia libero.
+        return !(next.effect.exclusive && running > 0);
+      },
+      stopAfter: (j: EffectJob) => j.effect.exclusive,
+      start: (j: EffectJob, done: () => void) => this.start(j, this.d.settings(), done),
+    };
+    this.lane = d.queues ? d.queues.lane('effects', opts) : new Lane('effects', opts);
   }
 
   private update(job: EffectJob, patch: Partial<EffectJob>) {
@@ -143,24 +168,18 @@ export class EffectQueue {
     return this.admit(job, s);
   }
 
-  private admit(job: EffectJob, s: EffectsSettings): EnqueueResult {
-    if (this.queue.length >= s.maxQueue) {
-      const lowest = [...this.queue].sort((a, b) => a.priority - b.priority || b.queuedAt - a.queuedAt)[0];
-      if (s.overflow === 'replace-lowest' && lowest && lowest.priority < job.priority) {
-        this.queue = this.queue.filter((x) => x !== lowest);
-        this.update(lowest, { status: 'dropped', reason: 'Sostituito da un effetto più prioritario', finishedAt: this.now() });
-      } else {
-        job.status = 'dropped';
-        job.reason = 'Coda piena';
-        job.finishedAt = this.now();
-        this.d.persist(job);
-        this.d.onChange?.(job);
-        return { ok: false, reason: 'Coda piena', job };
-      }
-    }
+  private admit(job: EffectJob, _s: EffectsSettings): EnqueueResult {
     job.status = 'queued';
-    this.queue.push(job);
-    this.queue.sort((a, b) => b.priority - a.priority || a.queuedAt - b.queuedAt);
+    const r = this.backlog.admit(job);
+    if (!r.ok) {
+      job.status = 'dropped';
+      job.reason = 'Coda piena';
+      job.finishedAt = this.now();
+      this.d.persist(job);
+      this.d.onChange?.(job);
+      return { ok: false, reason: 'Coda piena', job };
+    }
+    if (r.displaced) this.update(r.displaced, { status: 'dropped', reason: 'Sostituito da un effetto più prioritario', finishedAt: this.now() });
     this.d.persist(job);
     this.d.onChange?.(job);
     this.pump();
@@ -192,24 +211,10 @@ export class EffectQueue {
   }
 
   pump(): void {
-    const s = this.d.settings();
-    if (s.paused) return;
-    const t = this.now();
-    this.startsLastMinute = this.startsLastMinute.filter((x) => t - x < 60_000);
-    // Un effetto esclusivo in riproduzione blocca tutto il resto.
-    if ([...this.playing.values()].some((p) => p.job.effect.exclusive)) return;
-    while (this.queue.length && this.playing.size < this.capacity(s)) {
-      if (s.mode === 'chaos' && this.startsLastMinute.length >= s.chaos.maxPerMinute) break;
-      const next = this.queue[0]!;
-      // L'esclusivo aspetta che lo schermo sia libero.
-      if (next.effect.exclusive && this.playing.size > 0) break;
-      this.queue.shift();
-      this.start(next, s);
-      if (next.effect.exclusive) break;
-    }
+    this.lane.pump();
   }
 
-  private start(job: EffectJob, s: EffectsSettings) {
+  private start(job: EffectJob, s: EffectsSettings, done: () => void) {
     const t = this.now();
     this.lastStart = t;
     this.startsLastMinute.push(t);
@@ -219,11 +224,12 @@ export class EffectQueue {
     const clients = this.d.deliver(cmd, job);
     if (clients === 0) {
       this.update(job, { status: 'dropped', reason: 'Nessun overlay Interactive GIF & Sound collegato', finishedAt: t });
+      done();
       return;
     }
     const timer = setTimeout(() => this.complete(job.id, 'done', 'Fine per timeout di sicurezza'), Math.min(job.effect.durationMs, s.maxDurationMs) + SAFETY_MS);
     timer.unref();
-    this.playing.set(job.id, { job, timer });
+    this.playing.set(job.id, { job, timer, done });
     this.d.persist(job);
     this.d.onChange?.(job);
   }
@@ -232,10 +238,10 @@ export class EffectQueue {
   complete(id: string, status: 'done' | 'skipped' | 'failed', reason: string | null = null): boolean {
     const p = this.playing.get(id);
     if (!p) return false;
-    clearTimeout(p.timer);
+    if (p.timer) clearTimeout(p.timer);
     this.playing.delete(id);
     this.update(p.job, { status, reason, finishedAt: this.now() });
-    setImmediate(() => this.pump());
+    p.done();
     return true;
   }
 
@@ -257,36 +263,33 @@ export class EffectQueue {
   }
 
   clear(): number {
-    const n = this.queue.length;
-    for (const j of this.queue) this.update(j, { status: 'dropped', reason: 'Coda svuotata', finishedAt: this.now() });
-    this.queue = [];
-    return n;
+    const all = this.backlog.drain();
+    for (const j of all) this.update(j, { status: 'dropped', reason: 'Coda svuotata', finishedAt: this.now() });
+    return all.length;
   }
 
   remove(id: string): boolean {
-    const j = this.queue.find((x) => x.id === id);
+    const j = this.backlog.remove((x) => x.id === id);
     if (!j) return false;
-    this.queue = this.queue.filter((x) => x !== j);
     this.update(j, { status: 'dropped', reason: 'Rimosso dalla coda', finishedAt: this.now() });
     return true;
   }
 
   setPriority(id: string, priority: number): boolean {
-    const j = this.queue.find((x) => x.id === id);
+    const j = this.backlog.reprioritize((x) => x.id === id, Math.min(Math.max(Math.round(priority), 0), 100));
     if (!j) return false;
-    j.priority = Math.min(Math.max(Math.round(priority), 0), 100);
-    this.queue.sort((a, b) => b.priority - a.priority || a.queuedAt - b.queuedAt);
     this.d.persist(j);
     return true;
   }
 
   snapshot(): { queued: EffectJob[]; playing: EffectJob[]; pendingApproval: EffectJob[] } {
-    return { queued: [...this.queue], playing: [...this.playing.values()].map((p) => p.job), pendingApproval: [...this.pendingApproval.values()] };
+    return { queued: this.backlog.list(), playing: [...this.playing.values()].map((p) => p.job), pendingApproval: [...this.pendingApproval.values()] };
   }
 
   dispose(): void {
-    for (const p of this.playing.values()) clearTimeout(p.timer);
+    for (const p of this.playing.values()) if (p.timer) clearTimeout(p.timer);
     this.playing.clear();
-    this.queue = [];
+    this.backlog.drain();
+    this.lane.dispose();
   }
 }

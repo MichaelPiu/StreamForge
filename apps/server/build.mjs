@@ -1,4 +1,4 @@
-// Bundle del server in un unico file ESM. Le dipendenze npm restano esterne
+// Bundle del server in ESM (main.js + chunk dei moduli opzionali). Le dipendenze npm restano esterne
 // (installate nell'immagine); il pacchetto workspace @streamforge/shared viene incluso.
 import { build } from 'esbuild';
 import { readFileSync } from 'node:fs';
@@ -6,9 +6,17 @@ import { readFileSync } from 'node:fs';
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const external = Object.keys(pkg.dependencies).filter((d) => !d.startsWith('@streamforge/'));
 
+// I moduli opzionali (import dinamico in app.ts) diventano chunk separati: il codice di un
+// modulo disattivato non viene caricato in memoria.
+import { rmSync as rmChunks } from 'node:fs';
+rmChunks(new URL('./dist/chunks/', import.meta.url), { recursive: true, force: true });
+
 await build({
   entryPoints: ['src/main.ts'],
-  outfile: 'dist/main.js',
+  outdir: 'dist',
+  entryNames: '[name]',
+  chunkNames: 'chunks/[name]-[hash]',
+  splitting: true,
   bundle: true,
   platform: 'node',
   format: 'esm',

@@ -30,6 +30,7 @@ export class ModuleHost {
   add(m: AppModule): this {
     if (this.modules.has(m.name)) throw new Error(`Modulo già registrato: ${m.name}`);
     this.modules.set(m.name, m);
+    this.order = []; // un modulo aggiunto dopo resolveOrder() (moduli opzionali caricati dopo le migrazioni)
     return this;
   }
 
@@ -58,7 +59,7 @@ export class ModuleHost {
   }
 
   async init(): Promise<void> {
-    for (const m of this.order.length ? this.order : this.resolveOrder()) await m.init?.();
+    for (const m of this.resolveOrder()) await m.init?.();
   }
 
   async start(): Promise<void> {

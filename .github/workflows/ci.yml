@@ -134,7 +134,13 @@ jobs:
         run: node scripts/measure.mjs | tee measure-linux-${{ matrix.arch }}.json
       - name: Nessun evento perso
         run: node -e 'const o=require("./measure-linux-${{ matrix.arch }}.json"); if(!o.final.ok||!o.recovery.ok||o.bursts.some(b=>!b.check.ok)) process.exit(1)'
+      - name: Moduli (RAM per modulo, compiti a riposo) e soak di 10 minuti (perdite di memoria, eventi persi)
+        env:
+          SF_SOAK_MIN: '10'
+        run: node scripts/measure-modules.mjs | tee modules-linux-${{ matrix.arch }}.json
       - uses: actions/upload-artifact@v7
         with:
           name: measure-linux-${{ matrix.arch }}
-          path: measure-linux-${{ matrix.arch }}.json
+          path: |
+            measure-linux-${{ matrix.arch }}.json
+            modules-linux-${{ matrix.arch }}.json

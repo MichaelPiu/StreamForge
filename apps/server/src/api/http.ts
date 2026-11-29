@@ -4,6 +4,8 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import { KeysLockedError } from '../core/security/keys.ts';
+import { roleCan, type Capability } from '@streamforge/shared';
+import { FALLBACK_CAPABILITY, capabilityFor } from '../core/permissions.ts';
 import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Config } from '../core/config.ts';
@@ -47,11 +49,25 @@ export function originAllowed(req: FastifyRequest, extra: string[]): boolean {
   }
 }
 
+const ROUTES = new WeakMap<object, { method: string; url: string }[]>();
+export function registeredRoutes(app: object): { method: string; url: string }[] {
+  return ROUTES.get(app) ?? [];
+}
+
 export interface Guards {
   /** Richiede una sessione valida. */
   auth: (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
   /** Richiede sessione + token CSRF + origine ammessa: per tutte le richieste che modificano stato. */
   mutate: (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
+  /** Richiede esplicitamente una capability (oltre alla regola per prefisso applicata da auth/mutate). */
+  can: (cap: Capability) => (req: FastifyRequest, reply: FastifyReply) => Promise<void>;
+}
+
+/** Ruolo della sessione → capability richiesta dalla rotta (core/permissions.ts). Rotte non descritte: solo il proprietario. */
+function authorize(req: FastifyRequest): void {
+  const url = req.routeOptions?.url ?? req.url.split('?')[0] ?? '';
+  const cap = capabilityFor(req.method, url) ?? FALLBACK_CAPABILITY;
+  if (!roleCan(req.session!.user.role, cap)) throw new HttpError(403, 'forbidden', `Il tuo ruolo non ha il permesso ${cap}`);
 }
 
 export async function createHttp(opts: { config: Config; log: Logger; auth: AuthService }): Promise<{ app: App; guards: Guards }> {
@@ -69,6 +85,12 @@ export async function createHttp(opts: { config: Config; log: Logger; auth: Auth
   }).withTypeProvider<TypeBoxTypeProvider>() as unknown as App;
 
   app.decorateRequest('session', null);
+  // Elenco delle rotte registrate: un test verifica che ogni rotta /api/v1 abbia una capability esplicita.
+  const routes: { method: string; url: string }[] = [];
+  app.addHook('onRoute', (r) => {
+    for (const m of [r.method].flat()) routes.push({ method: String(m), url: r.url });
+  });
+  ROUTES.set(app, routes);
 
   await app.register(cookie);
   await app.register(helmet, {
@@ -128,12 +150,18 @@ export async function createHttp(opts: { config: Config; log: Logger; auth: Auth
   const guards: Guards = {
     auth: async (req) => {
       if (!req.session) throw new HttpError(401, 'unauthenticated', 'Accesso richiesto');
+      authorize(req);
     },
     mutate: async (req) => {
       if (!req.session) throw new HttpError(401, 'unauthenticated', 'Accesso richiesto');
       if (!originAllowed(req, config.extraOrigins)) throw new HttpError(403, 'bad_origin', 'Origine della richiesta non ammessa');
       const header = req.headers['x-csrf-token'];
       if (!auth.checkCsrf(req.session, typeof header === 'string' ? header : undefined)) throw new HttpError(403, 'csrf', 'Token CSRF mancante o non valido');
+      authorize(req);
+    },
+    can: (cap) => async (req) => {
+      if (!req.session) throw new HttpError(401, 'unauthenticated', 'Accesso richiesto');
+      if (!roleCan(req.session.user.role, cap)) throw new HttpError(403, 'forbidden', `Il tuo ruolo non ha il permesso ${cap}`);
     },
   };
 

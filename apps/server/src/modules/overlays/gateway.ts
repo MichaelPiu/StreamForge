@@ -6,6 +6,7 @@ import {
   type OverlayPayload,
   type OverlayServerMessage,
 } from '@streamforge/shared';
+import type { Scheduler } from '../../core/scheduler.ts';
 import type { Logger } from '../../core/logger.ts';
 import type { OverlayService, StoredMessage } from './service.ts';
 
@@ -35,7 +36,8 @@ interface Client {
 export class OverlayGateway {
   private readonly clients = new Map<string, Set<Client>>();
   private readonly connectsByIp = new Map<string, number[]>();
-  private readonly pingTimer: NodeJS.Timeout;
+  private pingTask: { cancel(): void } | null = null;
+  private readonly scheduler: Scheduler | null;
   private readonly log: Logger;
   onClientsChange: ((overlayId: string, clients: number) => void) | null = null;
   /** Dopo il welcome e il replay: messaggi di configurazione/stato per il nuovo client. */
@@ -45,11 +47,26 @@ export class OverlayGateway {
 
   private readonly overlays: OverlayService;
 
-  constructor(overlays: OverlayService, log: Logger) {
+  constructor(overlays: OverlayService, log: Logger, scheduler?: Scheduler) {
     this.overlays = overlays;
     this.log = log.child({ module: 'overlay-gateway' });
-    this.pingTimer = setInterval(() => this.ping(), PING_INTERVAL_MS);
-    this.pingTimer.unref();
+    this.scheduler = scheduler ?? null;
+  }
+
+  /** Ping periodico solo con almeno una sorgente collegata: senza overlay aperti nessun timer. */
+  private syncPing(): void {
+    const any = this.clients.size > 0;
+    if (any && !this.pingTask) {
+      if (this.scheduler) this.pingTask = this.scheduler.every('overlay-gateway', 'ping', PING_INTERVAL_MS, () => this.ping());
+      else {
+        const t = setInterval(() => this.ping(), PING_INTERVAL_MS);
+        t.unref();
+        this.pingTask = { cancel: () => clearInterval(t) };
+      }
+    } else if (!any && this.pingTask) {
+      this.pingTask.cancel();
+      this.pingTask = null;
+    }
   }
 
   private send(ws: WebSocket, msg: OverlayServerMessage) {
@@ -132,6 +149,7 @@ export class OverlayGateway {
     const client: Client = { ws, overlayId: overlay.id, alive: true };
     set.add(client);
     this.clients.set(overlay.id, set);
+    this.syncPing();
 
     const current = this.overlays.currentSeq(overlay.id);
     const lastSeq = typeof msg.lastSeq === 'number' && msg.lastSeq >= 0 && msg.lastSeq <= current ? msg.lastSeq : null;
@@ -159,6 +177,7 @@ export class OverlayGateway {
     if (!set) return;
     set.delete(c);
     if (!set.size) this.clients.delete(c.overlayId);
+    this.syncPing();
     this.onClientsChange?.(c.overlayId, set.size);
   }
 
@@ -218,7 +237,8 @@ export class OverlayGateway {
   }
 
   close(): void {
-    clearInterval(this.pingTimer);
+    this.pingTask?.cancel();
+    this.pingTask = null;
     for (const set of this.clients.values()) for (const c of set) c.ws.close(OVERLAY_CLOSE.shutdown, 'shutdown');
     this.clients.clear();
   }

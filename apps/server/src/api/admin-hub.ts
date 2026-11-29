@@ -2,6 +2,7 @@ import type { WebSocket } from 'ws';
 import type { AdminServerMessage } from '@streamforge/shared';
 import type { Config } from '../core/config.ts';
 import { type App, originAllowed } from './http.ts';
+import type { Scheduler, TaskHandle } from '../core/scheduler.ts';
 
 /**
  * WebSocket della dashboard: aggiornamenti live (eventi, client overlay, code).
@@ -10,15 +11,41 @@ import { type App, originAllowed } from './http.ts';
  */
 export class AdminHub {
   private readonly sockets = new Map<WebSocket, string>();
-  private readonly timer: NodeJS.Timeout;
+  private readonly scheduler: Scheduler | null;
+  private sweepTask: TaskHandle | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private readonly listeners = new Set<(clients: number) => void>();
 
   /** @param sessionAlive verifica periodica: una sessione chiusa (logout, revoca) perde subito anche il canale live. */
   private readonly sessionAlive: (sessionId: string) => boolean;
 
-  constructor(sessionAlive: (sessionId: string) => boolean) {
+  /** Il controllo periodico (sessione ancora valida, ping) è attivo solo con almeno una dashboard collegata. */
+  constructor(sessionAlive: (sessionId: string) => boolean, scheduler?: Scheduler) {
     this.sessionAlive = sessionAlive;
-    this.timer = setInterval(() => this.sweep(), 25_000);
-    this.timer.unref();
+    this.scheduler = scheduler ?? null;
+  }
+
+  /** Notifica quando il numero di dashboard collegate passa da 0 a >0 o viceversa. */
+  onClients(fn: (clients: number) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private changed(): void {
+    const n = this.sockets.size;
+    if (n > 0 && !this.sweepTask && !this.timer) {
+      if (this.scheduler) this.sweepTask = this.scheduler.every('admin-hub', 'sweep', 25_000, () => this.sweep());
+      else {
+        this.timer = setInterval(() => this.sweep(), 25_000);
+        this.timer.unref();
+      }
+    } else if (n === 0) {
+      this.sweepTask?.cancel();
+      this.sweepTask = null;
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+    }
+    for (const fn of this.listeners) fn(n);
   }
 
   private sweep(): void {
@@ -45,7 +72,11 @@ export class AdminHub {
       },
       (socket, req) => {
         this.sockets.set(socket, req.session!.id);
-        socket.on('close', () => this.sockets.delete(socket));
+        this.changed();
+        socket.on('close', () => {
+          this.sockets.delete(socket);
+          this.changed();
+        });
         socket.on('message', () => {
           /* nessun comando via WebSocket */
         });
@@ -59,9 +90,13 @@ export class AdminHub {
   }
 
   close(): void {
-    clearInterval(this.timer);
+    this.sweepTask?.cancel();
+    this.sweepTask = null;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
     for (const s of this.sockets.keys()) s.close(1001, 'shutdown');
     this.sockets.clear();
+    this.listeners.clear();
   }
 
   get size(): number {

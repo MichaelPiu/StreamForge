@@ -31,7 +31,7 @@ export interface AutomationModule extends AppModule {
 
 export function automationModule(ctx: AppContext): AutomationModule {
   const store = new AutomationStore(ctx.db);
-  const engine = new AutomationEngine({ store, bus: ctx.bus, log: ctx.log, onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined } }) });
+  const engine = new AutomationEngine({ store, bus: ctx.bus, log: ctx.log, queues: ctx.queues, onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined } }) });
   let wsBroadcast: (name: string, data: unknown) => void = () => {};
   let sessionStart = Date.now();
   const bootId = ulid();
@@ -52,6 +52,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
     filesDir: filesDirOf(ctx.config.dataDir),
     allowPrivateNetwork: () => store.getGlobal('__settings.allowPrivateNetwork') === true,
     broadcastWs: (name, data) => wsBroadcast(name, data),
+    outbound: ctx.outbound,
   });
 
   /** Risposta in chat sulla piattaforma d'origine, se l'integrazione è collegata. */
@@ -243,9 +244,14 @@ export function automationModule(ctx: AppContext): AutomationModule {
       app.put('/api/v1/automation/schedules/:id', { preHandler: guards.mutate, schema: { ...IdParams, body: Any } }, async (req) => {
         const s = cleanSchedule({ ...(req.body as object), id: (req.params as { id: string }).id });
         store.saveSchedule(s);
+        scheduler.reload();
         return s;
       });
-      app.delete('/api/v1/automation/schedules/:id', { preHandler: guards.mutate, schema: IdParams }, async (req) => ({ ok: store.deleteSchedule((req.params as { id: string }).id) }));
+      app.delete('/api/v1/automation/schedules/:id', { preHandler: guards.mutate, schema: IdParams }, async (req) => {
+        const ok = store.deleteSchedule((req.params as { id: string }).id);
+        scheduler.reload();
+        return { ok };
+      });
 
       // --- Variabili, contatori, citazioni, gruppi, punti ------------------------
       app.get('/api/v1/automation/globals', { preHandler: guards.auth }, async () => ({ persisted: store.globals().filter((g) => !g.name.startsWith('__')), temporary: engine.tempGlobalList(), userVars: store.userVars() }));

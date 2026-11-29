@@ -71,7 +71,6 @@ export class Scheduler {
   start(): void {
     this.running = true;
     this.reload();
-    this.tickCron();
   }
 
   stop(): void {
@@ -79,6 +78,7 @@ export class Scheduler {
     for (const t of this.timers.values()) if (t.handle) clearTimeout(t.handle);
     this.timers.clear();
     if (this.cronTimer) clearTimeout(this.cronTimer);
+    this.cronTimer = null;
   }
 
   /** Riprogramma i timer dopo una modifica (mantiene i contatori di righe). */
@@ -92,6 +92,31 @@ export class Scheduler {
       }
     }
     for (const d of defs) if (d.enabled && !this.timers.has(d.id)) this.arm(d);
+    this.syncCron();
+  }
+
+  /** Il controllo del cron gira (una volta al minuto) solo se esiste almeno una pianificazione attiva. */
+  private syncCron(): void {
+    const any = this.deps.schedules().some((s) => s.enabled);
+    if (any && !this.cronTimer) this.armCron();
+    else if (!any && this.cronTimer) {
+      clearTimeout(this.cronTimer);
+      this.cronTimer = null;
+    }
+  }
+
+  private armCron(): void {
+    const now = Date.now();
+    this.cronTimer = setTimeout(() => {
+      this.cronTimer = null;
+      this.tickCron();
+    }, 60_000 - (now % 60_000) + 50);
+    this.cronTimer.unref();
+  }
+
+  /** True se il controllo del cron è armato (test). */
+  get cronArmed(): boolean {
+    return this.cronTimer !== null;
   }
 
   private arm(d: TimerDef): void {
@@ -150,7 +175,6 @@ export class Scheduler {
         if (match?.(now)) this.deps.fire('schedule', s.id, s.name, minute * 60_000);
       }
     }
-    this.cronTimer = setTimeout(() => this.tickCron(), 60_000 - (now.getTime() % 60_000) + 50);
-    this.cronTimer.unref();
+    if (this.deps.schedules().some((s) => s.enabled)) this.armCron();
   }
 }

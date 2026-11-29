@@ -1,3 +1,4 @@
+import { effectsKeyAad as keyAad } from './static.ts';
 import { Type } from 'typebox';
 import { checkQuery } from '@streamforge/overlay-runtime/providers';
 import {
@@ -95,20 +96,12 @@ export function cleanEffect(raw: unknown, id?: string): EffectDef {
   });
 }
 
-const keyAad = (id: string) => `effect_provider_keys:value:${id}`;
 
 export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule; automation: AutomationModule }): EffectsModule {
   const store = new EffectsStore(ctx.db);
   const { overlays, automation } = deps;
 
-  ctx.keys.registerField({
-    name: 'chiave API GIF',
-    table: 'effect_provider_keys',
-    idColumn: 'id',
-    column: 'value_enc',
-    aad: keyAad,
-    onReset: () => ctx.db.run('DELETE FROM effect_provider_keys').changes,
-  });
+  // Il campo cifrato delle chiavi GIF è registrato da static.ts anche con il modulo disattivato.
 
   const providerKey = (id: 'giphy' | 'tenor'): string | null => {
     const r = store.keyRow(id);
@@ -127,6 +120,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
   };
 
   const queue = new EffectQueue({
+    queues: ctx.queues,
     settings: () => store.settings(),
     persist: (j) => store.saveJob(j),
     onChange: (j) => {

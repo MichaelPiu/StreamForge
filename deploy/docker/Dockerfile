@@ -55,6 +55,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=build /prod/node_modules ./node_modules
 COPY --from=build /src/apps/server/dist/main.js /src/apps/server/dist/main.js.map ./
+COPY --from=build /src/apps/server/dist/chunks ./chunks
 COPY --from=build /src/apps/server/dist/public ./public
 # Prove eseguibili dentro il container (anche su Umbrel, via SSH): docker exec -e SF_PASSWORD=… <container> node smoke.mjs
 COPY --from=build /src/scripts/smoke.mjs /src/scripts/persistence-check.mjs ./

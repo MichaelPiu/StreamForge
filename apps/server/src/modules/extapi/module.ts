@@ -5,7 +5,7 @@ import type { FastifyRequest } from 'fastify';
 import type { StreamEvent } from '@streamforge/shared';
 import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
-import type { Migration } from '../../core/db/migrate.ts';
+import { EXTAPI_MIGRATIONS } from './migrations.ts';
 import { HttpError } from '../../api/http.ts';
 import { randomToken, ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
@@ -25,30 +25,7 @@ import type { AutomationModule } from '../automation/module.ts';
  *   POST /hooks/:token                            webhook in entrata (token per webhook)
  */
 
-export const EXTAPI_MIGRATIONS: Migration[] = [
-  {
-    id: 'extapi/0001_keys_hooks',
-    sql: `
-      CREATE TABLE api_keys (
-        id         TEXT PRIMARY KEY,
-        name       TEXT NOT NULL,
-        hash       TEXT NOT NULL,
-        scopes     TEXT NOT NULL CHECK (json_valid(scopes)),
-        created_at TEXT NOT NULL,
-        last_used  TEXT
-      );
-      CREATE TABLE webhooks (
-        id         TEXT PRIMARY KEY,
-        name       TEXT NOT NULL,
-        hash       TEXT NOT NULL UNIQUE,
-        hint       TEXT NOT NULL,
-        enabled    INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL,
-        last_used  TEXT
-      );
-    `,
-  },
-];
+export { EXTAPI_MIGRATIONS };
 
 export const API_SCOPES = ['actions:read', 'actions:run', 'events:read', 'events:write', 'globals:read', 'globals:write'] as const;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -62,6 +39,8 @@ interface KeyRow {
 export function extApiModule(ctx: AppContext, deps: { automation: AutomationModule }): AppModule {
   const { automation } = deps;
   const sockets = new Map<WebSocket, { key: KeyRow; events: Set<string> | null; alive: boolean }>();
+  let pingTask: { cancel(): void } | null = null;
+  let syncPing: () => void = () => {};
 
   const verify = (raw: string | undefined): KeyRow | null => {
     const m = /^sfk_([0-9A-Z]{26})_([A-Za-z0-9_-]{40,64})$/.exec(raw ?? '');
@@ -213,6 +192,7 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
             clearTimeout(authTimer);
             state = { key: k, events: null, alive: true };
             sockets.set(socket, state);
+            syncPing();
             send({ type: 'welcome', name: k.name, scopes: k.scopes, version: ctx.config.version });
             return;
           }
@@ -255,24 +235,34 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
         socket.on('close', () => {
           clearTimeout(authTimer);
           sockets.delete(socket);
+          syncPing();
         });
       });
-      const ping = setInterval(() => {
-        for (const [ws, s] of sockets) {
-          if (!s.alive) {
-            ws.terminate();
-            continue;
-          }
-          s.alive = false;
-          ws.ping();
+      // Ping dei client WebSocket: un solo compito nello Scheduler, attivo solo con client collegati.
+      syncPing = () => {
+        if (sockets.size && !pingTask)
+          pingTask = ctx.scheduler.every('extapi', 'ws-ping', 30_000, () => {
+            for (const [ws, s] of sockets) {
+              if (!s.alive) {
+                ws.terminate();
+                continue;
+              }
+              s.alive = false;
+              ws.ping();
+            }
+          });
+        else if (!sockets.size && pingTask) {
+          pingTask.cancel();
+          pingTask = null;
         }
-      }, 30_000);
-      ping.unref();
+      };
     },
 
     stop() {
       for (const ws of sockets.keys()) ws.close(1001, 'shutdown');
       sockets.clear();
+      ctx.scheduler.cancelOwner('extapi');
+      pingTask = null;
     },
   };
 }

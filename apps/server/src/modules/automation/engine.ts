@@ -2,6 +2,7 @@ import { TRIGGER_CATALOG, type ActionDef, type ActionRunDto, type StreamEvent, t
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
 import type { AutomationStore } from './store.ts';
+import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
 
 /**
@@ -45,6 +46,8 @@ const MAX_DEPTH = 8;
 const MAX_CHAIN = 16;
 const PARALLEL_LIMIT = 16;
 const HISTORY_MS = 7 * 86_400_000;
+/** Backpressure: oltre questo numero di esecuzioni in attesa in una coda, le nuove vengono registrate come fallite (mai perse in silenzio). */
+export const MAX_QUEUED_PER_QUEUE = 10_000;
 
 export function eventArgs(e: StreamEvent): Record<string, unknown> {
   const a: Record<string, unknown> = {
@@ -125,23 +128,29 @@ export function triggerTypesFor(e: StreamEvent): string[] {
   return TRIGGER_CATALOG.filter((d) => d.match && (d.match.platform === '*' ? !['system', 'obs', 'bridge', 'webhook'].includes(e.platform) || (e.platform === 'system' && e.test) : d.match.platform === e.platform) && (d.match.type === '*' || d.match.type === e.type)).map((d) => d.type);
 }
 
-interface QueueState {
-  running: number;
-}
-
 export interface EngineOptions {
   store: AutomationStore;
   bus: EventBus;
   log: Logger;
   onRun?: (run: ActionRunDto) => void;
+  /** Queue Manager comune: ogni coda delle azioni è una sua lane. */
+  queues?: QueueManager;
+  /** Backpressure per coda (predefinito MAX_QUEUED_PER_QUEUE). */
+  maxQueued?: number;
 }
+
+type RunRow = { id: string; action_id: string; args: string; attempt: number; source: string };
 
 export class AutomationEngine {
   readonly store: AutomationStore;
   readonly bus: EventBus;
   readonly log: Logger;
   private readonly handlers = new Map<string, SubActionHandler>();
-  private readonly queues = new Map<string, QueueState>();
+  private readonly lanes = new Map<string, Lane<RunRow>>();
+  private readonly queueDefs = new Map<string, { blocking: boolean; paused: boolean }>();
+  readonly queueManager: QueueManager;
+  /** Modificabile (test, o un'impostazione futura). */
+  maxQueued: number;
   private readonly tempGlobals = new Map<string, unknown>();
   private readonly controllers = new Map<string, AbortController>();
   private timer: NodeJS.Timeout | null = null;
@@ -157,6 +166,8 @@ export class AutomationEngine {
     this.bus = o.bus;
     this.log = o.log.child({ module: 'automation' });
     this.onRun = o.onRun ?? null;
+    this.queueManager = o.queues ?? new QueueManager();
+    this.maxQueued = o.maxQueued ?? MAX_QUEUED_PER_QUEUE;
   }
 
   // --- Registro sub-action ------------------------------------------------
@@ -169,6 +180,11 @@ export class AutomationEngine {
   }
   registeredTypes(): string[] {
     return [...this.handlers.keys()].sort();
+  }
+  private readonly unavailable: { prefix: string; reason: string }[] = [];
+  /** Sub-action di un modulo disattivato: restano nelle azioni salvate e falliscono con un messaggio chiaro. */
+  markUnavailable(prefix: string, reason: string): void {
+    this.unavailable.push({ prefix, reason });
   }
 
   // --- Globali (persistenti nel DB, temporanee in memoria) -----------------
@@ -213,7 +229,7 @@ export class AutomationEngine {
       if (!triggerMatches(t, e)) continue;
       const a = this.store.action(t.actionId);
       if (!a || !a.enabled) continue;
-      const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type } });
+      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type } });
       if (id) created++;
     }
     if (created) this.pump();
@@ -224,9 +240,24 @@ export class AutomationEngine {
   enqueue(actionId: string, args: Record<string, unknown>, source: string): string | null {
     const a = this.store.action(actionId);
     if (!a) return null;
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args });
+    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args });
     this.pump();
     return id;
+  }
+
+  /** Crea un'esecuzione in coda con backpressure: coda piena → esecuzione registrata come fallita. */
+  private createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown> }): string | null {
+    if (this.store.pendingCount(r.queueId) >= this.maxQueued) {
+      const id = this.store.createRun({ ...r, status: 'failed' });
+      if (id) {
+        this.store.finishRun(id, 'failed', { error: `Coda piena (${this.maxQueued} esecuzioni in attesa): esecuzione non accodata`, steps: 0, log: [] });
+        const lane = this.lanes.get(r.queueId);
+        if (lane) lane.counters.rejected++;
+        this.log.warn({ queue: r.queueId, action: r.actionName }, 'Coda delle azioni piena: esecuzione rifiutata');
+      }
+      return id;
+    }
+    return this.store.createRun(r);
   }
 
   // --- Queue manager ------------------------------------------------------
@@ -246,35 +277,68 @@ export class AutomationEngine {
   async stop(graceMs = 5000): Promise<void> {
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
+    for (const id of this.lanes.keys()) this.queueManager.remove(`automation:${id}`);
+    this.lanes.clear();
     for (const c of this.controllers.values()) c.abort(new Error('Arresto del server'));
     if (this.inflight.size) await Promise.race([Promise.allSettled([...this.inflight]), new Promise((r) => setTimeout(r, graceMs).unref())]);
+  }
+
+  /** Lane del Queue Manager per una coda: le esecuzioni in attesa restano in SQLite (backlog persistente). */
+  private laneFor(queueId: string): Lane<RunRow> {
+    let l = this.lanes.get(queueId);
+    if (l) return l;
+    let cached: RunRow | undefined;
+    const compute = (): RunRow | undefined => {
+      const q = this.queueDefs.get(queueId);
+      const t = Date.now();
+      if (!q) return undefined;
+      if (!q.paused) return this.store.nextQueued(queueId, t);
+      // In pausa partono solo le azioni "Always Run".
+      const always = this.store.actions().filter((a) => a.alwaysRun && a.queueId === queueId).map((a) => a.id);
+      return this.store.queuedAlwaysRun(queueId, t, always);
+    };
+    const backlog: Backlog<RunRow> = {
+      size: () => this.store.pendingCount(queueId),
+      peek: () => (cached ??= compute()),
+      take: () => {
+        const row = cached ?? compute();
+        cached = undefined;
+        if (row) this.store.markRunning(row.id);
+        return row;
+      },
+    };
+    l = this.queueManager.lane<RunRow>(`automation:${queueId}`, {
+      backlog,
+      trackDepth: false,
+      capacity: () => (this.queueDefs.get(queueId)?.blocking ? 1 : PARALLEL_LIMIT),
+      start: (row, done) => {
+        const p = this.execute(row.id, row.action_id, JSON.parse(row.args) as Record<string, unknown>, row.attempt).finally(() => {
+          this.inflight.delete(p);
+          done();
+          // Anche le esecuzioni ritardate (retry, not_before) vanno ripianificate.
+          setImmediate(() => this.pump());
+        });
+        this.inflight.add(p);
+      },
+    });
+    this.lanes.set(queueId, l);
+    return l;
   }
 
   pump(): void {
     if (!this.running || this.pumping) return;
     this.pumping = true;
     try {
-      const t = Date.now();
-      for (const q of this.store.queues()) {
-        const st = this.queues.get(q.id) ?? { running: 0 };
-        this.queues.set(q.id, st);
-        const cap = q.blocking ? 1 : PARALLEL_LIMIT;
-        while (st.running < cap) {
-          let row = q.paused ? undefined : this.store.nextQueued(q.id, t);
-          if (q.paused) {
-            const always = this.store.actions().filter((a) => a.alwaysRun && a.queueId === q.id).map((a) => a.id);
-            row = this.store.queuedAlwaysRun(q.id, t, always);
-          }
-          if (!row) break;
-          this.store.markRunning(row.id);
-          st.running++;
-          const p = this.execute(row.id, row.action_id, JSON.parse(row.args) as Record<string, unknown>, row.attempt).finally(() => {
-            st.running--;
-            this.inflight.delete(p);
-            setImmediate(() => this.pump());
-          });
-          this.inflight.add(p);
-        }
+      const defs = this.store.queues();
+      this.queueDefs.clear();
+      for (const q of defs) this.queueDefs.set(q.id, { blocking: q.blocking, paused: q.paused });
+      for (const [id] of this.lanes) if (!this.queueDefs.has(id)) {
+        this.queueManager.remove(`automation:${id}`);
+        this.lanes.delete(id);
+      }
+      for (const q of defs) {
+        if (!this.running) break;
+        this.laneFor(q.id).pump();
       }
       this.schedule();
     } catch (e) {
@@ -429,7 +493,10 @@ export class AutomationEngine {
     if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
     if (++ctx.steps > MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
     const h = this.handlers.get(node.type);
-    if (!h) throw new Error(`Sub-action sconosciuta o integrazione non disponibile: ${node.type}`);
+    if (!h) {
+      const off = this.unavailable.find((u) => node.type.startsWith(u.prefix));
+      throw new Error(off ? `${off.reason} (sub-action ${node.type})` : `Sub-action sconosciuta o integrazione non disponibile: ${node.type}`);
+    }
     try {
       return await h(ctx, node.params ?? {}, node);
     } catch (e) {

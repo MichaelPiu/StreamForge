@@ -6,6 +6,7 @@ export const APP_NAME = 'StreamForge';
 export * from './automation.ts';
 export * from './overlay-doc.ts';
 export * from './effects.ts';
+export * from './modules.ts';
 import type { OverlayDoc, OverlayState } from './overlay-doc.ts';
 import type { EffectCommand, EffectJob } from './effects.ts';
 import type { ActionRunDto } from './automation.ts';
@@ -174,6 +175,10 @@ export interface AuthStatus {
   setupRequired: boolean;
   authenticated: boolean;
   user: { id: string; username: string; role: string } | null;
+  /** Capability del ruolo dell'utente (vuoto se non autenticato). */
+  capabilities?: string[];
+  /** Moduli attivi (per mostrare solo le pagine disponibili). */
+  enabledModules?: string[];
   csrfToken: string | null;
   passwordFromEnvironment: boolean;
 }
@@ -217,6 +222,14 @@ export interface Diagnostics {
   db: { sizeMb: number; walMb: number; schemaVersion: number };
   deliveries: DeliveryStats;
   overlays: { clients: number };
+  /** Moduli attivi. */
+  modules?: string[];
+  /** Compiti periodici attivi nello Scheduler unico. */
+  tasks?: { owner: string; name: string; everyMs: number | null; dueInMs: number; runs: number }[];
+  /** Code del Queue Manager comune. */
+  queues?: { name: string; queued: number; running: number; capacity: number; paused: boolean; started: number; completed: number; rejected: number; displaced: number; maxQueued: number }[];
+  /** Richieste HTTP in uscita. */
+  outbound?: { requests: number; blocked: number; errors: number };
 }
 
 export interface LogEntry {

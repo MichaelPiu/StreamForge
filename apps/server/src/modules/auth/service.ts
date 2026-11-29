@@ -139,6 +139,49 @@ export class AuthService {
     return { id, username, role, passwordFromEnv: fromEnv };
   }
 
+  // --- Utenti aggiuntivi con ruolo (permessi granulari) ---------------------------------
+  listUsers(): { id: string; username: string; role: string; createdAt: string; sessions: number }[] {
+    return this.db.all<{ id: string; username: string; role: string; created_at: string; n: number }>(
+      'SELECT u.id, u.username, u.role, u.created_at, (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id) AS n FROM users u ORDER BY u.created_at',
+    ).map((r) => ({ id: r.id, username: r.username, role: r.role, createdAt: r.created_at, sessions: r.n }));
+  }
+
+  /** Crea un amministratore o un moderatore. Il proprietario resta uno solo. */
+  async addUser(username: string, password: string, role: 'admin' | 'moderator', actorId: string): Promise<AuthUser> {
+    if (role !== 'admin' && role !== 'moderator') throw new AuthError('invalid_input', 'Ruolo non valido');
+    if (this.db.get('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE', [username])) throw new AuthError('invalid_input', 'Nome utente già in uso');
+    const user = await this.createUser(username, password, role, false);
+    this.audit.record({ actorType: 'user', actorId, action: 'user.created', target: username, details: { role } });
+    return user;
+  }
+
+  setRole(id: string, role: 'admin' | 'moderator', actorId: string): boolean {
+    if (role !== 'admin' && role !== 'moderator') throw new AuthError('invalid_input', 'Ruolo non valido');
+    const r = this.db.get<{ username: string; role: string }>('SELECT username, role FROM users WHERE id = ?', [id]);
+    if (!r) return false;
+    if (r.role === 'owner') throw new AuthError('invalid_input', 'Il ruolo del proprietario non si può cambiare');
+    this.db.run('UPDATE users SET role = ? WHERE id = ?', [role, id]);
+    this.audit.record({ actorType: 'user', actorId, action: 'user.role_changed', target: r.username, details: { from: r.role, to: role } });
+    return true;
+  }
+
+  removeUser(id: string, actorId: string): boolean {
+    const r = this.db.get<{ username: string; role: string }>('SELECT username, role FROM users WHERE id = ?', [id]);
+    if (!r) return false;
+    if (r.role === 'owner') throw new AuthError('invalid_input', 'Il proprietario non si può eliminare');
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM sessions WHERE user_id = ?', [id]);
+      this.db.run('DELETE FROM users WHERE id = ?', [id]);
+    });
+    this.audit.record({ actorType: 'user', actorId, action: 'user.deleted', target: r.username });
+    return true;
+  }
+
+  /** Sessioni di un utente (per chiudere i canali live quando viene eliminato). */
+  sessionIdsOf(userId: string): string[] {
+    return this.db.all<{ id: string }>('SELECT id FROM sessions WHERE user_id = ?', [userId]).map((r) => r.id);
+  }
+
   private lockKey(username: string, ip: string) {
     return `${username.toLowerCase()}|${ip}`;
   }
