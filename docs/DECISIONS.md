@@ -214,3 +214,13 @@ Il pacchetto è stato spostato in `deploy/umbrel/michaelpiu-streamforge/`, perch
 
 ### ADR-031 — Recupero completo degli eventi persi — *Accettata (correzione)*
 Alla riconnessione l'overlay riceve **tutti** gli eventi persi entro la finestra di replay (5 minuti), letti a pagine da 500, con un limite di sicurezza di 20.000. Prima ne riceveva al massimo 100 e il resto andava perso: bug trovato in questo sprint e coperto da un test. **Da decidere con l'Alert Engine**: l'overlay attuale mostra gli eventi in fila, 5 secondi ciascuno, quindi un recupero di centinaia di eventi produce una coda molto lunga. Il protocollo li consegna tutti; la politica di visualizzazione (raggruppare, saltare, limitare) è una scelta del futuro Alert Engine, non di questo sprint.
+
+## D-11 — Pubblicazione nel Community App Store (2026-11-29)
+
+**Decisione del responsabile:** StreamForge 0.1.0 è pubblicato in `umbrel-store-michaelpiu` (id store `michaelpiu`, app `michaelpiu-streamforge`).
+
+**Scelte:**
+- Il compose fissa il **digest dell'indice multi-arch**. Su amd64 si risolve nell'immagine `2f205957…7939` e su arm64 in `e4ca6d1c…78f8`. Un digest di sola piattaforma escluderebbe arm64.
+- Nessuna protezione è stata disattivata. Il login di Umbrel resta attivo; la whitelist è limitata ai percorsi dell'overlay. Il login di StreamForge resta attivo dietro Umbrel.
+- La prova di riferimento prima di ogni aggiornamento dello store è `umbrel-e2e.yml`, cioè umbrelOS containerizzato secondo la skill ufficiale. Non sostituisce la prova su hardware reale.
+

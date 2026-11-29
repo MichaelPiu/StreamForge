@@ -4,6 +4,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
+### Community App Store Umbrel (2026-11-29)
+- StreamForge 0.1.0 pubblicato in `umbrel-store-michaelpiu` (app `michaelpiu-streamforge`). Linter ufficiale pulito; installazione dallo store provata su umbrelOS 2.0.2 containerizzato amd64 e arm64 ([report](docs/UMBREL_STORE_RELEASE_REPORT.md)). Prova su Umbrel reale e OBS in attesa.
+
 ### Distribuzione pubblica 0.1.0 (2026-11-28)
 - Repository e immagine GHCR **pubblici** (MIT): pull anonimo verificato su amd64 e arm64, `latest` = stesso digest di `0.1.0`, linter ufficiale Umbrel senza errori ([report](docs/RELEASE_PUBLIC_0.1.0_REPORT.md)). Nessuna pubblicazione su store Umbrel.
 - Guida operativa per l'installazione su Mac Pro 6,1 / amd64: [docs/INSTALL_MACPRO.md](docs/INSTALL_MACPRO.md).

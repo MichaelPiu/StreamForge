@@ -14,7 +14,7 @@ ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057ef
 
 | Dove | Come |
 |---|---|
-| **Umbrel** | [docs/UMBREL_INSTALL.md](docs/UMBREL_INSTALL.md): installazione manuale (StreamForge non è ancora in nessuno store). Guida passo passo per un server amd64 (Mac Pro 6,1): [docs/INSTALL_MACPRO.md](docs/INSTALL_MACPRO.md) |
+| **Umbrel** | [docs/UMBREL_INSTALL.md](docs/UMBREL_INSTALL.md): dal Community App Store `https://github.com/MichaelPiu/umbrel-store-michaelpiu` (app `michaelpiu-streamforge`), oppure installazione manuale. Guida passo passo per un server amd64 (Mac Pro 6,1): [docs/INSTALL_MACPRO.md](docs/INSTALL_MACPRO.md) |
 | **Qualsiasi server con Docker** | vedi sotto |
 
 ```bash

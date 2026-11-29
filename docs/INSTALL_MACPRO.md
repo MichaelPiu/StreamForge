@@ -12,6 +12,21 @@
 
 ---
 
+## Metodo consigliato: dal Community App Store
+
+Ora StreamForge è installabile dall'interfaccia di Umbrel, senza SSH:
+
+1. App Store → **⋯** → **Community App Stores**.
+2. Incolla `https://github.com/MichaelPiu/umbrel-store-michaelpiu`.
+3. **StreamForge** → Install.
+
+Sul Mac Pro, Docker sceglie da solo l'immagine amd64 `sha256:2f2059573d98…7939` dal digest dell'indice fissato nello store. Dopo l'installazione:
+- l'app corrisponde al Metodo A (container `michaelpiu-streamforge_web_1`);
+- le verifiche delle sezioni 1 (P1–P7) e 4 valgono identiche;
+- le sezioni 3A/3B servono solo se lo store non funziona.
+
+Procedura completa e risultati della prova su umbrelOS: [UMBREL_STORE_RELEASE_REPORT.md](UMBREL_STORE_RELEASE_REPORT.md).
+
 ## 0. Cosa installerai
 
 | | Valore |

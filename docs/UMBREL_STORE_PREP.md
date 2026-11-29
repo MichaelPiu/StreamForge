@@ -1,9 +1,6 @@
 # Preparazione per l'Umbrel Community App Store (NON pubblicato)
 
-> **Stato: preparato, non pubblicato.**
-> - Il pacchetto è in [deploy/umbrel/michaelpiu-streamforge/](../deploy/umbrel/michaelpiu-streamforge/).
-> - Non è stato copiato in nessuno store, compreso `umbrel-store-michaelpiu`, che per istruzione non va usato.
-> - La pubblicazione richiede un'autorizzazione separata del responsabile del progetto.
+> **Stato: PUBBLICATO** il 2026-11-29 nello store `umbrel-store-michaelpiu` (commit `fed39fe`), su autorizzazione del responsabile. Dettagli e risultati: [UMBREL_STORE_RELEASE_REPORT.md](UMBREL_STORE_RELEASE_REPORT.md).
 
 ## Fonti dei requisiti
 
@@ -49,7 +46,7 @@ L'icona Scintilla è in [`assets/icon.svg`](../assets/icon.svg) del repository: 
 | Si apre su una pagina web utile senza SSH | dashboard con login | ✅ |
 | Backup: nessun `backupIgnore` su database e chiavi | nessun `backupIgnore` | ✅: database e `keys/` devono stare nei backup di Umbrel |
 | Linter ufficiale `npm run lint:apps -- <id> --check-images` | eseguito in CI dal workflow `verify-public.yml`, run [46191175375](https://github.com/MichaelPiu/StreamForge/actions/runs/46191175375): "No issues found." | ✅ |
-| Prova tramite Umbrel: installazione, apertura dalla home, credenziali, funzione principale, riavvio, persistenza, log | **da fare sull'hardware** ([UMBREL_INSTALL.md](UMBREL_INSTALL.md) Metodo A + [UMBREL_TEST.md](UMBREL_TEST.md)) | ☐ NOT VERIFIED |
+| Prova tramite Umbrel: installazione, apertura dalla home, credenziali, funzione principale, riavvio, persistenza, log | ✅ su umbrelOS 2.0.2 containerizzato, amd64 e arm64 (workflow `umbrel-e2e.yml`); ☐ su un Umbrel reale: da fare | parziale |
 
 ## Come diventerebbe uno store (quando sarà autorizzato)
 
