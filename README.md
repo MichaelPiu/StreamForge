@@ -2,14 +2,21 @@
 
 Piattaforma self-hosted per streamer (automazioni, alert, overlay e integrazioni), installabile su Umbrel OS.
 
-**Versione 0.1.0: prima versione, solo le fondamenta.** Login, Event Bus persistente, dashboard live, overlay per OBS che si riconnette e recupera gli eventi persi, cifratura dei segreti con recovery key, backup cifrati e ripristino. **Nessuna integrazione con piattaforme di streaming è ancora disponibile** (Twitch, YouTube, Kick arriveranno nelle versioni successive), e nessuna viene simulata: per provare l'overlay c'è "Invia evento di test". Installazione su un Umbrel reale e prova in OBS Studio sono in corso di verifica.
+**Versione 0.2.0.**
+- **Automazioni:** azioni con sub-action, trigger, code, variabili, comandi di chat, timer e pianificazioni.
+- **Overlay Studio:** editor visuale con 37 template originali, import ed export `.sf-overlay` (anche widget StreamElements, con revisione di sicurezza).
+- **Interactive GIF & Sound:** GIPHY e Tenor, suoni, Channel Points, richieste dalla chat.
+- **Integrazioni:** Twitch (EventSub, chat, Helix), OBS WebSocket 5, API esterne e webhook.
+- **Dalla 0.1.0:** Event Bus persistente, overlay che recupera gli eventi persi, segreti cifrati con recovery key, backup cifrati.
+
+**Twitch, OBS, GIPHY e Tenor sono provati solo contro server simulati**, e l'installazione su un Umbrel reale e in OBS Studio è ancora da verificare: stato dettagliato in [docs/RELEASE_MILESTONE_REPORT.md](docs/RELEASE_MILESTONE_REPORT.md). Confronto con Streamer.bot: [docs/STREAMERBOT_FEATURE_PARITY.md](docs/STREAMERBOT_FEATURE_PARITY.md).
 
 ## Installazione
 
 Immagine Docker pubblica, multi-arch (`linux/amd64` e `linux/arm64`): nessun login e nessuna compilazione.
 
 ```
-ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
 ```
 
 | Dove | Come |
@@ -22,7 +29,7 @@ mkdir -p streamforge-data && sudo chown 1000:1000 streamforge-data
 SETUP_TOKEN=$(openssl rand -hex 16); echo "Codice di configurazione: $SETUP_TOKEN"
 docker run -d --name streamforge --restart unless-stopped --init -p 3990:3990 \
   -v "$PWD/streamforge-data:/data" -e SETUP_TOKEN="$SETUP_TOKEN" \
-  ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+  ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
 ```
 
 Poi:
@@ -78,8 +85,9 @@ Sviluppo con ricarica automatica: `npm run dev` (backend sulla porta 3990) e `np
 ```
 apps/server      backend Node.js (Core, moduli, API, overlay gateway)
 apps/dashboard   interfaccia web (React + Vite + Tailwind)
-apps/overlay     runtime della Browser Source di OBS (TypeScript, ~4 KB compressi)
-packages/shared  tipi condivisi (eventi, protocollo overlay, DTO)
+apps/overlay     runtime della Browser Source di OBS (TypeScript, ~35 KB compressi più i font usati)
+packages/shared  tipi condivisi (eventi, protocollo overlay, automazioni, effetti, DTO)
+packages/overlay-runtime  renderer degli overlay, template, animazioni, provider GIF (dashboard e OBS)
 deploy/          Dockerfile multi-arch, compose standalone, pacchetto Umbrel (michaelpiu-streamforge)
 assets/          icona dell'app
 docs/            architettura, decisioni, sicurezza, roadmap, report degli sprint
@@ -89,7 +97,12 @@ docs/            architettura, decisioni, sicurezza, roadmap, report degli sprin
 
 | Documento | Contenuto |
 |---|---|
-| [docs/RELEASE_PUBLIC_0.1.0_REPORT.md](docs/RELEASE_PUBLIC_0.1.0_REPORT.md) | **Rilascio pubblico 0.1.0**: verifiche anonime, digest, stato |
+| [docs/RELEASE_MILESTONE_REPORT.md](docs/RELEASE_MILESTONE_REPORT.md) | **Rilascio 0.2.0**: cosa c'è, cosa manca, test, digest, stato di GitHub, GHCR e store |
+| [docs/STREAMERBOT_FEATURE_PARITY.md](docs/STREAMERBOT_FEATURE_PARITY.md) | Parità con Streamer.bot, riga per riga |
+| [docs/OVERLAY_STUDIO.md](docs/OVERLAY_STUDIO.md) · [docs/OVERLAY_LIBRARY.md](docs/OVERLAY_LIBRARY.md) | Overlay Studio, template, libreria |
+| [docs/OVERLAY_IMPORT_EXPORT.md](docs/OVERLAY_IMPORT_EXPORT.md) · [docs/OVERLAY_FORMAT_SPEC.md](docs/OVERLAY_FORMAT_SPEC.md) · [docs/OVERLAY_SECURITY.md](docs/OVERLAY_SECURITY.md) | Import/export, formato `.sf-overlay`, sicurezza |
+| [docs/INTERACTIVE_EFFECTS.md](docs/INTERACTIVE_EFFECTS.md) · [docs/GIF_PROVIDER_INTEGRATION.md](docs/GIF_PROVIDER_INTEGRATION.md) · [docs/SOUND_ENGINE.md](docs/SOUND_ENGINE.md) · [docs/CHANNEL_POINTS_INTEGRATION.md](docs/CHANNEL_POINTS_INTEGRATION.md) · [docs/GIF_QUEUE_MANAGER.md](docs/GIF_QUEUE_MANAGER.md) | Interactive GIF & Sound |
+| [docs/RELEASE_PUBLIC_0.1.0_REPORT.md](docs/RELEASE_PUBLIC_0.1.0_REPORT.md) | Rilascio pubblico 0.1.0 |
 | [docs/UMBREL_INSTALL.md](docs/UMBREL_INSTALL.md) · [docs/ROLLBACK.md](docs/ROLLBACK.md) | Installazione su Umbrel, aggiornamento, disinstallazione, rollback |
 | [docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md](docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md) · [docs/sprints/SPRINT_1B_REPORT.md](docs/sprints/SPRINT_1B_REPORT.md) | Report dello Sprint 1b |
 | [docs/sprints/SPRINT_1_REPORT.md](docs/sprints/SPRINT_1_REPORT.md) | Report dello Sprint 1 |

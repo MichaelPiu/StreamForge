@@ -1,27 +1,30 @@
 # Immagine Docker su GHCR
 
-> Stato: **0.1.0 pubblica** dal 2026-11-28. Pubblicata prima come immagine privata, poi resa pubblica dal responsabile senza ricompilare: è la stessa immagine già verificata. Pull anonimo verificato su amd64 e arm64 ([RELEASE_PUBLIC_0.1.0_REPORT.md](RELEASE_PUBLIC_0.1.0_REPORT.md)).
+> Stato: **0.2.0 pubblica** dal 2026-11-29 ([RELEASE_MILESTONE_REPORT.md](RELEASE_MILESTONE_REPORT.md)), pubblicata direttamente come pubblica e verificata con pull anonimo su amd64 e arm64. **0.1.0 pubblica** dal 2026-11-28, invariata. Pubblicata prima come immagine privata, poi resa pubblica dal responsabile senza ricompilare: è la stessa immagine già verificata. Pull anonimo verificato su amd64 e arm64 ([RELEASE_PUBLIC_0.1.0_REPORT.md](RELEASE_PUBLIC_0.1.0_REPORT.md)).
 
 ## Versioni pubblicate
 
 | Tag | Commit | Run | Digest dell'indice multi-arch (da usare) |
 |---|---|---|---|
+| `0.2.0` | `6c55b1a` | [46287792119](https://github.com/MichaelPiu/StreamForge/actions/runs/46287792119) | `sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006` |
 | `0.1.0` | `f5aaf4b` | [46185621844](https://github.com/MichaelPiu/StreamForge/actions/runs/46185621844) | `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170` |
-| `latest` | `f5aaf4b` | [46191034060](https://github.com/MichaelPiu/StreamForge/actions/runs/46191034060) (`promote-latest.yml`) | `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`: lo stesso di `0.1.0`, copiato senza ricompilare |
+| `latest` (= 0.1.0, non spostato) | `f5aaf4b` | [46191034060](https://github.com/MichaelPiu/StreamForge/actions/runs/46191034060) (`promote-latest.yml`) | `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`: lo stesso di `0.1.0`, copiato senza ricompilare |
 
-| Architettura | Digest dell'immagine | Dimensione |
-|---|---|---|
-| linux/amd64 | `sha256:2f2059573d9864a949e612eeb00ef16a5f135da4ebe0a4cfc13aaf6a87867939` | 193 MiB |
-| linux/arm64 | `sha256:e4ca6d1c905e528dc8f7c9aa4f1a0e819d015cd7e4360fdb84779370cf0778f8` | 194 MiB |
+| Versione | Architettura | Digest dell'immagine | Dimensione |
+|---|---|---|---|
+| 0.2.0 | linux/amd64 | `sha256:010987c95cefea26528263ec4b224501a2f5e0d038dd0787a7aa464167ed666d` | 66,3 MiB da scaricare |
+| 0.2.0 | linux/arm64 | `sha256:8151b5eae2a7e6f9837e39e15f9f37835eddedf1d413a3b83a0394588f9ed8ae` | 71,2 MiB da scaricare |
+| 0.1.0 | linux/amd64 | `sha256:2f2059573d9864a949e612eeb00ef16a5f135da4ebe0a4cfc13aaf6a87867939` | 65,4 MiB da scaricare, 193 MiB su disco |
+| 0.1.0 | linux/arm64 | `sha256:e4ca6d1c905e528dc8f7c9aa4f1a0e819d015cd7e4360fdb84779370cf0778f8` | 194 MiB su disco |
 
 - **Pacchetto:** `ghcr.io/michaelpiu/streamforge` — https://github.com/users/MichaelPiu/packages/container/package/streamforge
-- **Per installare usa sempre tag + digest dell'indice:** `ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae9…6170`. Docker sceglie da solo l'architettura giusta. `latest` è una comodità per chi prova a mano: i pacchetti Umbrel non lo usano.
+- **Per installare usa sempre tag + digest dell'indice:** `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d740…5006`. Docker sceglie da solo l'architettura giusta. `latest` è una comodità per chi prova a mano: i pacchetti Umbrel non lo usano.
 
 **Verifica manuale, senza login:**
 
 ```bash
-docker buildx imagetools inspect ghcr.io/michaelpiu/streamforge:0.1.0
-docker pull ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+docker buildx imagetools inspect ghcr.io/michaelpiu/streamforge:0.2.0
+docker pull ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
 ```
 
 ## Cosa contiene l'immagine

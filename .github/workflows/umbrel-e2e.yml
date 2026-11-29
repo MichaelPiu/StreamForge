@@ -18,10 +18,10 @@ on:
         default: michaelpiu-streamforge
       version:
         description: Versione attesa nello store
-        default: 0.1.0
+        default: 0.2.0
       index_digest:
         description: Digest dell'indice multi-arch atteso nel compose
-        default: sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+        default: sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
       umbrelos:
         description: Versione dell'immagine ghcr.io/getumbrel/umbrelos
         default: 2.0.2
@@ -144,6 +144,9 @@ jobs:
           D logs "$C" 2>&1 | grep 'in ascolto'
 
       - name: Routing, login e WebSocket attraverso l'app gateway
+        # Dalla 0.2.0 anche API esterne e webhook (fuori dal login di Umbrel, protetti da chiave/token).
+        env:
+          CHECK_EXT: ${{ inputs.version != '0.1.0' && '1' || '' }}
         run: node scripts/umbrel-e2e.mjs
 
       - name: Da un altro dispositivo della LAN (HTTP e HTTPS sulla stessa porta)

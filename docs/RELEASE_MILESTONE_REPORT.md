@@ -121,7 +121,7 @@ Tabella completa in [OVERLAY_IMPORT_EXPORT.md](OVERLAY_IMPORT_EXPORT.md#compatib
 | CI su `main` (commit `b950d29`) | [run 46286387983](https://github.com/MichaelPiu/StreamForge/actions/runs/46286387983): lint, typecheck, test, build, test su Node 26.0.0, Docker amd64 e arm64 con prova del container, prestazioni amd64 e arm64: **tutto verde** |
 | Linter ufficiale Umbrel (`getumbrel/umbrel-apps` `44be2b0`) | pacchetto 0.2.0: **No issues found** |
 | Migrazione di un database 0.1.0 di sviluppo | riuscita, con copia automatica `pre-migration-…` |
-| Browser (sviluppo) | libreria con anteprime reali; template → editor → salvataggio → Browser Source; alert di prova nella posizione modificata; effetto Bonk riprodotto nell'overlay effetti e confermato |
+| Browser (sviluppo) | libreria con anteprime reali; template → editor → salvataggio → Browser Source; alert di prova nella posizione modificata; effetto Bonk riprodotto nell'overlay effetti e confermato; bordo del parallelogramma lungo i lati obliqui e menu della barra dell'editor non più tagliati (corretti prima del rilascio) |
 | Aggiornamento e rollback su umbrelOS containerizzato | vedi § 18 |
 
 **Prestazioni** (`scripts/measure.mjs`, stesso carico della 0.1.0; dati in [measurements/](measurements/)):
@@ -150,7 +150,6 @@ Durante la milestone è fallita una volta la CI del branch ([run 46270638471](ht
 - **GIPHY:** le chiavi beta sono limitate a 100 richieste l'ora.
 - **Umbrel reale e OBS Studio non sono provati** (Mac Pro 6,1, a carico del responsabile).
 - **Rollback 0.2.0 → 0.1.0:** riporta i dati a com'erano prima dell'aggiornamento. Le modifiche fatte con la 0.2.0 si perdono, e un `.sfbak` creato dalla 0.2.0 non si ripristina sulla 0.1.0.
-- **Piccoli difetti grafici noti:** la larghezza di un menu nella barra dell'editor e il bordo del template a parallelogramma tagliato ai lati.
 - **Database e media:** i media stanno nel database (D-12). Con molti video la dimensione dei backup cresce fino alla quota di 300 MB.
 
 ## 12. Commit finale
