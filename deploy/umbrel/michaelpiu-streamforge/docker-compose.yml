@@ -12,7 +12,7 @@ services:
 
   web:
     # Immagine pubblica multi-arch (linux/amd64, linux/arm64), fissata con tag + digest dell'indice.
-    image: ghcr.io/michaelpiu/streamforge:0.1.0@sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170
+    image: ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
     user: "1000:1000"
     init: true
     restart: on-failure
