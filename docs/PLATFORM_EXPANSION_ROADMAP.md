@@ -1,0 +1,245 @@
+# StreamForge: roadmap tecnica di "Master Expansion & Complete Platform"
+
+> **Stato:** fase 0 completata il 2026-11-29. Lo sviluppo non è ancora iniziato.
+>
+> **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
+>
+> **Riferimento per il rollback:** la 0.2.0.
+> - Indice: `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`.
+> - Manifest amd64: `sha256:010987c9…666d`.
+> - Manifest arm64: `sha256:8151b5ea…d8ae`.
+>
+> **Regole della milestone:**
+> - lo store `umbrel-store-michaelpiu` non si tocca fino alla release finale;
+> - non si pubblicano versioni intermedie;
+> - la release finale è una sola, la 0.3.0.
+
+---
+
+## 1. Stato di partenza (analisi della 0.2.0)
+
+### 1.1 Architettura
+
+StreamForge è un monolite modulare event-driven (ADR-001, [PROJECT_ARCHITECTURE.md](PROJECT_ARCHITECTURE.md)). È composto da:
+- `packages/shared`: tipi e documento dell'overlay;
+- `packages/overlay-runtime`: rendering e player degli effetti, eseguito nel browser o in OBS;
+- `apps/server`: Fastify 5 con `node:sqlite` in WAL;
+- `apps/dashboard`: React con Tailwind 4;
+- `apps/overlay`: pagina della Browser Source.
+
+**Dimensioni del codice:**
+- circa 19 400 righe TypeScript lato server e pacchetti;
+- 177 casi di test;
+- una sola dipendenza nativa: nessuna (SQLite è incluso in Node 26).
+
+| Componente | Dove | Stato |
+|---|---|---|
+| Event Bus persistente (at-least-once, dedup, replay) | `core/events/bus.ts` | solido, misurato: p95 2,6 ms a 20 eventi/s |
+| Module Host (dipendenze, init/start/stop) | `core/modules.ts` | **nessuna abilitazione o disabilitazione**: avvia sempre tutti i moduli |
+| Automation Engine | `modules/automation/*`: engine, store, scheduler, vars, validate, commands | 101 tipi di sub-action, code, cron, timer, retry, cronologia di 7 giorni |
+| Integration Registry e connettori | `core/integrations.ts`, `integrations/{twitch,obs}` e Desktop Bridge | Twitch (Device Code + EventSub) e OBS WebSocket v5, provati solo contro server simulati |
+| Overlay: gateway, Studio, pacchetti `.sf-overlay` | `modules/overlays/*` | 37 template originali, import e export sicuri |
+| Effetti GIF e suoni, coda con priorità | `modules/effects/*` | GIPHY e Tenor dal browser, libreria locale, mixer |
+| API esterna, chiavi con permessi, webhook in entrata | `modules/extapi` | Stream Deck e Touch Portal tramite HTTP e WebSocket |
+| Autenticazione, ruoli, cifratura, recovery key, `.sfbak` | `modules/auth`, `core/security`, `core/backup.ts` | ruoli `owner`, `admin`, `moderator` |
+
+### 1.2 Copertura rispetto alle 20 fasi richieste
+
+| Fase | Cosa c'è già | Cosa manca davvero |
+|---|---|---|
+| 1 Architettura | core unico e servizi condivisi | moduli attivabili e disattivabili, caricamento lazy (server e dashboard), misura della RAM per modulo |
+| 2 Automation | actions, sub-actions, trigger, condizioni, variabili, code, cron, retry, cronologia, import ed export | **editor visuale a nodi**, debugger passo-passo, versionamento, priorità vera nelle code delle azioni, macro |
+| 3 Chat | Twitch: comandi, alias, ruoli, cooldown, citazioni, contatori, classifiche, gruppi | YouTube, Kick (bloccato: § 2), chat unificata multi-piattaforma, profili utente con storico |
+| 4 Overlay Studio | 37 template, editor con livelli, formati 16:9, 9:16 e 1:1, undo e redo | timeline delle animazioni, raggruppamento, alcune tipologie (Music Player, Top Donor, Sponsor) e animazioni (liquid, morphing) da verificare una per una |
+| 5 Import/export | `.sf-overlay`, ZIP con protezioni, sandbox, permessi | conversione dei widget StreamElements supportati (solo HTML, CSS e JS con i campi documentati) |
+| 6 GIF & Sound | provider, coda, priorità, cooldown, posizioni | collezioni, preferiti, Chaos Mode controllata, richieste GIF da chat con moderazione |
+| 7 Soundboard | solo suoni come effetti | **modulo Soundboard completo**, pacchetti di suoni, ducking, Web Soundboard per la community |
+| 8 Community | punti interni, classifiche | **RPG** (XP, livelli, badge, quest), **Loyalty Shop**, giochi senza denaro, giveaway |
+| 9 Smart Environment | — | **modulo intero** |
+| 10 Control Room | dashboard desktop | **Control Room responsive** per tablet e smartphone, profili, kill switch globale |
+| 11 Controller | Desktop Bridge nel browser (MIDI, hotkey in primo piano, voce), API per Stream Deck | gamepad, registratore di macro, profili. Plugin nativi Elgato e Touch Portal (§ 2) |
+| 12 Creator Tools | widget obiettivo ed eventi recenti | **Goal Studio**, top supporter, giveaway e contest, Now Playing |
+| 13 Analytics | cronologia eventi ed esecuzioni | **modulo intero**: aggregati, grafici, CSV, retention |
+| 14 AI Assistant | — | **modulo intero**, facoltativo |
+| 15 Plugin | API esterna con chiavi (processi esterni) | **plugin installabili** con manifest, permessi e isolamento |
+| 16 Moderazione | timeout, ban ed eliminazione su Twitch | filtri, flood e link, regole, registro della moderazione, AI facoltativa |
+| 17–20 | processi di release, test e documenti della 0.2.0 | da estendere a ogni nuovo modulo |
+
+### 1.3 Debito tecnico e colli di bottiglia trovati
+
+1. **Nessun modulo si può disattivare.**
+   - `ModuleHost.start()` avvia tutto, e `app.ts` importa staticamente ogni modulo.
+   - È il punto da cui parte la fase 1.
+2. **Dashboard in un unico bundle.**
+   - Un solo `index-*.js` da circa 600 KB, senza code splitting: ogni pagina viene caricata subito.
+   - Con 14 moduli peggiorerebbe linearmente.
+3. **Due code diverse.**
+   - Le code delle azioni (`automation/engine.ts`, solo FIFO) e la coda con priorità degli effetti (`effects/queue.ts`) hanno logiche simili ma separate.
+   - Vanno unificate in un Queue Manager comune, con priorità, backpressure e overflow.
+4. **Timer sparsi.**
+   - Ci sono 7 `setInterval` indipendenti: diagnostica ogni 10 s, statistiche agli admin ogni 5 s, Bridge ogni 15 s, prune ogni ora, ping del gateway, ping dell'API esterna, validate di Twitch.
+   - Il timer del Bridge gira anche se il Bridge non è mai stato usato.
+   - Le statistiche agli admin partono anche senza admin collegati.
+   - Serve uno Scheduler unico (una sola wheel) che spenga i compiti dei moduli disattivati e quelli senza destinatari.
+5. **RBAC grossolano.**
+   - Tre ruoli fissi.
+   - Control Room, Web Soundboard, plugin e AI hanno bisogno di permessi per capacità, come già avviene per le chiavi dell'API esterna.
+6. **Nessun client HTTP in uscita comune.**
+   - Le chiamate a Twitch, alla richiesta web delle automazioni e ai webhook non passano da un unico punto con protezione SSRF, timeout, limiti di dimensione e rate limit.
+   - Con molte nuove integrazioni (luci, AI, YouTube) serve un servizio unico.
+
+---
+
+## 2. Vincoli esterni che cambiano il perimetro
+
+Sono dichiarati fin d'ora, per non promettere funzioni che non possono funzionare.
+
+| Vincolo | Su cosa pesa | Soluzione proposta |
+|---|---|---|
+| **Umbrel è in LAN e non ha un URL pubblico** | Web Soundboard per gli spettatori, login Twitch degli spettatori (OAuth con redirect), pagina per le mance, eventi di Kick (solo webhook HTTPS) | Le funzioni restano complete ma **disattivate finché non si configura un URL pubblico** (tunnel scelto dall'utente: Tailscale Funnel, Cloudflare Tunnel o reverse proxy). Senza URL pubblico funzionano in LAN e da chat: `!sound` e i punti funzionano già senza pagina web. Decisione D1 |
+| **YouTube Data API: quota di 10 000 unità al giorno** | Chat e Super Chat di YouTube | Il polling della chat consuma quota. Serve un progetto Google Cloud dell'utente, con l'intervallo che YouTube indica (`pollingIntervalMillis`) e un consumo di quota visibile. Decisione D2 |
+| **Plugin nativi Stream Deck e Touch Portal** | Stream Deck e Touch Portal "integrati" | Vanno installati sul PC: sono pacchetti a parte, non funzioni del server. Si propone un plugin Stream Deck originale (SDK Elgato ufficiale, Node) e un plugin Touch Portal (SDK ufficiale), che usano solo l'API esterna esistente. Escono come asset della release, non nell'immagine |
+| **Il container non vede USB, seriale, HID o audio del PC** | Arduino ed ESP32 via seriale, MIDI, gamepad, Voicemod, tasti globali | Si passa dal **Desktop Bridge nel browser** (Web Serial, Web MIDI, Gamepad API), come già avviene per MIDI e voce. ESP32 e Arduino in rete usano MQTT o HTTP. Voicemod ha un'API locale sul PC, quindi passa anch'essa dal Bridge |
+| **Govee** | luci Govee | API cloud con chiave dell'utente (rate limit stretto) e LAN API UDP solo su alcuni modelli: supporto dichiarato modello per modello |
+| **Philips Hue** | Hue | API v2 locale del bridge: l'abbinamento richiede di premere il pulsante fisico. Si usano gli eventi SSE del bridge, senza polling |
+| **AI** | AI Assistant e moderazione AI | Disattivata di default. Provider compatibile con l'API OpenAI o Anthropic, oppure un endpoint locale (per esempio Ollama) configurato dall'utente. Nessun modello gira nell'immagine |
+| **Proprietà intellettuale** | matrici di parità e template | Ci si basa sulla documentazione pubblica delle funzioni, senza copiare codice, UI, nomi di asset o testi |
+
+---
+
+## 3. Architettura di destinazione (fase 1)
+
+### 3.1 Module Manifest e attivazione
+
+```ts
+interface ModuleManifest {
+  id: 'automation' | 'chat' | 'alerts' | 'studio' | 'effects' | 'soundboard' | 'community'
+    | 'smart' | 'control-room' | 'controllers' | 'analytics' | 'creator' | 'ai' | 'plugins';
+  core?: boolean;             // automation, studio e chat: sempre attivi
+  dependsOn?: string[];
+  load: () => Promise<AppModule>;   // import() dinamico: il codice non viene caricato se il modulo è disattivato
+  permissions: string[];      // capacità esposte al RBAC
+}
+```
+
+**Regole:**
+- Le **migrazioni** di tutti i moduli si applicano sempre, perché lo schema resta coerente anche se un modulo è spento. Il **codice** e i **timer** partono invece solo se il modulo è attivo.
+- Attivare o disattivare un modulo avviene a caldo: `stop()` libera timer, connessioni e sottoscrizioni al bus, e un test lo verifica.
+- Quando un modulo si spegne, le sue sub-action e i suoi trigger restano nel catalogo come "modulo disattivato". Le automazioni che li usano falliscono con un messaggio chiaro e non vengono cancellate.
+- La dashboard carica ogni pagina con `React.lazy` e il menu mostra solo i moduli attivi.
+
+### 3.2 Servizi condivisi
+
+Nessun modulo crea un proprio motore. Ogni servizio esiste in una sola copia:
+
+| Servizio | Origine |
+|---|---|
+| **Event Bus e Event Router** | esistente |
+| **Trigger, Action e Condition Registry** | estrazione dall'Automation Engine attuale; ogni integrazione e plugin vi registra le proprie capacità |
+| **Queue Manager** | unifica le due code: FIFO o priorità, concorrenza, backpressure, overflow (`drop`, `replace-lowest`, `reject`), persistenza facoltativa |
+| **Scheduler** | una sola timer wheel per intervalli, cron e timeout; i compiti di un modulo fermo vengono rimossi |
+| **Outbound HTTP** | `fetch` con blocco degli IP privati quando non serve la LAN, oppure una allowlist esplicita dei dispositivi locali; timeout, limite di dimensione delle risposte e rate limit per host |
+| **Secrets** | `KeyManager` esistente: le chiavi delle nuove integrazioni sono cifrate come quelle di Twitch e OBS |
+| **Capabilities e RBAC** | permessi per capacità, per esempio `soundboard.play`, `obs.scene.set` o `points.grant`; i ruoli sono insiemi di permessi; le chiavi API, le sessioni della Control Room, i token della Web Soundboard e i plugin usano tutti lo stesso modello |
+
+### 3.3 Budget prestazionale (obiettivi da misurare, non risultati)
+
+| Indicatore | Baseline misurata 0.2.0 (linux amd64, runner CI) | Obiettivo |
+|---|---:|---:|
+| RAM a riposo, moduli base | 140,0 MB | ≤ 160 MB |
+| RAM con i moduli core attivi e le integrazioni collegate | — | ≤ 220 MB |
+| CPU a riposo | 0,3 % | ≈ 0 (≤ 0,5 %) |
+| Event Bus p95 a 20 eventi/s | 2,6 ms | ≤ 3,5 ms |
+| Eventi persi o duplicati | 0 | 0 |
+| JS della dashboard al primo caricamento | ~600 KB (non compresso) | ≤ 250 KB, con le pagine dei moduli lazy |
+
+**Come si misura:**
+- `scripts/measure.mjs` viene esteso con una misura **per modulo**: RSS con tutti i moduli spenti, poi con un modulo alla volta acceso.
+- Si aggiunge un test di **soak di 30 minuti** con eventi continui, che controlla la crescita dell'heap e l'assenza di perdite.
+- Ogni sotto-milestone si chiude con la tabella aggiornata. Un modulo che supera il budget va ottimizzato, oppure documentato come costo opzionale.
+
+### 3.4 Dipendenze
+
+La regola resta: prima si guarda se basta lo stack esistente. Candidate, tutte pure JS e compatibili con ARM64:
+
+| Candidata | Uso | Alternativa senza dipendenze |
+|---|---|---|
+| `@xyflow/react` (MIT, solo dashboard e lazy) | editor visuale a nodi | editor SVG proprio: più lavoro, meno funzioni di accessibilità. Decisione D3 |
+| `mqtt` (MIT) | MQTT, ESP32, Home Assistant via MQTT | client MQTT 3.1.1 minimale proprio, di circa 400 righe |
+| nessuna | Hue, Nanoleaf e WLED (HTTP, SSE, WebSocket), OSC e Art-Net (UDP via `node:dgram`), Home Assistant (WebSocket con `ws`, già presente) | — |
+| nessuna | grafici di Analytics | SVG nella dashboard |
+
+---
+
+## 4. Sotto-milestone interne
+
+Ognuna si chiude con test verdi, CI verde, misure e documenti aggiornati, ma **senza pubblicare nulla**. Alla fine esce una sola release.
+
+| # | Sotto-milestone | Fasi coperte | Contenuto principale | Criterio di uscita |
+|---|---|---|---|---|
+| **M1** | Core modulare e performance | 1, parte della 17, harness della 18 | Module Manifest, attivazione a caldo, Queue Manager unico, Scheduler unico, Outbound HTTP, Capabilities e RBAC, code splitting della dashboard, misura per modulo, soak test | 0.2.0 → M1 con le stesse funzioni e tutti i test esistenti verdi; RAM a riposo ≤ baseline + 5 MB; un modulo spento non ha timer né connessioni |
+| **M2** | Automation Center | 2 | editor visuale a nodi (conversione bidirezionale con il formato attuale delle azioni, quindi niente doppio motore), debugger passo-passo, versioni con diff e ripristino, template, priorità nelle code, macro, eventi personalizzati | ogni azione esistente si apre nell'editor e torna identica; test di round-trip |
+| **M3** | Chat, moderazione e YouTube | 3, 16 | chat unificata, profili utente multi-piattaforma (solo collegamenti verificati), filtri (parole, link, flood, caps, emote), registro della moderazione, auto-timeout dove l'API lo consente, YouTube (D2), Kick predisposto tramite webhook (D1), AI moderation facoltativa (dopo M7) | test con server simulati per YouTube, Twitch e Kick; nessuna regola AI sostituisce quelle esplicite |
+| **M4** | Community Center e Soundboard | 7, 8 | punti con regole e transazioni (ledger con saldo verificabile), XP, livelli, badge, quest, streak, Loyalty Shop, giochi senza denaro (dadi, ruota, quiz, trivia, voti, giveaway, sfide, obiettivi e battaglie di squadra), Soundboard con pacchetti, ducking, fade, kill switch, `!sound` e `!soundpack`, Web Soundboard con token temporanei e revocabili | transazioni atomiche (test di concorrenza); nessun cash-out; Web Soundboard attiva solo con un URL pubblico configurato |
+| **M5** | Overlay, effetti e Creator Tools | 4, 5, 6, 12 | timeline delle animazioni, gruppi, tipologie e animazioni mancanti (rilevate voce per voce rispetto all'elenco della fase 4), conversione dei widget StreamElements supportati, collezioni, preferiti, Chaos Mode, richieste GIF da chat, Goal Studio, top supporter, contest, Now Playing (da sorgenti autorizzate, o inserito a mano o via API) | ogni template e tipologia è provato in un test di rendering; round-trip dell'export senza perdite |
+| **M6** | Control Room, controller e Smart Environment | 9, 10, 11 | Control Room responsive (PWA facoltativa, senza installazioni) con sessioni e ruoli dedicati, profili e kill switch globale; gamepad, Web Serial e registratore di macro nel Bridge; plugin Stream Deck e Touch Portal originali come asset; Hue, Nanoleaf, WLED, MQTT, Home Assistant, OSC, Art-Net, Govee (D4), luci reattive all'audio (analisi nel browser, nessun audio sul server) | ogni connettore ha un simulatore nei test; zero polling dove il dispositivo offre eventi |
+| **M7** | Analytics, AI Assistant e plugin | 13, 14, 15 | aggregati incrementali (tabelle per giorno, senza scansioni complete), grafici, CSV, retention e cancellazione; AI facoltativa con budget, timeout e conferma per le azioni che cambiano la configurazione; plugin con manifest e permessi, eseguiti in **processi figli** con il permission model di Node (`--permission`, accesso solo alla propria cartella, rete solo tramite il proxy delle capacità), più install, update, disable, uninstall e log | test di isolamento: un plugin non legge il DB, i segreti o altri file; l'AI non esegue azioni senza conferma |
+| **M8** | Sicurezza, performance, documenti e release | 17–20 | audit completo di ogni modulo (SECURITY_REVIEW), confronto con la baseline 0.2.0, matrici di parità con Streamer.bot, Lumia, StreamElements e Streamlabs (con Touch Portal e Stream Deck), STREAMFORGE_MODULES, PLUGIN_DEVELOPMENT, migrazioni 0.2.0 → 0.3.0, e infine la release | tutti i 13 controlli della fase 20 |
+
+**Ordine e motivi:**
+- M1 viene prima perché tutto il resto dipende da moduli attivabili e da servizi condivisi.
+- M2 viene presto perché ogni modulo successivo espone azioni nell'editor.
+- M4 viene prima di M5 e M6 perché i punti alimentano shop, soundboard e luci.
+
+---
+
+## 5. Release unica (fase 20)
+
+La versione proposta è la **0.3.0**. La sequenza ripete quella già verificata per la 0.2.0:
+1. CI verde su `main` con build amd64 e arm64.
+2. `release-image.yml` con conferma: tag immutabile e digest.
+3. `verify-public.yml`.
+4. `umbrel-e2e.yml` e `umbrel-update.yml`, cioè installazione, aggiornamento 0.2.0 → 0.3.0 e rollback a 0.2.0, su amd64 e arm64.
+5. Linter Umbrel con `--check-images`.
+6. Solo dopo, aggiornamento dello store.
+
+`latest` non si usa mai come riferimento di deployment.
+
+**Dati durante l'aggiornamento:**
+- le migrazioni sono solo additive;
+- prima di ogni migrazione si fa una copia `pre-migration` automatica, come già avviene;
+- un test di migrazione parte da un database 0.2.0 popolato.
+
+---
+
+## 6. Stima e rischi
+
+**Dimensione:**
+- È di gran lunga la milestone più grande: circa 3–4 volte la 0.2.0.
+- A titolo indicativo servono **30–45 sessioni di lavoro**, con M1, M2 e M4 come le più pesanti.
+
+**Rischi principali:**
+- **RAM con molti moduli attivi.** Si mitiga con il caricamento lazy e la misura per modulo, e un modulo che sfora resta opzionale.
+- **Isolamento dei plugin.** Il permission model di Node è stabile in Node 26 ma non è una sandbox di sicurezza totale: un plugin installato resta codice di cui l'utente si fida, con capacità limitate. Va documentato senza esagerare le garanzie.
+- **API esterne mai provate dal vero.** Twitch, YouTube, Hue e gli altri sono provati con simulatori. Le prove reali spettano all'utente, come per la 0.2.0.
+- **Perimetro.** Se un punto risulta impraticabile, finisce nella matrice come "bloccato" o "dipendenza esterna", senza pulsanti finti.
+
+---
+
+## 7. Decisioni richieste al proprietario
+
+| # | Decisione | Proposta |
+|---|---|---|
+| D1 | Esposizione pubblica per Web Soundboard, login degli spettatori, mance e Kick | Funzioni complete ma **spente di default**; si attivano solo inserendo un URL pubblico (tunnel a scelta dell'utente). La guida documenta Tailscale Funnel e Cloudflare Tunnel |
+| D2 | YouTube | Sì, con un progetto Google Cloud dell'utente e il consumo di quota mostrato |
+| D3 | Editor a nodi | `@xyflow/react` caricato in lazy solo nella pagina dell'editor. Il server non ne risente |
+| D4 | Govee | Solo LAN API, sui modelli che la supportano. La cloud API resta facoltativa |
+| D5 | Versione finale | 0.3.0, con la 0.2.0 come rollback |
+
+Finché non c'è risposta si procede con le proposte, che restano reversibili prima della release.
+
+---
+
+## 8. Collaudo 0.2.0 in corso
+
+Il collaudo sul Mac Pro della 0.2.0 pubblicata ([MACPRO_REAL_HARDWARE_TEST.md](MACPRO_REAL_HARDWARE_TEST.md)) è indipendente da questo branch e prosegue in parallelo. I problemi trovati lì vengono segnalati prima di qualsiasi correzione. Se servisse, una correzione andrebbe su `main` come 0.2.x, solo con il consenso esplicito del proprietario.
