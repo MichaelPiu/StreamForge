@@ -8,6 +8,7 @@
     "ramGb": 16
   },
   "idleSeconds": 20,
+  "repeat": 3,
   "scenarios": [
     {
       "name": "core",
@@ -16,8 +17,13 @@
         "studio",
         "chat"
       ],
-      "rssMb": 144,
-      "heapUsedMb": 37.9,
+      "rssMb": 139.3,
+      "rssRunsMb": [
+        139.3,
+        139.1,
+        139.3
+      ],
+      "heapUsedMb": 24.4,
       "cpuPercentAvg": 0,
       "periodicTasks": [
         "overlays/prune"
@@ -31,8 +37,13 @@
         "chat",
         "effects"
       ],
-      "rssMb": 152.1,
-      "heapUsedMb": 30.6,
+      "rssMb": 153.3,
+      "rssRunsMb": [
+        153.3,
+        153.5,
+        153.1
+      ],
+      "heapUsedMb": 24.8,
       "cpuPercentAvg": 0,
       "periodicTasks": [
         "overlays/prune"
@@ -46,8 +57,13 @@
         "chat",
         "extapi"
       ],
-      "rssMb": 148.5,
-      "heapUsedMb": 28.7,
+      "rssMb": 149.6,
+      "rssRunsMb": [
+        150,
+        149.5,
+        149.6
+      ],
+      "heapUsedMb": 24.7,
       "cpuPercentAvg": 0,
       "periodicTasks": [
         "overlays/prune"
@@ -61,8 +77,13 @@
         "chat",
         "twitch"
       ],
-      "rssMb": 144.2,
-      "heapUsedMb": 37.9,
+      "rssMb": 139.1,
+      "rssRunsMb": [
+        139.2,
+        139.1,
+        139
+      ],
+      "heapUsedMb": 24.4,
       "cpuPercentAvg": 0,
       "periodicTasks": [
         "overlays/prune"
@@ -76,8 +97,13 @@
         "chat",
         "obs"
       ],
-      "rssMb": 138.5,
-      "heapUsedMb": 33,
+      "rssMb": 145.5,
+      "rssRunsMb": [
+        139.2,
+        145.5,
+        145.7
+      ],
+      "heapUsedMb": 24.4,
       "cpuPercentAvg": 0,
       "periodicTasks": [
         "overlays/prune"
@@ -91,8 +117,13 @@
         "chat",
         "bridge"
       ],
-      "rssMb": 137.7,
-      "heapUsedMb": 33,
+      "rssMb": 139.2,
+      "rssRunsMb": [
+        139.1,
+        139.4,
+        139.2
+      ],
+      "heapUsedMb": 24.4,
       "cpuPercentAvg": 0,
       "periodicTasks": [
         "overlays/prune"
@@ -110,8 +141,13 @@
         "obs",
         "bridge"
       ],
-      "rssMb": 152.3,
-      "heapUsedMb": 34,
+      "rssMb": 152.6,
+      "rssRunsMb": [
+        152.8,
+        152.5,
+        152.6
+      ],
+      "heapUsedMb": 25.1,
       "cpuPercentAvg": 0,
       "periodicTasks": [
         "overlays/prune"
@@ -119,12 +155,12 @@
     }
   ],
   "incrementalMb": {
-    "core+effects": 8.1,
-    "core+extapi": 4.5,
-    "core+twitch": 0.2,
-    "core+obs": -5.5,
-    "core+bridge": -6.3,
-    "tutti": 8.3
+    "core+effects": 14,
+    "core+extapi": 10.3,
+    "core+twitch": -0.2,
+    "core+obs": 6.2,
+    "core+bridge": -0.1,
+    "tutti": 13.3
   },
   "soak": {
     "minutes": 10,
@@ -134,250 +170,250 @@
     "overlayReceived": 12000,
     "duplicates": 0,
     "deliveriesNotDone": 0,
-    "rssStartMb": 153,
-    "rssEndMb": 188.2,
-    "rssMaxMb": 188.8,
-    "heapSlopeSecondHalfMbPerMin": -0.08,
+    "rssStartMb": 154.4,
+    "rssEndMb": 191.4,
+    "rssMaxMb": 192.1,
+    "heapSlopeSecondHalfMbPerMin": -1.3199999999999998,
     "samples": [
       {
         "tSec": 0,
-        "rssMb": 153,
-        "heapUsedMb": 36.3,
-        "pending": 32
+        "rssMb": 154.4,
+        "heapUsedMb": 36.6,
+        "pending": 2
       },
       {
         "tSec": 15,
-        "rssMb": 154.7,
-        "heapUsedMb": 39.7,
-        "pending": 34
+        "rssMb": 155.5,
+        "heapUsedMb": 32.4,
+        "pending": 32
       },
       {
         "tSec": 30,
-        "rssMb": 160.3,
-        "heapUsedMb": 39.5,
-        "pending": 34
+        "rssMb": 160,
+        "heapUsedMb": 34,
+        "pending": 36
       },
       {
         "tSec": 45,
-        "rssMb": 161.9,
-        "heapUsedMb": 38.9,
-        "pending": 32
+        "rssMb": 162.9,
+        "heapUsedMb": 34.3,
+        "pending": 22
       },
       {
         "tSec": 60,
-        "rssMb": 163.1,
-        "heapUsedMb": 41.4,
-        "pending": 32
+        "rssMb": 167.5,
+        "heapUsedMb": 48.5,
+        "pending": 36
       },
       {
         "tSec": 75,
-        "rssMb": 173,
-        "heapUsedMb": 39.1,
+        "rssMb": 175.8,
+        "heapUsedMb": 46.1,
         "pending": 34
       },
       {
         "tSec": 90,
-        "rssMb": 184.6,
-        "heapUsedMb": 38.7,
-        "pending": 34
+        "rssMb": 184.3,
+        "heapUsedMb": 46.7,
+        "pending": 36
       },
       {
         "tSec": 105,
-        "rssMb": 185.8,
-        "heapUsedMb": 37.2,
+        "rssMb": 185.9,
+        "heapUsedMb": 45.1,
         "pending": 36
       },
       {
         "tSec": 120,
-        "rssMb": 186.5,
-        "heapUsedMb": 56.8,
-        "pending": 34
+        "rssMb": 189,
+        "heapUsedMb": 32.4,
+        "pending": 36
       },
       {
         "tSec": 135,
-        "rssMb": 188.8,
-        "heapUsedMb": 42.7,
+        "rssMb": 189,
+        "heapUsedMb": 52,
         "pending": 34
       },
       {
         "tSec": 150,
-        "rssMb": 187.3,
-        "heapUsedMb": 38.4,
+        "rssMb": 186.8,
+        "heapUsedMb": 48.7,
         "pending": 36
       },
       {
         "tSec": 165,
-        "rssMb": 187.3,
-        "heapUsedMb": 36.4,
+        "rssMb": 186.8,
+        "heapUsedMb": 47.4,
         "pending": 36
       },
       {
         "tSec": 180,
-        "rssMb": 187.3,
-        "heapUsedMb": 55.3,
+        "rssMb": 187.5,
+        "heapUsedMb": 45.3,
         "pending": 36
       },
       {
         "tSec": 195,
-        "rssMb": 187.5,
-        "heapUsedMb": 53.1,
-        "pending": 34
+        "rssMb": 190.2,
+        "heapUsedMb": 31.9,
+        "pending": 36
       },
       {
         "tSec": 210,
-        "rssMb": 187.6,
-        "heapUsedMb": 44.7,
-        "pending": 32
+        "rssMb": 190.2,
+        "heapUsedMb": 51.1,
+        "pending": 36
       },
       {
         "tSec": 225,
-        "rssMb": 187.9,
-        "heapUsedMb": 40.5,
+        "rssMb": 188.7,
+        "heapUsedMb": 47.1,
         "pending": 36
       },
       {
         "tSec": 240,
-        "rssMb": 188,
-        "heapUsedMb": 38.7,
-        "pending": 12
+        "rssMb": 188.7,
+        "heapUsedMb": 46.1,
+        "pending": 36
       },
       {
         "tSec": 255,
-        "rssMb": 188.5,
-        "heapUsedMb": 35.6,
+        "rssMb": 188.7,
+        "heapUsedMb": 44.1,
         "pending": 36
       },
       {
         "tSec": 270,
-        "rssMb": 188.2,
-        "heapUsedMb": 28.6,
+        "rssMb": 190.6,
+        "heapUsedMb": 28.1,
         "pending": 36
       },
       {
         "tSec": 285,
-        "rssMb": 187.7,
-        "heapUsedMb": 47.3,
+        "rssMb": 190.6,
+        "heapUsedMb": 47,
         "pending": 36
       },
       {
         "tSec": 300,
-        "rssMb": 187.7,
-        "heapUsedMb": 42.3,
-        "pending": 34
+        "rssMb": 188.7,
+        "heapUsedMb": 43,
+        "pending": 36
       },
       {
         "tSec": 315,
-        "rssMb": 187.8,
-        "heapUsedMb": 40.1,
+        "rssMb": 188.8,
+        "heapUsedMb": 41.1,
         "pending": 34
       },
       {
         "tSec": 330,
-        "rssMb": 187.8,
-        "heapUsedMb": 37.4,
-        "pending": 34
-      },
-      {
-        "tSec": 345,
-        "rssMb": 187.4,
-        "heapUsedMb": 35.6,
+        "rssMb": 188.8,
+        "heapUsedMb": 39.1,
         "pending": 36
       },
       {
+        "tSec": 345,
+        "rssMb": 188.8,
+        "heapUsedMb": 57.7,
+        "pending": 34
+      },
+      {
         "tSec": 360,
-        "rssMb": 187.6,
-        "heapUsedMb": 30.8,
+        "rssMb": 190.4,
+        "heapUsedMb": 42.1,
         "pending": 36
       },
       {
         "tSec": 375,
-        "rssMb": 187.7,
-        "heapUsedMb": 49.5,
-        "pending": 32
-      },
-      {
-        "tSec": 390,
-        "rssMb": 187.7,
-        "heapUsedMb": 47.2,
+        "rssMb": 189.5,
+        "heapUsedMb": 38.1,
         "pending": 36
       },
       {
+        "tSec": 390,
+        "rssMb": 189.5,
+        "heapUsedMb": 36.4,
+        "pending": 34
+      },
+      {
         "tSec": 405,
-        "rssMb": 187.8,
-        "heapUsedMb": 25.8,
-        "pending": 2
+        "rssMb": 190.3,
+        "heapUsedMb": 34.5,
+        "pending": 36
       },
       {
         "tSec": 420,
-        "rssMb": 187.8,
-        "heapUsedMb": 44.2,
+        "rssMb": 190.7,
+        "heapUsedMb": 53.1,
         "pending": 36
       },
       {
         "tSec": 435,
-        "rssMb": 187.4,
-        "heapUsedMb": 39.4,
-        "pending": 32
+        "rssMb": 191.9,
+        "heapUsedMb": 37.8,
+        "pending": 34
       },
       {
         "tSec": 450,
-        "rssMb": 187.6,
-        "heapUsedMb": 36.3,
+        "rssMb": 191.4,
+        "heapUsedMb": 33,
         "pending": 36
       },
       {
         "tSec": 465,
-        "rssMb": 187.7,
-        "heapUsedMb": 54.8,
+        "rssMb": 191.4,
+        "heapUsedMb": 31.1,
         "pending": 36
       },
       {
         "tSec": 480,
-        "rssMb": 188.1,
-        "heapUsedMb": 35.5,
-        "pending": 34
-      },
-      {
-        "tSec": 495,
-        "rssMb": 188.1,
-        "heapUsedMb": 30.8,
+        "rssMb": 191.5,
+        "heapUsedMb": 49.6,
         "pending": 36
       },
       {
+        "tSec": 495,
+        "rssMb": 191.5,
+        "heapUsedMb": 47.9,
+        "pending": 0
+      },
+      {
         "tSec": 510,
-        "rssMb": 188.2,
-        "heapUsedMb": 49.2,
+        "rssMb": 192.1,
+        "heapUsedMb": 32.8,
         "pending": 36
       },
       {
         "tSec": 525,
-        "rssMb": 188.2,
-        "heapUsedMb": 46.2,
-        "pending": 34
+        "rssMb": 191.5,
+        "heapUsedMb": 28.1,
+        "pending": 36
       },
       {
         "tSec": 540,
-        "rssMb": 188.2,
-        "heapUsedMb": 25.7,
+        "rssMb": 191.5,
+        "heapUsedMb": 46.5,
         "pending": 36
       },
       {
         "tSec": 555,
-        "rssMb": 188.2,
-        "heapUsedMb": 44.2,
-        "pending": 36
+        "rssMb": 191.5,
+        "heapUsedMb": 44.7,
+        "pending": 34
       },
       {
         "tSec": 570,
-        "rssMb": 188.2,
-        "heapUsedMb": 39.2,
-        "pending": 34
+        "rssMb": 191.5,
+        "heapUsedMb": 42.7,
+        "pending": 36
       },
       {
         "tSec": 585,
-        "rssMb": 188.2,
-        "heapUsedMb": 36.3,
-        "pending": 34
+        "rssMb": 191.4,
+        "heapUsedMb": 27.8,
+        "pending": 36
       }
     ],
     "ok": true
