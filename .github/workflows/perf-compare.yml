@@ -1,0 +1,79 @@
+name: Confronto prestazioni con la 0.2.0
+
+# Stesso runner, stesso script, build alternati: la 0.2.0 (tag v0.2.0) e il commit corrente
+# vengono misurati in sequenza A, B, A, B. I runner condivisi cambiano hardware da un'esecuzione
+# all'altra: solo un confronto sulla stessa macchina dice se c'è una regressione.
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Tag della versione di riferimento
+        default: v0.2.0
+      rounds:
+        description: Coppie di misure (A/B) per architettura
+        default: '2'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ inputs.baseline }} vs commit (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Build del commit corrente
+        run: npm ci && npm run build
+      - name: Build della versione di riferimento (worktree)
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "${{ inputs.baseline }}"
+          cd "$RUNNER_TEMP/base" && npm ci && npm run build
+      - name: Misure alternate
+        env:
+          SF_MEASURE_IDLE: '30'
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 ${{ inputs.rounds }}); do
+            SF_SERVER_DIR="$RUNNER_TEMP/base/apps/server" node scripts/measure.mjs > "base-$i.json"
+            node scripts/measure.mjs > "head-$i.json"
+          done
+          node -e '
+            const fs=require("fs"); const n=Number(process.argv[1]);
+            const load=(p)=>Array.from({length:n},(_,i)=>JSON.parse(fs.readFileSync(`${p}-${i+1}.json`)));
+            const med=(a)=>{const s=[...a].sort((x,y)=>x-y);return s.length%2?s[(s.length-1)/2]:(s[s.length/2-1]+s[s.length/2])/2};
+            const B=load("base"),H=load("head");
+            const row=(k,f)=>`| ${k} | ${med(B.map(f)).toFixed(1)} | ${med(H.map(f)).toFixed(1)} |`;
+            const out=["| Misura (mediana) | riferimento | commit |","|---|---:|---:|",
+              row("RSS a riposo (MB)",o=>o.idle.rssMb),row("CPU a riposo (%)",o=>o.idle.cpuPercentAvg),
+              row("Latenza p50 (ms)",o=>o.latencySteady.p50Ms),row("Latenza p95 (ms)",o=>o.latencySteady.p95Ms),
+              ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: eventi/s`,o=>o.bursts[j].eventsPerSec)),
+              ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: p95 (ms)`,o=>o.bursts[j].latency.p95Ms)),
+              ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: RSS di picco (MB)`,o=>o.bursts[j].peakRssMb)),
+              row("RSS dopo le raffiche (MB)",o=>o.afterBurstsRssMb)];
+            const ok=[...B,...H].every(o=>o.final.ok&&o.recovery.ok&&o.bursts.every(b=>b.check.ok));
+            out.push("",`Eventi persi o duplicati: ${ok?"nessuno":"SÌ"}`, `CPU: ${H[0].host.cpuModel}`);
+            fs.writeFileSync("compare.md",out.join("\n")); console.log(out.join("\n")); if(!ok) process.exit(1);
+          ' "${{ inputs.rounds }}"
+          cat compare.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: perf-compare-${{ matrix.arch }}
+          path: |
+            base-*.json
+            head-*.json
+            compare.md

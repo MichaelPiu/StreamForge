@@ -1,0 +1,157 @@
+{
+  "host": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "node": "v26.13.1",
+    "cpus": 12,
+    "cpuModel": "Apple M2 Pro",
+    "ramGb": 16
+  },
+  "idleSeconds": 3,
+  "scenarios": [
+    {
+      "name": "core",
+      "modules": [
+        "automation",
+        "studio",
+        "chat"
+      ],
+      "rssMb": 150.6,
+      "heapUsedMb": 24.9,
+      "cpuPercentAvg": 0,
+      "periodicTasks": [
+        "overlays/prune"
+      ]
+    },
+    {
+      "name": "core+effects",
+      "modules": [
+        "automation",
+        "studio",
+        "chat",
+        "effects"
+      ],
+      "rssMb": 160.7,
+      "heapUsedMb": 31.1,
+      "cpuPercentAvg": 0,
+      "periodicTasks": [
+        "overlays/prune"
+      ]
+    },
+    {
+      "name": "core+extapi",
+      "modules": [
+        "automation",
+        "studio",
+        "chat",
+        "extapi"
+      ],
+      "rssMb": 155.7,
+      "heapUsedMb": 25.4,
+      "cpuPercentAvg": 0,
+      "periodicTasks": [
+        "overlays/prune"
+      ]
+    },
+    {
+      "name": "core+twitch",
+      "modules": [
+        "automation",
+        "studio",
+        "chat",
+        "twitch"
+      ],
+      "rssMb": 156,
+      "heapUsedMb": 28.8,
+      "cpuPercentAvg": 0,
+      "periodicTasks": [
+        "overlays/prune"
+      ]
+    },
+    {
+      "name": "core+obs",
+      "modules": [
+        "automation",
+        "studio",
+        "chat",
+        "obs"
+      ],
+      "rssMb": 152.5,
+      "heapUsedMb": 25.1,
+      "cpuPercentAvg": 0,
+      "periodicTasks": [
+        "overlays/prune"
+      ]
+    },
+    {
+      "name": "core+bridge",
+      "modules": [
+        "automation",
+        "studio",
+        "chat",
+        "bridge"
+      ],
+      "rssMb": 155.2,
+      "heapUsedMb": 28.7,
+      "cpuPercentAvg": 0,
+      "periodicTasks": [
+        "overlays/prune"
+      ]
+    },
+    {
+      "name": "tutti",
+      "modules": [
+        "automation",
+        "studio",
+        "chat",
+        "effects",
+        "extapi",
+        "twitch",
+        "obs",
+        "bridge"
+      ],
+      "rssMb": 169.4,
+      "heapUsedMb": 39.2,
+      "cpuPercentAvg": 0,
+      "periodicTasks": [
+        "overlays/prune"
+      ]
+    }
+  ],
+  "incrementalMb": {
+    "core+effects": 10.1,
+    "core+extapi": 5.1,
+    "core+twitch": 5.4,
+    "core+obs": 1.9,
+    "core+bridge": 4.6,
+    "tutti": 18.8
+  },
+  "soak": {
+    "minutes": 0.5,
+    "ratePerSec": 20,
+    "eventsSent": 600,
+    "eventsInDb": 600,
+    "overlayReceived": 600,
+    "duplicates": 0,
+    "deliveriesNotDone": 0,
+    "rssStartMb": 172,
+    "rssEndMb": 175.8,
+    "rssMaxMb": 175.8,
+    "heapSlopeSecondHalfMbPerMin": 0,
+    "samples": [
+      {
+        "tSec": 0,
+        "rssMb": 172,
+        "heapUsedMb": 42.1,
+        "pending": 24
+      },
+      {
+        "tSec": 15,
+        "rssMb": 175.8,
+        "heapUsedMb": 53.9,
+        "pending": 32
+      }
+    ],
+    "ok": true
+  }
+}

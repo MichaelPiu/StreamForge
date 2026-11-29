@@ -233,3 +233,33 @@ streamforge/
 ## 11. Riutilizzo di codice esistente
 
 Il progetto `twitch-first-chat` (MIT, tuo) contiene codice già testato in produzione: Device Code Flow Twitch con refresh, client EventSub WebSocket con reconnect/keepalive, hub WebSocket per overlay, auth admin, packaging Umbrel con `PROXY_AUTH_WHITELIST`. Verrà **portato in TypeScript e adattato** all'interfaccia `Connector`, non copiato a scatola chiusa.
+
+## 12. Core modulare (M1 della milestone Platform Expansion)
+
+Servizi condivisi, passati ai moduli tramite `AppContext`. Ognuno esiste in una sola copia:
+
+| Servizio | File | Cosa fa |
+|---|---|---|
+| Registro dei moduli | `core/module-registry.ts`, `packages/shared/src/modules.ts` | moduli core e opzionali, dipendenze, stato in `module_settings`, `STREAMFORGE_DISABLED_MODULES` |
+| Scheduler | `core/scheduler.ts` | un solo timer per tutti i compiti periodici; `cancelOwner` quando un modulo si ferma |
+| Queue Manager | `core/queue.ts` | lane con concorrenza, pausa, regole di avvio, backpressure, statistiche; backlog in memoria (`PriorityBacklog`) o persistente |
+| Outbound HTTP | `core/net/outbound.ts` | richieste in uscita con politica `public`/`lan`/`trusted`, controllo degli indirizzi nella lookup del socket, limiti |
+| Permessi | `core/permissions.ts`, `roleCapabilities()` | capability per prefisso di rotta, ruoli, fail-closed |
+
+### Ciclo di vita di un modulo opzionale
+
+1. `app.ts` applica le migrazioni di **tutti** i moduli, compresi quelli spenti, e registra i loro campi cifrati (D-19).
+2. Il registro legge lo stato. Per ogni modulo attivo esegue `await import('./modules/<x>/module.ts')`. Il modulo diventa un chunk separato del bundle e viene aggiunto al `ModuleHost`.
+3. Per i moduli spenti:
+   - le sub-action falliscono con «Il modulo … è disattivato»;
+   - le integrazioni non vengono registrate;
+   - le loro rotte rispondono 404 `module_disabled`.
+4. `PUT /api/v1/system/modules/:id` salva lo stato e chiede un riavvio nello stesso processo (`requestRestart`): `main.ts` chiude l'app e la ricostruisce.
+
+### Modulo opzionale nuovo (dalla M2 in poi)
+
+- **Registrazione:** una voce in `MODULES` (shared), le migrazioni in un file a parte (`migrations.ts`), la parte statica (campi cifrati) in `static.ts`, il resto caricato con `import()`.
+- **Pagine della dashboard:** vanno in `MODULE_ROUTES` e `ROUTE_CAPABILITY` e si caricano con `lazy()`.
+- **Timer:** solo tramite `ctx.scheduler`, con owner = id del modulo.
+- **Code:** solo tramite `ctx.queues`.
+- **Rete:** solo tramite `ctx.outbound`.

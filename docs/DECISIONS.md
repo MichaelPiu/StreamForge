@@ -248,3 +248,53 @@ MIDI, sintesi vocale, tasti e gamepad passano da una pagina della dashboard aper
 
 ### D-17 — Un'unica release e prova di aggiornamento prima dello store
 La milestone esce come 0.2.0, senza versioni intermedie. Prima di aggiornare lo store, `umbrel-update.yml` installa la 0.1.0 dallo store pubblico dentro umbrelOS containerizzato, la aggiorna alla candidata con `umbreld` e prova il rollback con la copia pre-migration, su amd64 e arm64. Lo store pubblico non viene toccato durante la prova.
+
+## Decisioni della milestone Platform Expansion (0.3.0, in corso)
+
+Decisioni D1–D5 della [roadmap](PLATFORM_EXPANSION_ROADMAP.md#7-decisioni-richieste-al-proprietario), approvate dal proprietario il 2026-11-29 con queste condizioni:
+- **URL pubblico:** opzionale e **disattivato di default**. Nessuna esposizione automatica di dashboard, API o servizi interni.
+- **YouTube:** OAuth e configurazione forniti dall'utente; gestione di quota, rate limit e rinnovo dei token.
+- **`@xyflow/react`:** caricato solo quando si apre l'editor.
+- **Govee:** è la prima integrazione Smart Lights, come provider indipendente, disattivabile e sostituibile. Nessun servizio cloud diventa obbligatorio per il Core.
+- **Versione:** 0.3.0, con la 0.2.0 come rollback immutabile.
+
+### D-18 — Moduli opzionali: attivazione con riavvio nello stesso processo
+Un modulo opzionale si attiva o disattiva dalla pagina Moduli (solo il proprietario) o con `STREAMFORGE_DISABLED_MODULES`.
+- **Come funziona:**
+  - Il cambio di stato ricostruisce l'app nello stesso processo (lo stesso meccanismo del ripristino di un backup, circa 0,1 s).
+  - Un modulo spento non viene importato (chunk separato di esbuild), non registra rotte, non avvia timer, connessioni né code.
+- **Perché non a caldo:** Fastify non permette di rimuovere rotte dopo l'avvio. Ricostruire l'app è più semplice e più sicuro che tenere rotte "dormienti".
+- **Limite onesto:** il codice di un modulo già caricato e poi disattivato resta in memoria (gli import ESM non si scaricano) fino al riavvio del container. Però non esegue nulla.
+
+### D-19 — Lo schema di tutti i moduli resta applicato
+Le migrazioni dei moduli opzionali vengono applicate anche quando il modulo è spento. Anche i campi cifrati del modulo (per esempio le chiavi GIPHY/Tenor) restano registrati per la rotazione delle chiavi.
+- **Perché:** disattivare un modulo non deve mai perdere o rendere illeggibili i suoi dati. Riattivandolo, tutto è com'era.
+
+### D-20 — Permessi per capability, decisi per prefisso di rotta
+Ogni rotta `/api/v1` richiede una capability (`automation:write`, `effects:control`, `users:manage`…), decisa in un solo file (`core/permissions.ts`) in base al prefisso e al metodo.
+- **Ruoli:**
+  - `owner`: tutto;
+  - `admin`: tutto tranne utenti, moduli e sicurezza dei dati;
+  - `moderator`: live, chat, coda effetti, esecuzione azioni.
+- **Fail-closed:** una rotta non descritta richiede `security:manage`, cioè solo il proprietario. Un test fallisce se una rotta registrata ricade in questo caso.
+- **Nota:** nella 0.2.0 il ruolo era salvato ma non applicato. Non era sfruttabile, perché esisteva solo il proprietario e non c'era modo di creare altri utenti.
+
+### D-21 — Richieste in uscita con controllo degli indirizzi nella connessione
+`core/net/outbound.ts` sostituisce `fetch` per automazioni, Discord e Twitch.
+- **Controllo nel socket:** l'indirizzo viene verificato nella `lookup` usata dal socket, non in un controllo preliminare separato. Così un nome che cambia IP tra controllo e connessione (DNS rebinding) viene bloccato.
+- **Altre protezioni:**
+  - i redirect sono seguiti solo se richiesto, e ricontrollati;
+  - limiti di dimensione (letta in streaming), timeout e richieste al minuto per host;
+  - i metadati cloud (169.254.169.254) sono bloccati anche con la rete locale ammessa.
+
+### D-22 — Scheduler unico e timer solo quando servono
+I compiti periodici passano da `core/scheduler.ts`: un solo timer di sistema, armato sulla scadenza più vicina.
+- **Compiti a richiesta:** ping dei WebSocket, campionamento della CPU, statistiche live e cron esistono solo quando c'è qualcuno da servire (dashboard, overlay, client API, pianificazioni attive).
+- **A riposo:** resta solo la pulizia oraria degli overlay.
+- **Timeout locali:** i timeout legati a una singola operazione (hello di un overlay, sicurezza di un effetto, prossima consegna dell'Event Bus) restano locali e si armano solo durante l'operazione.
+
+### D-23 — Un solo Queue Manager per code diverse
+Le code delle azioni (persistenti in SQLite, FIFO) e la coda degli effetti (in memoria, a priorità con overflow) sono lane dello stesso `core/queue.ts`.
+- **In comune:** concorrenza, pausa, regole di avvio, backpressure e statistiche.
+- **Diverso:** solo il backlog.
+- **Backpressure delle azioni:** oltre 10 000 esecuzioni in attesa in una coda, le nuove vengono registrate come **fallite con motivo**, mai perse in silenzio.

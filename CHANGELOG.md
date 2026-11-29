@@ -4,6 +4,25 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
+Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansion`. Nessuna release intermedia: uscirà come 0.3.0.
+
+### M1 — Core modulare e performance
+- **Moduli attivabili:**
+  - Effetti interattivi, API esterna, Twitch, OBS Studio e Desktop Bridge si spengono dalla nuova pagina **Moduli** (solo il proprietario) o con `STREAMFORGE_DISABLED_MODULES`.
+  - Un modulo spento non viene caricato e non avvia timer, connessioni né code; i suoi dati restano nel database.
+- **Scheduler unico:** nessun timer periodico a riposo tranne la pulizia oraria. Ping, statistiche e cron partono solo quando servono.
+- **Queue Manager comune** per code delle azioni ed effetti, con statistiche nella pagina Moduli e backpressure delle azioni.
+- **Richieste HTTP in uscita centralizzate:**
+  - protezione SSRF anche contro il DNS rebinding;
+  - redirect ricontrollati;
+  - limiti di dimensione, tempo e frequenza.
+- **Permessi granulari:**
+  - capability per ogni rotta e ruoli `owner`, `admin` e `moderator`;
+  - pagina **Utenti e ruoli** per creare amministratori e moderatori;
+  - la dashboard mostra solo le pagine consentite.
+- **Dashboard più leggera:** le pagine si caricano quando si aprono. Il primo caricamento scende da ~600 KB a ~293 KB (92 KB compressi).
+- **Misure:** RAM per modulo e test prolungato (soak) in CI su amd64 e arm64.
+
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 
 Immagine pubblica `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, costruita dal commit `6c55b1a` (tag `v0.2.0`). Community App Store aggiornato. Aggiornamento dalla 0.1.0 e rollback verificati in umbrelOS containerizzato su amd64 e arm64. **Non** verificati: Umbrel reale, OBS Studio, Twitch e OBS WebSocket reali ([report](docs/RELEASE_MILESTONE_REPORT.md)).

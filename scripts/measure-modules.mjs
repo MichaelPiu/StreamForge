@@ -25,6 +25,9 @@ const PASSWORD = 'misura-password-123';
 const IDLE_S = Number(process.env.SF_MODULES_IDLE ?? 20);
 const SOAK_MIN = Number(process.env.SF_SOAK_MIN ?? 10);
 const SOAK_RATE = Number(process.env.SF_SOAK_RATE ?? 20);
+/** Ripetizioni per scenario: l'RSS di un singolo avvio varia di alcuni MB, si usa la mediana. */
+const REPEAT = Number(process.env.SF_MODULES_REPEAT ?? 3);
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
 const OPTIONAL = ['effects', 'extapi', 'twitch', 'obs', 'bridge'];
 const base = `http://127.0.0.1:${PORT}`;
 const serverCwd = new URL('../apps/server/', import.meta.url);
@@ -84,6 +87,7 @@ const post = async (path, body) => {
 const out = {
   host: { platform: process.platform, arch: process.arch, node: process.version, cpus: cpus().length, cpuModel: cpus()[0]?.model ?? '?', ramGb: Math.round(totalmem() / 1073741824) },
   idleSeconds: IDLE_S,
+  repeat: REPEAT,
   scenarios: [],
   incrementalMb: {},
   soak: null,
@@ -96,17 +100,21 @@ try {
     { name: 'tutti', disabled: [] },
   ];
   for (const sc of scenarios) {
-    start(sc.disabled);
-    await waitHealthy();
-    await login();
-    // Il login e il primo avvio allocano: si misura dopo un periodo di riposo.
-    await sleep(2000);
-    const c0 = cpuSec();
-    await sleep(IDLE_S * 1000);
-    const cpu = ((cpuSec() - c0) / IDLE_S) * 100;
-    const diag = await get('/api/v1/system/diagnostics');
-    out.scenarios.push({ name: sc.name, modules: diag.modules, rssMb: rss(), heapUsedMb: diag.memory.heapUsedMb, cpuPercentAvg: r1(cpu), periodicTasks: diag.tasks.map((t) => `${t.owner}/${t.name}`) });
-    await stop();
+    const runs = [];
+    for (let k = 0; k < REPEAT; k++) {
+      start(sc.disabled);
+      await waitHealthy();
+      await login();
+      // Il login e il primo avvio allocano: si misura dopo un periodo di riposo.
+      await sleep(2000);
+      const c0 = cpuSec();
+      await sleep(IDLE_S * 1000);
+      const cpu = ((cpuSec() - c0) / IDLE_S) * 100;
+      const diag = await get('/api/v1/system/diagnostics');
+      runs.push({ modules: diag.modules, rssMb: rss(), heapUsedMb: diag.memory.heapUsedMb, cpuPercentAvg: r1(cpu), periodicTasks: diag.tasks.map((t) => `${t.owner}/${t.name}`) });
+      await stop();
+    }
+    out.scenarios.push({ name: sc.name, modules: runs[0].modules, rssMb: r1(median(runs.map((r) => r.rssMb))), rssRunsMb: runs.map((r) => r.rssMb), heapUsedMb: r1(median(runs.map((r) => r.heapUsedMb))), cpuPercentAvg: r1(median(runs.map((r) => r.cpuPercentAvg))), periodicTasks: runs[0].periodicTasks });
   }
   const core = out.scenarios.find((s) => s.name === 'core').rssMb;
   for (const s of out.scenarios) if (s.name !== 'core') out.incrementalMb[s.name] = r1(s.rssMb - core);

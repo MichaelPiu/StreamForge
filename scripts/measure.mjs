@@ -18,7 +18,8 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir, cpus, totalmem } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { OverlayConnection } from '../apps/overlay/src/connection.ts';
 
@@ -31,7 +32,8 @@ const IDLE_S = Number(process.env.SF_MEASURE_IDLE ?? 30);
 const CONCURRENCY = 32;
 const base = `http://127.0.0.1:${PORT}`;
 const dataDir = mkdtempSync(join(tmpdir(), 'sf-measure-'));
-const serverCwd = new URL('../apps/server/', import.meta.url);
+// SF_SERVER_DIR: misura un altro build (per esempio la 0.2.0 in un worktree) con lo stesso script.
+const serverCwd = process.env.SF_SERVER_DIR ? pathToFileURL(resolve(process.env.SF_SERVER_DIR) + '/') : new URL('../apps/server/', import.meta.url);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const r1 = (n) => Math.round(n * 10) / 10;

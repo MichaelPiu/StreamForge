@@ -1,6 +1,9 @@
 # StreamForge: roadmap tecnica di "Master Expansion & Complete Platform"
 
-> **Stato:** fase 0 completata il 2026-11-29. Lo sviluppo non è ancora iniziato.
+> **Stato al 2026-11-29:**
+> - fase 0 completata;
+> - **M1 completata** sul branch ([M1_REPORT.md](M1_REPORT.md)), in attesa dell'approvazione del proprietario;
+> - M2 non iniziata.
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
 >
