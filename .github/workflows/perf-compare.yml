@@ -1,14 +1,15 @@
-name: Confronto prestazioni con la 0.2.0
+name: Confronto prestazioni (0.2.0 e M1)
 
-# Stesso runner, stesso script, build alternati: la 0.2.0 (tag v0.2.0) e il commit corrente
-# vengono misurati in sequenza A, B, A, B. I runner condivisi cambiano hardware da un'esecuzione
+# Stesso runner, stesso script, build alternati: il riferimento (tag v0.2.0, oppure M1 =
+# commit e25fdc1) e il commit corrente vengono misurati in sequenza A, B, A, B, sia con
+# measure.mjs (Event Bus, overlay, RAM) sia con measure-automation.mjs (motore delle azioni). I runner condivisi cambiano hardware da un'esecuzione
 # all'altra: solo un confronto sulla stessa macchina dice se c'è una regressione.
 on:
   # Su un branch di milestone parte da solo quando cambiano lo script o il workflow
   # (workflow_dispatch funziona solo dal branch principale).
   push:
     branches: ['milestone/**']
-    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs']
+    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-automation.mjs']
   workflow_dispatch:
     inputs:
       baseline:
@@ -23,10 +24,13 @@ permissions:
 
 jobs:
   compare:
-    name: ${{ inputs.baseline || 'v0.2.0' }} vs commit (${{ matrix.arch }})
+    name: ${{ inputs.baseline || matrix.baseline }} vs commit (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
+        # Su push: 0.2.0 (rollback) e M1 (e25fdc1, codice approvato). Da dispatch: solo il tag indicato.
+        baseline: ${{ fromJSON(inputs.baseline && format('["{0}"]', inputs.baseline) || '["v0.2.0","e25fdc1"]') }}
+        arch: [amd64, arm64]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -46,7 +50,7 @@ jobs:
         run: npm ci && npm run build
       - name: Build della versione di riferimento (worktree)
         run: |
-          git worktree add "$RUNNER_TEMP/base" "${{ inputs.baseline || 'v0.2.0' }}"
+          git worktree add "$RUNNER_TEMP/base" "${{ inputs.baseline || matrix.baseline }}"
           cd "$RUNNER_TEMP/base" && npm ci && npm run build
       - name: Misure alternate
         env:
@@ -56,6 +60,8 @@ jobs:
           for i in $(seq 1 ${{ inputs.rounds || '2' }}); do
             SF_SERVER_DIR="$RUNNER_TEMP/base/apps/server" node scripts/measure.mjs > "base-$i.json"
             node scripts/measure.mjs > "head-$i.json"
+            SF_SERVER_DIR="$RUNNER_TEMP/base/apps/server" node scripts/measure-automation.mjs > "auto-base-$i.json"
+            node scripts/measure-automation.mjs > "auto-head-$i.json"
           done
           node -e '
             const fs=require("fs"); const n=Number(process.argv[1]);
@@ -70,15 +76,22 @@ jobs:
               ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: p95 (ms)`,o=>o.bursts[j].latency.p95Ms)),
               ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: RSS di picco (MB)`,o=>o.bursts[j].peakRssMb)),
               row("RSS dopo le raffiche (MB)",o=>o.afterBurstsRssMb)];
-            const ok=[...B,...H].every(o=>o.final.ok&&o.recovery.ok&&o.bursts.every(b=>b.check.ok));
+            const AB=load("auto-base"),AH=load("auto-head");
+            const arow=(k,f)=>`| ${k} | ${med(AB.map(f)).toFixed(1)} | ${med(AH.map(f)).toFixed(1)} |`;
+            out.push("","**Motore di automazione** ("+AH[0].events+" eventi, "+AH[0].stepsPerRun+" passi per esecuzione)","","| Misura (mediana) | riferimento | commit |","|---|---:|---:|",
+              arow("Esecuzioni/s",o=>o.runsPerSec),arow("Tempo totale (ms)",o=>o.totalMs),
+              arow("Durata esecuzione p50 (ms)",o=>o.runMs.p50),arow("Durata esecuzione p95 (ms)",o=>o.runMs.p95),
+              arow("Attesa in coda p95 (ms)",o=>o.queueWaitMs.p95),arow("RSS di picco (MB)",o=>o.rssPeakMb),arow("RSS dopo (MB)",o=>o.rssAfterMb));
+            const ok=[...B,...H].every(o=>o.final.ok&&o.recovery.ok&&o.bursts.every(b=>b.check.ok))&&[...AB,...AH].every(o=>o.ok);
             out.push("",`Eventi persi o duplicati: ${ok?"nessuno":"SÌ"}`, `CPU: ${H[0].host.cpuModel}`);
             fs.writeFileSync("compare.md",out.join("\n")); console.log(out.join("\n")); if(!ok) process.exit(1);
           ' "${{ inputs.rounds || '2' }}"
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
-          name: perf-compare-${{ matrix.arch }}
+          name: perf-compare-${{ inputs.baseline || matrix.baseline }}-${{ matrix.arch }}
           path: |
             base-*.json
             head-*.json
+            auto-*.json
             compare.md
