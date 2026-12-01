@@ -133,6 +133,9 @@ function triggerMatches(t: TriggerDef, e: StreamEvent): boolean {
   if (t.type === 'global_changed' && !eq('name', 'name')) return false;
   if (t.type === 'moderation_match' && (!eq('ruleId', 'ruleId') || !eq('modAction', 'modAction') || !eq('mode', 'mode'))) return false;
   if (t.type === 'event.custom' && !eq('name', 'name')) return false;
+  if (!eq('badgeId', 'badgeId') || !eq('questId', 'questId') || !eq('itemId', 'itemId') || !eq('soundId', 'soundId')) return false;
+  const minLevel = num('minLevel');
+  if (minLevel !== null && Number(e.data.level ?? 0) < minLevel) return false;
   const minMonths = num('minMonths');
   if (minMonths !== null && Number(e.data.months ?? 0) < minMonths) return false;
   const minCount = num('minCount');
@@ -237,8 +240,8 @@ export class AutomationEngine {
     this.extraTriggers.set(d.type, d);
   }
   /** Catalogo effettivo: cataloghi condivisi più i descrittori registrati dai moduli attivi. */
-  catalog(): { subActions: SubActionDescriptor[]; triggers: TriggerDescriptor[]; available: string[] } {
-    return { subActions: [...SUBACTION_CATALOG, ...this.extraSub.values()], triggers: [...TRIGGER_CATALOG, ...this.extraTriggers.values()], available: this.registeredTypes() };
+  catalog(): { subActions: SubActionDescriptor[]; triggers: TriggerDescriptor[]; available: string[]; unavailable: { prefix: string; reason: string }[] } {
+    return { subActions: [...SUBACTION_CATALOG, ...this.extraSub.values()], triggers: [...TRIGGER_CATALOG, ...this.extraTriggers.values()], available: this.registeredTypes(), unavailable: [...this.unavailable] };
   }
   isKnownSubAction(type: string): boolean {
     return this.extraSub.has(type) || SUBACTION_CATALOG.some((d) => d.type === type);

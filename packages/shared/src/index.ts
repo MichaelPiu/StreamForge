@@ -11,6 +11,7 @@ export * from './overlay-doc.ts';
 export * from './effects.ts';
 export * from './modules.ts';
 export * from './moderation.ts';
+export * from './community.ts';
 import type { OverlayDoc, OverlayState } from './overlay-doc.ts';
 import type { EffectCommand, EffectJob } from './effects.ts';
 import type { ActionRunDto } from './automation.ts';
@@ -184,6 +185,10 @@ export type AdminServerMessage =
   | { type: 'integration'; integration: IntegrationDto }
   /** Moderation (M3): a new or updated log entry, or changed settings (breaker, mode). */
   | { type: 'moderation'; entry?: ModLogEntry; settings?: ModSettings }
+  /** Community (M4): qualcosa è cambiato (profili, riscatti, giveaway, sondaggi): la pagina ricarica la parte indicata. */
+  | { type: 'community'; topic: 'profile' | 'redemption' | 'giveaway' | 'poll' | 'settings'; id?: string }
+  /** Soundboard (M4): stato della coda e del kill switch. */
+  | { type: 'soundboard'; topic: 'play' | 'state' | 'settings'; play?: unknown }
   /** Comando per la pagina Desktop Bridge aperta su un PC (notifiche, MIDI in uscita, sintesi vocale). */
   | { type: 'bridge'; command: { op: 'notify' | 'midi_out' | 'speak'; params: Record<string, string | number> } }
   | { type: 'ping'; t: number };

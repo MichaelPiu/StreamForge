@@ -1,0 +1,226 @@
+/**
+ * Community Center (M4, docs/M4_ARCHITECTURE.md): punti virtuali, XP, livelli, badge, quest, shop,
+ * classifiche, giveaway, sondaggi e giochi. I punti sono esclusivamente virtuali: nessuna
+ * conversione in denaro, nessun deposito né prelievo.
+ */
+
+export interface CommunitySettings {
+  /** Nome dei punti mostrato in chat e nella dashboard. */
+  currencyName: string;
+  earning: {
+    enabled: boolean;
+    chatPoints: number;
+    chatXp: number;
+    /** Secondi minimi tra due messaggi che assegnano punti allo stesso utente. */
+    minIntervalSec: number;
+    /** Lunghezza minima del messaggio (caratteri, spazi esclusi ai bordi). */
+    minLength: number;
+    /** Punti massimi guadagnati in chat per utente al giorno (0 = senza limite). */
+    dailyCap: number;
+    /** Messaggio uguale al precedente dello stesso utente: nessun punto. */
+    ignoreRepeats: boolean;
+    /** I comandi (!...) non assegnano punti di chat. */
+    ignoreCommands: boolean;
+    excludeUsers: string[];
+    /** Piattaforme che assegnano punti (vuoto = tutte quelle con chat). */
+    platforms: string[];
+    /** Bonus fissi per evento: non proporzionali a importi in denaro (D-39). */
+    bonuses: { follow: number; sub: number; resub: number; giftSub: number; raid: number; bits: number; donation: number; channelPoints: number };
+    xpBonuses: { follow: number; sub: number; raid: number };
+    /** Eventi di prova contano (solo per provare la configurazione). */
+    countTestEvents: boolean;
+  };
+  levels: { base: number; exponent: number; max: number };
+  games: {
+    /** Interruttore generale dei giochi (spento per impostazione predefinita, D-40). */
+    enabled: boolean;
+    dice: boolean;
+    roulette: boolean;
+    minBet: number;
+    maxBet: number;
+    cooldownSec: number;
+    /** Perdita netta massima per utente al giorno (0 = senza limite). */
+    dailyLossCap: number;
+  };
+}
+
+export const DEFAULT_COMMUNITY_SETTINGS: CommunitySettings = {
+  currencyName: 'punti',
+  earning: {
+    enabled: true,
+    chatPoints: 5,
+    chatXp: 10,
+    minIntervalSec: 60,
+    minLength: 3,
+    dailyCap: 500,
+    ignoreRepeats: true,
+    ignoreCommands: true,
+    excludeUsers: [],
+    platforms: [],
+    bonuses: { follow: 50, sub: 200, resub: 200, giftSub: 100, raid: 100, bits: 0, donation: 0, channelPoints: 0 },
+    xpBonuses: { follow: 25, sub: 100, raid: 50 },
+    countTestEvents: false,
+  },
+  levels: { base: 100, exponent: 1.5, max: 100 },
+  games: { enabled: false, dice: true, roulette: true, minBet: 10, maxBet: 500, cooldownSec: 30, dailyLossCap: 2000 },
+};
+
+export const COMMUNITY_LIMITS = { maxBadges: 200, maxQuests: 200, maxItems: 300, maxOptions: 10, maxOpenGiveaways: 5, maxOpenPolls: 5, maxPoints: 1_000_000 } as const;
+
+/** XP totale necessaria per raggiungere `level` (livello 1 = 0 XP). */
+export function xpForLevel(level: number, l: CommunitySettings['levels']): number {
+  if (level <= 1) return 0;
+  let total = 0;
+  for (let i = 1; i < level; i++) total += Math.round(l.base * Math.pow(i, l.exponent));
+  return total;
+}
+
+export function levelForXp(xp: number, l: CommunitySettings['levels']): number {
+  let level = 1;
+  let need = 0;
+  while (level < l.max) {
+    need += Math.round(l.base * Math.pow(level, l.exponent));
+    if (xp < need) break;
+    level++;
+  }
+  return level;
+}
+
+export const BADGE_METRICS = ['messages', 'xp', 'level', 'earned', 'streak', 'quests', 'giveaways_won', 'purchases', 'sounds', 'votes'] as const;
+export type BadgeMetric = (typeof BADGE_METRICS)[number];
+
+export interface BadgeDef {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  metric: BadgeMetric;
+  threshold: number;
+  enabled: boolean;
+}
+
+export const QUEST_METRICS = ['messages', 'earned', 'commands', 'sounds', 'purchases', 'votes', 'giveaways'] as const;
+export type QuestMetric = (typeof QUEST_METRICS)[number];
+
+export interface QuestDef {
+  id: string;
+  name: string;
+  description: string;
+  period: 'daily' | 'weekly' | 'custom';
+  metric: QuestMetric;
+  goal: number;
+  rewardPoints: number;
+  rewardXp: number;
+  /** Solo per period = custom (ISO). */
+  startsAt: string | null;
+  endsAt: string | null;
+  enabled: boolean;
+}
+
+export interface ShopItem {
+  id: string;
+  name: string;
+  description: string;
+  cost: number;
+  /** null = illimitato. */
+  stock: number | null;
+  /** 0 = senza limite. */
+  perUserLimit: number;
+  perUserWindow: 'day' | 'week' | 'ever';
+  cooldownSec: number;
+  minLevel: number;
+  roles: string[];
+  fulfil: { kind: 'manual' | 'action' | 'sound'; actionId?: string; soundId?: string };
+  enabled: boolean;
+}
+
+export type RedemptionStatus = 'pending' | 'fulfilled' | 'refunded';
+
+export interface RedemptionDto {
+  id: string;
+  itemId: string;
+  itemName: string;
+  user: string;
+  displayName: string;
+  cost: number;
+  status: RedemptionStatus;
+  input: string;
+  note: string;
+  ledgerId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  actor: string | null;
+}
+
+export interface GiveawayDef {
+  id: string;
+  title: string;
+  /** Parola o comando per partecipare dalla chat (es. !join), usato dal comando predefinito. */
+  keyword: string;
+  cost: number;
+  roles: string[];
+  minLevel: number;
+  /** Biglietti per gli abbonati (1 = come gli altri). */
+  subscriberTickets: number;
+  winners: number;
+  status: 'open' | 'closed' | 'drawn' | 'cancelled';
+  createdAt: number;
+  closesAt: number | null;
+}
+
+export interface GiveawayDto extends GiveawayDef {
+  entries: number;
+  tickets: number;
+  drawn: { user: string; displayName: string; drawnAt: number; rerolled: boolean }[];
+}
+
+export interface PollDef {
+  id: string;
+  question: string;
+  options: string[];
+  status: 'open' | 'closed';
+  createdAt: number;
+  closesAt: number | null;
+}
+
+export interface PollDto extends PollDef {
+  votes: number[];
+  total: number;
+}
+
+export interface CommunityProfileDto {
+  user: string;
+  displayName: string;
+  points: number;
+  xp: number;
+  level: number;
+  xpToNext: number;
+  messages: number;
+  earned: number;
+  streakDays: number;
+  quests: number;
+  purchases: number;
+  giveawaysWon: number;
+  sounds: number;
+  votes: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  badges: { id: string; name: string; icon: string; awardedAt: number }[];
+}
+
+export type GameKind = 'dice' | 'roulette';
+
+export interface GameResult {
+  ok: boolean;
+  reason?: string;
+  game: GameKind;
+  bet: number;
+  choice: string;
+  outcome: string;
+  win: boolean;
+  payout: number;
+  balance: number;
+}
+
+/** Colori della roulette europea (0 verde). */
+export const ROULETTE_RED = [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36] as const;

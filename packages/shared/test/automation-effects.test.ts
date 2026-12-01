@@ -19,7 +19,7 @@ describe('effetti delle sub-action', () => {
 
   it('solo logica, argomenti, letture locali, attese e commenti sono senza effetti', () => {
     const none = SUBACTION_CATALOG.filter((d) => subActionEffect(d.type) === 'none').map((d) => d.type);
-    for (const t of none) expect(t, t).toMatch(/^(logic\.|core\.(delay|fail|set_argument|random_number|random_choice|global_get|user_var_get|call_macro|run_action|log|comment)$|queue\.pending_count$|counter\.get$|quote\.(get|count)$|points\.(get|leaderboard)$|file\.(read_lines|exists)$)/);
+    for (const t of none) expect(t, t).toMatch(/^(logic\.|core\.(delay|fail|set_argument|random_number|random_choice|global_get|user_var_get|call_macro|run_action|log|comment)$|queue\.pending_count$|counter\.get$|quote\.(get|count)$|points\.(get|leaderboard)$|community\.(get_profile|leaderboard)$|file\.(read_lines|exists)$)/);
     expect(none.some((t) => /set$|update|add|delete|clear|write|pause|send/.test(t) && !t.startsWith('logic.'))).toBe(false);
   });
 

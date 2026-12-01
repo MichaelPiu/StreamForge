@@ -1,0 +1,653 @@
+import { createHash } from 'node:crypto';
+import {
+  COMMUNITY_LIMITS,
+  ROULETTE_RED,
+  levelForXp,
+  xpForLevel,
+  type CommunityProfileDto,
+  type CommunitySettings,
+  type GameKind,
+  type GameResult,
+  type GiveawayDef,
+  type GiveawayDto,
+  type PollDef,
+  type PollDto,
+  type QuestMetric,
+  type RedemptionDto,
+  type StreamEvent,
+} from '@streamforge/shared';
+import type { EventInput } from '../../core/events/bus.ts';
+import { ulid } from '../../core/ids.ts';
+import type { PointsLedger } from '../automation/ledger.ts';
+import type { CommunityStore, Counter, ProfileRow } from './store.ts';
+
+/**
+ * Logica del Community Center (M4). Ogni operazione che tocca punti o contatori è una transazione
+ * SQLite; gli eventi sul bus (level up, badge, quest…) partono dopo il commit.
+ * I punti sono virtuali: nessun importo in denaro entra nei calcoli (D-39, D-40).
+ */
+
+export interface CommunityPorts {
+  ledger: PointsLedger;
+  publish(e: EventInput): void;
+  /** Utente bloccato dalla moderazione (M3): non guadagna, non compra, non gioca. */
+  blocked(platform: string, login: string): boolean;
+  runAction(actionId: string, args: Record<string, unknown>, source: string): string | null;
+  /** Fornito dal modulo Soundboard quando è attivo. */
+  playSound?: (soundRef: string, o: { user: string; displayName: string; source: string }) => { ok: boolean; reason?: string };
+  notify(topic: 'profile' | 'redemption' | 'giveaway' | 'poll' | 'settings', id?: string): void;
+  audit(action: string, target: string | null, details: Record<string, unknown>, actor?: string | null): void;
+  /** Intero casuale in [0, max): crypto.randomInt in produzione, deterministico nei test. */
+  random(max: number): number;
+  now(): number;
+}
+
+export class CommunityError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+/** Giorno locale del server (TZ): base dei limiti giornalieri e delle quest giornaliere. */
+export function dayKey(t: number): string {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+export function dayStart(t: number): number {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+/** Settimana ISO (lunedì–domenica), es. 2026-W49. */
+export function weekKey(t: number): string {
+  const d = new Date(t);
+  const day = (d.getDay() + 6) % 7;
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - day + 3);
+  const firstThu = new Date(d.getFullYear(), 0, 4);
+  const week = 1 + Math.round(((d.getTime() - firstThu.getTime()) / 86400000 - 3 + ((firstThu.getDay() + 6) % 7)) / 7);
+  return `${d.getFullYear()}-W${pad(week)}`;
+}
+export function weekStart(t: number): number {
+  const d = new Date(dayStart(t));
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d.getTime();
+}
+
+const CHAT_PLATFORMS = new Set(['twitch', 'youtube', 'kick']);
+const userKey = (platform: string, login: string) => `${platform === 'system' ? 'twitch' : platform}:${login.toLowerCase()}`;
+const hashMsg = (s: string) => createHash('sha1').update(s.trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 16);
+
+export class CommunityService {
+  readonly store: CommunityStore;
+  readonly p: CommunityPorts;
+  private pending: EventInput[] = [];
+  private depth = 0;
+  private seenSincePrune = 0;
+
+  constructor(store: CommunityStore, ports: CommunityPorts) {
+    this.store = store;
+    this.p = ports;
+    // Saldo XP nel profilo: il registro scrive qui le variazioni di XP (stessa transazione).
+    ports.ledger.xp = {
+      get: (user) => this.store.profile(user)?.xp ?? 0,
+      set: (user, name, xp) => this.store.setXp(user, name, Math.max(0, xp), levelForXp(Math.max(0, xp), this.settings().levels), this.p.now()),
+    };
+  }
+
+  settings(): CommunitySettings {
+    return this.store.settings();
+  }
+
+  /** Esegue fn in una transazione e pubblica gli eventi raccolti solo dopo il commit. */
+  private tx<T>(fn: () => T): T {
+    const outer = this.depth === 0;
+    this.depth++;
+    try {
+      const out = this.store.db.transaction(fn);
+      this.depth--;
+      if (outer) this.flush();
+      return out;
+    } catch (e) {
+      this.depth--;
+      if (outer) this.pending = [];
+      throw e;
+    }
+  }
+  private flush() {
+    const list = this.pending;
+    this.pending = [];
+    for (const e of list) this.p.publish(e);
+  }
+  private emit(type: string, sourceId: string, user: { key: string; name: string } | null, data: Record<string, unknown>) {
+    const login = user?.key.split(':').pop() ?? '';
+    this.pending.push({ platform: 'system', type, sourceId, user: user ? { id: user.key, login, displayName: user.name } : null, data: { ...data, ...(user ? { userKey: user.key } : {}) } });
+  }
+
+  // --- XP, livelli, badge -----------------------------------------------------------
+  addXp(user: string, displayName: string, amount: number, o: { idemKey?: string | null; reason?: string; actor?: string | null } = {}): { xp: number; level: number; leveledUp: boolean } {
+    return this.tx(() => {
+      this.store.touch(user, displayName, this.p.now());
+      const before = this.store.profile(user)!.level;
+      const r = this.p.ledger.post({ user, displayName, delta: amount, currency: 'xp', kind: amount > 0 ? 'earn' : 'admin', idemKey: o.idemKey, reason: o.reason, actor: o.actor, requireBalance: amount < 0 });
+      const after = this.store.profile(user)!;
+      const leveledUp = r.ok && !r.duplicate && after.level > before;
+      if (leveledUp) this.emit('community_level_up', `lvl:${user}:${after.level}`, { key: user, name: displayName }, { level: after.level, previous: before, xp: after.xp });
+      if (r.ok && !r.duplicate) this.checkBadges(user);
+      return { xp: after.xp, level: after.level, leveledUp };
+    });
+  }
+
+  private metricValue(p: ProfileRow, metric: string, points: number): number {
+    switch (metric) {
+      case 'messages':
+        return p.messages;
+      case 'xp':
+        return p.xp;
+      case 'level':
+        return p.level;
+      case 'earned':
+        return p.earned;
+      case 'streak':
+        return p.streak_days;
+      case 'quests':
+        return p.quests;
+      case 'giveaways_won':
+        return p.giveaways_won;
+      case 'purchases':
+        return p.purchases;
+      case 'sounds':
+        return p.sounds;
+      case 'votes':
+        return p.votes;
+      default:
+        return points;
+    }
+  }
+
+  checkBadges(user: string): string[] {
+    const p = this.store.profile(user);
+    if (!p) return [];
+    const got: string[] = [];
+    for (const b of this.store.badges()) {
+      if (!b.enabled || this.metricValue(p, b.metric, 0) < b.threshold) continue;
+      if (this.store.award(user, b.id, this.p.now())) {
+        got.push(b.id);
+        this.emit('community_badge', `badge:${user}:${b.id}`, { key: user, name: p.display_name }, { badgeId: b.id, badgeName: b.name, icon: b.icon });
+      }
+    }
+    return got;
+  }
+
+  private bump(user: string, counter: Counter, by = 1) {
+    this.store.bump(user, counter, by);
+  }
+
+  // --- Quest -----------------------------------------------------------------------
+  private periodOf(q: { period: string; startsAt: string | null; endsAt: string | null }, now: number): string | null {
+    if (q.period === 'daily') return dayKey(now);
+    if (q.period === 'weekly') return weekKey(now);
+    const from = q.startsAt ? Date.parse(q.startsAt) : -Infinity;
+    const to = q.endsAt ? Date.parse(q.endsAt) : Infinity;
+    return now >= from && now <= to ? 'custom' : null;
+  }
+
+  questProgress(user: string, displayName: string, metric: QuestMetric, by: number): void {
+    if (by <= 0) return;
+    const now = this.p.now();
+    for (const q of this.store.quests()) {
+      if (!q.enabled || q.metric !== metric) continue;
+      const period = this.periodOf(q, now);
+      if (!period) continue;
+      const r = this.store.progress(q.id, user, period, by);
+      if (r.completedAt !== null || r.progress < q.goal) continue;
+      if (!this.store.completeQuest(q.id, user, period, now)) continue;
+      const key = `quest:${q.id}:${user}:${period}`;
+      if (q.rewardPoints > 0) this.p.ledger.post({ user, displayName, delta: q.rewardPoints, kind: 'reward', idemKey: key, ref: q.id, reason: `Quest: ${q.name}` });
+      this.bump(user, 'quests');
+      if (q.rewardXp > 0) this.addXp(user, displayName, q.rewardXp, { idemKey: `${key}:xp`, reason: `Quest: ${q.name}` });
+      this.emit('community_quest_completed', key, { key: user, name: displayName }, { questId: q.id, questName: q.name, period, rewardPoints: q.rewardPoints, rewardXp: q.rewardXp });
+      this.checkBadges(user);
+    }
+  }
+
+  // --- Guadagno dagli eventi (sottoscrittore durevole) --------------------------------
+  /** Idempotente: un evento conta una sola volta anche se consegnato di nuovo. */
+  onEvent(e: StreamEvent): void {
+    const s = this.settings();
+    if (e.test && !s.earning.countTestEvents) return;
+    if (e.platform === 'system' && !e.test && e.type !== 'soundboard_played') return;
+    if (!e.user?.login) return;
+    const now = this.p.now();
+    if (++this.seenSincePrune >= 1000) {
+      this.seenSincePrune = 0;
+      this.store.pruneSeen(now - 7 * 86400_000);
+    }
+    this.tx(() => {
+      if (!this.store.markSeen(e.id, now)) return;
+      if (e.type === 'soundboard_played') {
+        const key = String(e.data.userKey ?? '');
+        if (!key || !this.store.profile(key)) return;
+        this.bump(key, 'sounds');
+        this.questProgress(key, e.user!.displayName, 'sounds', 1);
+        this.checkBadges(key);
+        return;
+      }
+      const platform = e.platform === 'system' ? 'twitch' : e.platform;
+      const login = e.user!.login.toLowerCase();
+      if (this.p.blocked(platform, login)) return;
+      if (s.earning.excludeUsers.some((u) => u.toLowerCase().replace(/^@/, '') === login)) return;
+      if (s.earning.platforms.length && !s.earning.platforms.includes(platform)) return;
+      const key = userKey(platform, login);
+      const name = e.user!.displayName || login;
+      if (e.type === 'chat_message') {
+        if (e.data.isBot === true || (!CHAT_PLATFORMS.has(platform) && !e.test)) return;
+        this.chat(e, s, key, name, now);
+        return;
+      }
+      const b = s.earning.bonuses;
+      const xb = s.earning.xpBonuses;
+      const bonus: Record<string, [number, number]> = {
+        follow: [b.follow, xb.follow],
+        sub: [b.sub, xb.sub],
+        resub: [b.resub, xb.sub],
+        gift_sub: [b.giftSub, xb.sub],
+        membership: [b.sub, xb.sub],
+        raid: [b.raid, xb.raid],
+        bits: [b.bits, 0],
+        donation: [b.donation, 0],
+        superchat: [b.donation, 0],
+        channel_points: [b.channelPoints, 0],
+      };
+      const pair = bonus[e.type];
+      if (!pair || !s.earning.enabled) return;
+      const [pts, xp] = pair;
+      this.store.touch(key, name, now);
+      if (pts > 0) {
+        const r = this.p.ledger.post({ user: key, displayName: name, delta: pts, kind: 'reward', idemKey: `bonus:${e.id}`, ref: e.type, reason: `Bonus ${e.type}` });
+        if (r.ok && !r.duplicate) {
+          this.bump(key, 'earned', pts);
+          this.questProgress(key, name, 'earned', pts);
+        }
+      }
+      if (xp > 0) this.addXp(key, name, xp, { idemKey: `bonusxp:${e.id}`, reason: `Bonus ${e.type}` });
+      this.checkBadges(key);
+    });
+    this.p.notify('profile');
+  }
+
+  private chat(e: StreamEvent, s: CommunitySettings, key: string, name: string, now: number) {
+    const text = (e.message ?? '').trim();
+    const p = this.store.touch(key, name, now);
+    this.bump(key, 'messages');
+    // Serie di giorni consecutivi con almeno un messaggio.
+    const today = dayKey(now);
+    if (p.last_day !== today) {
+      const yesterday = dayKey(dayStart(now) - 1);
+      this.store.setStreak(key, today, p.last_day === yesterday ? p.streak_days + 1 : 1);
+    }
+    this.questProgress(key, name, 'messages', 1);
+    const isCommand = text.startsWith('!');
+    if (isCommand) this.questProgress(key, name, 'commands', 1);
+    const hash = hashMsg(text);
+    const repeated = s.earning.ignoreRepeats && p.last_msg_hash === hash;
+    const ok =
+      s.earning.enabled &&
+      s.earning.chatPoints + s.earning.chatXp > 0 &&
+      !(isCommand && s.earning.ignoreCommands) &&
+      text.length >= s.earning.minLength &&
+      !repeated &&
+      now - p.last_earn_at >= s.earning.minIntervalSec * 1000;
+    if (!ok) {
+      this.store.setMsgHash(key, hash);
+      this.checkBadges(key);
+      return;
+    }
+    let pts = s.earning.chatPoints;
+    if (s.earning.dailyCap > 0) pts = Math.max(0, Math.min(pts, s.earning.dailyCap - this.p.ledger.sumSince(key, dayStart(now), ['earn'])));
+    if (pts > 0) {
+      const r = this.p.ledger.post({ user: key, displayName: name, delta: pts, kind: 'earn', idemKey: `earn:${e.id}`, ref: 'chat', reason: 'Messaggio in chat' });
+      if (r.ok && !r.duplicate) {
+        this.bump(key, 'earned', pts);
+        this.questProgress(key, name, 'earned', pts);
+      }
+    }
+    this.store.setEarnState(key, now, hash);
+    if (s.earning.chatXp > 0) this.addXp(key, name, s.earning.chatXp, { idemKey: `xp:${e.id}`, reason: 'Messaggio in chat' });
+    this.checkBadges(key);
+  }
+
+  // --- Profili e classifiche ------------------------------------------------------------
+  profile(user: string): CommunityProfileDto | null {
+    const p = this.store.profile(user);
+    const points = this.p.ledger.balance(user);
+    if (!p && points === 0) return null;
+    const l = this.settings().levels;
+    const xp = p?.xp ?? 0;
+    const level = p?.level ?? 1;
+    const badges = this.store.badges();
+    return {
+      user,
+      displayName: p?.display_name ?? user.split(':').pop() ?? user,
+      points,
+      xp,
+      level,
+      xpToNext: level >= l.max ? 0 : Math.max(0, xpForLevel(level + 1, l) - xp),
+      messages: p?.messages ?? 0,
+      earned: p?.earned ?? 0,
+      streakDays: p?.streak_days ?? 0,
+      quests: p?.quests ?? 0,
+      purchases: p?.purchases ?? 0,
+      giveawaysWon: p?.giveaways_won ?? 0,
+      sounds: p?.sounds ?? 0,
+      votes: p?.votes ?? 0,
+      firstSeenAt: p?.first_seen_at ?? 0,
+      lastSeenAt: p?.last_seen_at ?? 0,
+      badges: this.store.userBadges(user).map((ub) => {
+        const b = badges.find((x) => x.id === ub.badge_id);
+        return { id: ub.badge_id, name: b?.name ?? ub.badge_id, icon: b?.icon ?? '🏅', awardedAt: ub.awarded_at };
+      }),
+    };
+  }
+
+  // --- Shop ------------------------------------------------------------------------
+  buy(o: { user: string; displayName: string; item: string; roles?: string[]; input?: string; idemKey?: string | null; platform?: string }): { ok: true; redemption: RedemptionDto; duplicate: boolean } {
+    const ref = o.item.trim().toLowerCase();
+    const item = this.store.items().find((i) => i.id.toLowerCase() === ref || i.name.toLowerCase() === ref);
+    if (!item || !item.enabled) throw new CommunityError(404, 'not_found', 'Premio non trovato');
+    const [platform, login] = o.user.includes(':') ? [o.user.split(':')[0]!, o.user.split(':').slice(1).join(':')] : ['twitch', o.user];
+    if (this.p.blocked(platform, login)) throw new CommunityError(403, 'blocked', 'Utente bloccato');
+    const roles = o.roles ?? [];
+    if (item.roles.length && !item.roles.some((r) => roles.includes(r)) && !roles.includes('broadcaster')) throw new CommunityError(403, 'permission', 'Premio riservato');
+    const now = this.p.now();
+    const res = this.tx(() => {
+      if (o.idemKey) {
+        const prev = this.store.redemptionByKey(o.idemKey);
+        if (prev) return { redemption: prev, duplicate: true };
+      }
+      const prof = this.store.touch(o.user, o.displayName, now);
+      if (prof.level < item.minLevel) throw new CommunityError(403, 'level', `Serve il livello ${item.minLevel}`);
+      if (item.stock !== null && this.store.activeRedemptions(item.id) >= item.stock) throw new CommunityError(409, 'sold_out', 'Premio esaurito');
+      if (item.perUserLimit > 0) {
+        const since = item.perUserWindow === 'day' ? dayStart(now) : item.perUserWindow === 'week' ? weekStart(now) : 0;
+        if (this.store.activeRedemptions(item.id, o.user, since) >= item.perUserLimit) throw new CommunityError(409, 'limit', 'Limite per utente raggiunto');
+      }
+      if (item.cooldownSec > 0) {
+        const last = this.store.lastRedemption(item.id, o.user);
+        if (last !== null && now - last < item.cooldownSec * 1000) throw new CommunityError(429, 'cooldown', `Riprova tra ${Math.ceil((item.cooldownSec * 1000 - (now - last)) / 1000)} s`);
+      }
+      const id = ulid(now);
+      const debit = item.cost > 0 ? this.p.ledger.post({ user: o.user, displayName: o.displayName, delta: -item.cost, kind: 'spend', requireBalance: true, idemKey: `buy:${id}`, ref: item.id, reason: `Shop: ${item.name}` }) : null;
+      if (debit && !debit.ok) throw new CommunityError(402, 'insufficient', `Punti insufficienti (servono ${item.cost})`);
+      const red: RedemptionDto = { id, itemId: item.id, itemName: item.name, user: o.user, displayName: o.displayName, cost: item.cost, status: 'pending', input: (o.input ?? '').slice(0, 200), note: '', ledgerId: debit?.ok ? (debit.entry?.id ?? null) : null, createdAt: now, updatedAt: now, actor: null };
+      this.store.insertRedemption(red, o.idemKey ?? null);
+      this.bump(o.user, 'purchases');
+      this.questProgress(o.user, o.displayName, 'purchases', 1);
+      this.checkBadges(o.user);
+      this.emit('community_redemption', `red:${id}`, { key: o.user, name: o.displayName }, { itemId: item.id, itemName: item.name, cost: item.cost, redemptionId: id, input: red.input });
+      return { redemption: red, duplicate: false };
+    });
+    if (!res.duplicate) this.fulfilAutomatic(res.redemption, item.fulfil);
+    this.p.notify('redemption', res.redemption.id);
+    return { ok: true, ...res, redemption: this.store.redemption(res.redemption.id) ?? res.redemption };
+  }
+
+  private fulfilAutomatic(r: RedemptionDto, f: { kind: string; actionId?: string; soundId?: string }) {
+    if (f.kind === 'action' && f.actionId) {
+      const run = this.p.runAction(f.actionId, { user: r.displayName, userLogin: r.user.split(':').pop(), userKey: r.user, input: r.input, rawInput: r.input, itemId: r.itemId, itemName: r.itemName, redemptionId: r.id, cost: r.cost }, `community:${r.id}`);
+      if (run) this.store.setRedemption(r.id, 'fulfilled', 'Azione avviata', 'system', this.p.now());
+      else this.refund(r.id, 'system', 'Azione non trovata: rimborso automatico');
+    } else if (f.kind === 'sound' && f.soundId) {
+      const out = this.p.playSound?.(f.soundId, { user: r.user, displayName: r.displayName, source: `community:${r.id}` }) ?? { ok: false, reason: 'Soundboard disattivata' };
+      if (out.ok) this.store.setRedemption(r.id, 'fulfilled', 'Suono in coda', 'system', this.p.now());
+      else this.refund(r.id, 'system', `Suono non riprodotto (${out.reason ?? 'errore'}): rimborso automatico`);
+    }
+  }
+
+  fulfil(id: string, actor: string, note = ''): RedemptionDto {
+    const r = this.store.redemption(id);
+    if (!r) throw new CommunityError(404, 'not_found', 'Riscatto non trovato');
+    if (r.status !== 'pending') throw new CommunityError(409, 'conflict', 'Il riscatto non è in attesa');
+    this.store.setRedemption(id, 'fulfilled', note, actor, this.p.now());
+    this.p.audit('community.redemption_fulfilled', id, { item: r.itemName, user: r.user }, actor);
+    this.p.notify('redemption', id);
+    return this.store.redemption(id)!;
+  }
+
+  refund(id: string, actor: string, note = ''): RedemptionDto {
+    this.tx(() => {
+      const r = this.store.redemption(id);
+      if (!r) throw new CommunityError(404, 'not_found', 'Riscatto non trovato');
+      if (r.status === 'refunded') throw new CommunityError(409, 'conflict', 'Già rimborsato');
+      if (r.cost > 0) this.p.ledger.post({ user: r.user, displayName: r.displayName, delta: r.cost, kind: 'refund', idemKey: `refund:${id}`, ref: r.ledgerId, actor, reason: `Rimborso: ${r.itemName}` });
+      this.store.setRedemption(id, 'refunded', note, actor, this.p.now());
+    });
+    const r = this.store.redemption(id)!;
+    this.p.audit('community.redemption_refunded', id, { item: r.itemName, user: r.user, cost: r.cost, note }, actor);
+    this.p.notify('redemption', id);
+    return r;
+  }
+
+  // --- Giveaway ------------------------------------------------------------------------
+  giveawayDto(g: GiveawayDef): GiveawayDto {
+    const entries = this.store.entries(g.id);
+    return { ...g, entries: entries.length, tickets: entries.reduce((a, e) => a + e.tickets, 0), drawn: this.store.winners(g.id).map((w) => ({ user: w.user, displayName: w.display_name, drawnAt: w.drawn_at, rerolled: w.rerolled === 1 })) };
+  }
+
+  createGiveaway(g: Omit<GiveawayDef, 'id' | 'status' | 'createdAt'>, actor: string): GiveawayDef {
+    if (this.store.openGiveaways().length >= COMMUNITY_LIMITS.maxOpenGiveaways) throw new CommunityError(409, 'limit', `Massimo ${COMMUNITY_LIMITS.maxOpenGiveaways} giveaway aperti`);
+    const def: GiveawayDef = { ...g, id: ulid(this.p.now()), status: 'open', createdAt: this.p.now() };
+    this.store.saveGiveaway(def);
+    this.p.audit('community.giveaway_created', def.id, { title: def.title, cost: def.cost, winners: def.winners }, actor);
+    this.p.notify('giveaway', def.id);
+    return def;
+  }
+
+  enterGiveaway(o: { user: string; displayName: string; roles?: string[]; giveawayId?: string }): { ok: boolean; reason?: string; giveaway?: GiveawayDef } {
+    const g = o.giveawayId ? this.store.giveaway(o.giveawayId) : this.store.openGiveaways().at(-1) ?? null;
+    if (!g || g.status !== 'open') return { ok: false, reason: 'Nessun giveaway aperto' };
+    if (g.closesAt && this.p.now() > g.closesAt) return { ok: false, reason: 'Giveaway chiuso' };
+    const [platform, login] = [o.user.split(':')[0]!, o.user.split(':').slice(1).join(':')];
+    if (this.p.blocked(platform, login)) return { ok: false, reason: 'Utente bloccato' };
+    const roles = o.roles ?? [];
+    if (g.roles.length && !g.roles.some((r) => roles.includes(r)) && !roles.includes('broadcaster')) return { ok: false, reason: 'Giveaway riservato' };
+    const now = this.p.now();
+    try {
+      return this.tx(() => {
+        const prof = this.store.touch(o.user, o.displayName, now);
+        if (prof.level < g.minLevel) return { ok: false, reason: `Serve il livello ${g.minLevel}` };
+        const tickets = roles.includes('subscriber') ? Math.max(1, g.subscriberTickets) : 1;
+        if (!this.store.addEntry(g.id, o.user, o.displayName, tickets, g.cost, now)) return { ok: false, reason: 'Già iscritto' };
+        if (g.cost > 0) {
+          const r = this.p.ledger.post({ user: o.user, displayName: o.displayName, delta: -g.cost, kind: 'spend', requireBalance: true, idemKey: `gw:${g.id}:${o.user}`, ref: g.id, reason: `Giveaway: ${g.title}` });
+          if (!r.ok) throw new CommunityError(402, 'insufficient', `Punti insufficienti (servono ${g.cost})`);
+        }
+        this.questProgress(o.user, o.displayName, 'giveaways', 1);
+        return { ok: true, giveaway: g };
+      });
+    } catch (e) {
+      if (e instanceof CommunityError) return { ok: false, reason: e.message };
+      throw e;
+    } finally {
+      this.p.notify('giveaway', g.id);
+    }
+  }
+
+  closeGiveaway(id: string, actor: string): GiveawayDef {
+    const g = this.store.giveaway(id);
+    if (!g) throw new CommunityError(404, 'not_found', 'Giveaway non trovato');
+    if (g.status !== 'open') return g;
+    this.store.saveGiveaway({ ...g, status: 'closed' });
+    this.p.audit('community.giveaway_closed', id, {}, actor);
+    this.p.notify('giveaway', id);
+    return this.store.giveaway(id)!;
+  }
+
+  /** Estrazione pesata per biglietti tra i partecipanti non ancora estratti (crypto.randomInt). */
+  drawGiveaway(id: string, actor: string, count?: number): GiveawayDto {
+    const g = this.store.giveaway(id);
+    if (!g) throw new CommunityError(404, 'not_found', 'Giveaway non trovato');
+    if (g.status === 'cancelled') throw new CommunityError(409, 'conflict', 'Giveaway annullato');
+    const want = Math.min(Math.max(count ?? g.winners, 1), 50);
+    const drawn: string[] = [];
+    this.tx(() => {
+      const already = new Set(this.store.winners(id).map((w) => w.user.toLowerCase()));
+      let pool = this.store.entries(id).filter((e) => !already.has(e.user.toLowerCase()));
+      for (let i = 0; i < want && pool.length; i++) {
+        const total = pool.reduce((a, e) => a + e.tickets, 0);
+        let pick = this.p.random(total);
+        const w = pool.find((e) => (pick -= e.tickets) < 0)!;
+        pool = pool.filter((e) => e !== w);
+        this.store.addWinner(id, w.user, w.display_name, this.p.now());
+        this.bump(w.user, 'giveaways_won');
+        this.checkBadges(w.user);
+        drawn.push(w.user);
+        this.emit('community_giveaway_winner', `gwwin:${id}:${w.user}`, { key: w.user, name: w.display_name }, { giveawayId: id, title: g.title });
+      }
+      this.store.saveGiveaway({ ...g, status: 'drawn' });
+    });
+    this.p.audit('community.giveaway_drawn', id, { winners: drawn, count: want }, actor);
+    this.p.notify('giveaway', id);
+    return this.giveawayDto(this.store.giveaway(id)!);
+  }
+
+  rerollGiveaway(id: string, user: string, actor: string): GiveawayDto {
+    if (!this.store.markRerolled(id, user)) throw new CommunityError(404, 'not_found', 'Vincitore non trovato o già sostituito');
+    this.p.audit('community.giveaway_rerolled', id, { replaced: user }, actor);
+    return this.drawGiveaway(id, actor, 1);
+  }
+
+  cancelGiveaway(id: string, actor: string): GiveawayDef {
+    const g = this.store.giveaway(id);
+    if (!g) throw new CommunityError(404, 'not_found', 'Giveaway non trovato');
+    if (g.status === 'cancelled') return g;
+    let refunded = 0;
+    this.tx(() => {
+      for (const e of this.store.entries(id)) {
+        if (e.paid > 0) {
+          const r = this.p.ledger.post({ user: e.user, displayName: e.display_name, delta: e.paid, kind: 'refund', idemKey: `gwrefund:${id}:${e.user}`, ref: id, actor, reason: `Giveaway annullato: ${g.title}` });
+          if (r.ok && !r.duplicate) refunded++;
+        }
+      }
+      this.store.saveGiveaway({ ...g, status: 'cancelled' });
+    });
+    this.p.audit('community.giveaway_cancelled', id, { refunded }, actor);
+    this.p.notify('giveaway', id);
+    return this.store.giveaway(id)!;
+  }
+
+  // --- Sondaggi ----------------------------------------------------------------------
+  pollDto(p: PollDef): PollDto {
+    const votes = this.store.tally(p.id, p.options.length);
+    return { ...p, votes, total: votes.reduce((a, b) => a + b, 0) };
+  }
+
+  createPoll(question: string, options: string[], durationSec: number | null, actor: string): PollDef {
+    if (this.store.openPolls().length >= COMMUNITY_LIMITS.maxOpenPolls) throw new CommunityError(409, 'limit', `Massimo ${COMMUNITY_LIMITS.maxOpenPolls} sondaggi aperti`);
+    const opts = options.map((o) => o.trim().slice(0, 80)).filter(Boolean).slice(0, COMMUNITY_LIMITS.maxOptions);
+    if (opts.length < 2) throw new CommunityError(400, 'invalid_input', 'Servono almeno due opzioni');
+    const now = this.p.now();
+    const p: PollDef = { id: ulid(now), question: question.trim().slice(0, 200), options: opts, status: 'open', createdAt: now, closesAt: durationSec ? now + durationSec * 1000 : null };
+    this.store.savePoll(p);
+    this.p.audit('community.poll_created', p.id, { question: p.question, options: opts.length }, actor);
+    this.p.notify('poll', p.id);
+    return p;
+  }
+
+  vote(o: { user: string; displayName: string; option: number; pollId?: string }): { ok: boolean; reason?: string } {
+    const p = o.pollId ? this.store.poll(o.pollId) : this.store.openPolls().at(-1) ?? null;
+    if (!p || p.status !== 'open' || (p.closesAt && this.p.now() > p.closesAt)) return { ok: false, reason: 'Nessun sondaggio aperto' };
+    const idx = Math.trunc(o.option) - 1;
+    if (!(idx >= 0 && idx < p.options.length)) return { ok: false, reason: `Scegli un numero da 1 a ${p.options.length}` };
+    const [platform, login] = [o.user.split(':')[0]!, o.user.split(':').slice(1).join(':')];
+    if (this.p.blocked(platform, login)) return { ok: false, reason: 'Utente bloccato' };
+    const ok = this.tx(() => {
+      this.store.touch(o.user, o.displayName, this.p.now());
+      if (!this.store.vote(p.id, o.user, idx, this.p.now())) return false;
+      this.bump(o.user, 'votes');
+      this.questProgress(o.user, o.displayName, 'votes', 1);
+      this.checkBadges(o.user);
+      return true;
+    });
+    this.p.notify('poll', p.id);
+    return ok ? { ok: true } : { ok: false, reason: 'Hai già votato' };
+  }
+
+  closePoll(id: string, actor: string): PollDto {
+    const p = this.store.poll(id);
+    if (!p) throw new CommunityError(404, 'not_found', 'Sondaggio non trovato');
+    if (p.status === 'open') {
+      this.tx(() => {
+        this.store.savePoll({ ...p, status: 'closed' });
+        const dto = this.pollDto({ ...p, status: 'closed' });
+        const best = Math.max(...dto.votes);
+        const winners = dto.options.filter((_, i) => dto.votes[i] === best && best > 0);
+        this.emit('community_poll_closed', `poll:${id}`, null, { pollId: id, question: p.question, winner: winners.join(' / '), total: dto.total, results: dto.options.map((o, i) => `${o}: ${dto.votes[i]}`).join(' · ') });
+      });
+      this.p.audit('community.poll_closed', id, {}, actor);
+      this.p.notify('poll', id);
+    }
+    return this.pollDto(this.store.poll(id)!);
+  }
+
+  // --- Giochi (solo punti virtuali, D-40) ----------------------------------------------
+  play(o: { user: string; displayName: string; game: GameKind; bet: number; choice: string; idemKey?: string | null }): GameResult {
+    const g = this.settings().games;
+    const base = { game: o.game, bet: Math.trunc(o.bet), choice: o.choice, outcome: '', win: false, payout: 0, balance: this.p.ledger.balance(o.user) };
+    const fail = (reason: string): GameResult => ({ ok: false, reason, ...base });
+    if (!g.enabled || (o.game === 'dice' && !g.dice) || (o.game === 'roulette' && !g.roulette)) return fail('Giochi disattivati');
+    if (!Number.isFinite(o.bet) || base.bet < g.minBet || base.bet > g.maxBet) return fail(`Puntata tra ${g.minBet} e ${g.maxBet}`);
+    const [platform, login] = [o.user.split(':')[0]!, o.user.split(':').slice(1).join(':')];
+    if (this.p.blocked(platform, login)) return fail('Utente bloccato');
+    const choice = o.choice.trim().toLowerCase();
+    let wins: (n: number) => boolean;
+    let mult: number;
+    if (o.game === 'dice') {
+      const n = Number(choice);
+      if (!Number.isInteger(n) || n < 1 || n > 6) return fail('Scegli un numero da 1 a 6');
+      wins = (x) => x === n;
+      mult = 6;
+    } else {
+      const red = new Set<number>(ROULETTE_RED);
+      const alias: Record<string, (x: number) => boolean> = { red: (x) => red.has(x), rosso: (x) => red.has(x), black: (x) => x > 0 && !red.has(x), nero: (x) => x > 0 && !red.has(x), even: (x) => x > 0 && x % 2 === 0, pari: (x) => x > 0 && x % 2 === 0, odd: (x) => x % 2 === 1, dispari: (x) => x % 2 === 1 };
+      const num = /^\d{1,2}$/.test(choice) ? Number(choice) : NaN;
+      if (alias[choice]) {
+        wins = alias[choice]!;
+        mult = 2;
+      } else if (Number.isInteger(num) && num >= 0 && num <= 36) {
+        wins = (x) => x === num;
+        mult = 36;
+      } else return fail('Scegli rosso, nero, pari, dispari o un numero da 0 a 36');
+    }
+    const now = this.p.now();
+    if (o.idemKey) {
+      const prev = this.p.ledger.list({ user: o.user, kind: 'game', limit: 5 }).find((x) => x.idemKey === `game:${o.idemKey}:bet`);
+      if (prev) return fail('Giocata già registrata');
+    }
+    if (g.cooldownSec > 0) {
+      const last = this.p.ledger.list({ user: o.user, kind: 'game', limit: 1 })[0];
+      if (last && now - last.createdAt < g.cooldownSec * 1000) return fail(`Riprova tra ${Math.ceil((g.cooldownSec * 1000 - (now - last.createdAt)) / 1000)} s`);
+    }
+    if (g.dailyLossCap > 0) {
+      const net = this.p.ledger.sumSince(o.user, dayStart(now), ['game']);
+      if (-net + base.bet > g.dailyLossCap) return fail('Limite giornaliero di perdita raggiunto');
+    }
+    const id = o.idemKey ?? ulid(now);
+    return this.tx(() => {
+      const bet = this.p.ledger.post({ user: o.user, displayName: o.displayName, delta: -base.bet, kind: 'game', requireBalance: true, idemKey: `game:${id}:bet`, ref: o.game, reason: `${o.game}: puntata su ${choice}` });
+      if (!bet.ok) return fail('Punti insufficienti');
+      const roll = o.game === 'dice' ? this.p.random(6) + 1 : this.p.random(37);
+      const win = wins(roll);
+      const outcome = o.game === 'dice' ? String(roll) : `${roll} ${roll === 0 ? 'verde' : new Set<number>(ROULETTE_RED).has(roll) ? 'rosso' : 'nero'}`;
+      let balance = bet.balance;
+      const payout = win ? base.bet * mult : 0;
+      if (win) balance = this.p.ledger.post({ user: o.user, displayName: o.displayName, delta: payout, kind: 'game', idemKey: `game:${id}:win`, ref: o.game, reason: `${o.game}: vincita (${outcome})` }).balance;
+      return { ok: true, game: o.game, bet: base.bet, choice, outcome, win, payout, balance };
+    });
+  }
+}

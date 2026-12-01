@@ -1,0 +1,444 @@
+import { randomInt } from 'node:crypto';
+import { Type } from 'typebox';
+import {
+  BADGE_METRICS,
+  COMMUNITY_LIMITS,
+  QUEST_METRICS,
+  type BadgeDef,
+  type CommunitySettings,
+  type QuestDef,
+  type ShopItem,
+} from '@streamforge/shared';
+import type { FastifyRequest } from 'fastify';
+import type { AppModule } from '../../core/modules.ts';
+import type { AppContext } from '../../app-context.ts';
+import { HttpError } from '../../api/http.ts';
+import { ulid } from '../../core/ids.ts';
+import type { AutomationModule } from '../automation/module.ts';
+import type { RunCtx } from '../automation/engine.ts';
+import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
+import { CommunityStore } from './store.ts';
+
+/**
+ * Modulo Community (M4, docs/M4_ARCHITECTURE.md §3.4). Opzionale e spento per impostazione
+ * predefinita: quando è spento non viene importato (nessuna rotta, nessun sottoscrittore, nessun timer).
+ */
+
+export interface CommunityModule extends AppModule {
+  store: CommunityStore;
+  service: CommunityService;
+}
+
+export const COMMUNITY_SUBSCRIBER = 'community';
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const int = (v: unknown, d: number, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(Math.trunc(v), min), max) : d);
+const num = (v: unknown, d: number, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(v, min), max) : d);
+const str = (v: unknown, max: number, d = '') => (typeof v === 'string' ? v.trim().slice(0, max) : d);
+const ROLES = ['broadcaster', 'moderator', 'vip', 'subscriber'];
+const roleList = (v: unknown) => (Array.isArray(v) ? v.map(String).filter((r) => ROLES.includes(r)) : []);
+const MAXP = COMMUNITY_LIMITS.maxPoints;
+
+export function cleanSettings(b: unknown, cur: CommunitySettings): CommunitySettings {
+  const o = isObj(b) ? b : {};
+  const e = isObj(o.earning) ? o.earning : {};
+  const bo = isObj(e.bonuses) ? e.bonuses : {};
+  const xb = isObj(e.xpBonuses) ? e.xpBonuses : {};
+  const l = isObj(o.levels) ? o.levels : {};
+  const g = isObj(o.games) ? o.games : {};
+  const c = cur.earning;
+  const games = {
+    enabled: typeof g.enabled === 'boolean' ? g.enabled : cur.games.enabled,
+    dice: typeof g.dice === 'boolean' ? g.dice : cur.games.dice,
+    roulette: typeof g.roulette === 'boolean' ? g.roulette : cur.games.roulette,
+    minBet: int(g.minBet, cur.games.minBet, 1, MAXP),
+    maxBet: int(g.maxBet, cur.games.maxBet, 1, MAXP),
+    cooldownSec: int(g.cooldownSec, cur.games.cooldownSec, 0, 86400),
+    dailyLossCap: int(g.dailyLossCap, cur.games.dailyLossCap, 0, MAXP),
+  };
+  if (games.maxBet < games.minBet) throw new HttpError(400, 'invalid_input', 'La puntata massima deve essere almeno quella minima');
+  return {
+    currencyName: str(o.currencyName, 30, cur.currencyName) || cur.currencyName,
+    earning: {
+      enabled: typeof e.enabled === 'boolean' ? e.enabled : c.enabled,
+      chatPoints: int(e.chatPoints, c.chatPoints, 0, 10_000),
+      chatXp: int(e.chatXp, c.chatXp, 0, 10_000),
+      minIntervalSec: int(e.minIntervalSec, c.minIntervalSec, 0, 86400),
+      minLength: int(e.minLength, c.minLength, 0, 500),
+      dailyCap: int(e.dailyCap, c.dailyCap, 0, MAXP),
+      ignoreRepeats: typeof e.ignoreRepeats === 'boolean' ? e.ignoreRepeats : c.ignoreRepeats,
+      ignoreCommands: typeof e.ignoreCommands === 'boolean' ? e.ignoreCommands : c.ignoreCommands,
+      excludeUsers: Array.isArray(e.excludeUsers) ? e.excludeUsers.map((u) => String(u).trim().toLowerCase().replace(/^@/, '').slice(0, 60)).filter(Boolean).slice(0, 200) : c.excludeUsers,
+      platforms: Array.isArray(e.platforms) ? e.platforms.map(String).filter((p) => ['twitch', 'youtube', 'kick'].includes(p)) : c.platforms,
+      bonuses: Object.fromEntries(Object.entries(c.bonuses).map(([k, v]) => [k, int(bo[k], v, 0, 100_000)])) as CommunitySettings['earning']['bonuses'],
+      xpBonuses: Object.fromEntries(Object.entries(c.xpBonuses).map(([k, v]) => [k, int(xb[k], v, 0, 100_000)])) as CommunitySettings['earning']['xpBonuses'],
+      countTestEvents: typeof e.countTestEvents === 'boolean' ? e.countTestEvents : c.countTestEvents,
+    },
+    levels: { base: int(l.base, cur.levels.base, 1, 1_000_000), exponent: num(l.exponent, cur.levels.exponent, 1, 4), max: int(l.max, cur.levels.max, 2, 1000) },
+    games,
+  };
+}
+
+export function cleanBadge(b: unknown, id: string): BadgeDef {
+  const o = isObj(b) ? b : {};
+  const name = str(o.name, 60);
+  if (!name) throw new HttpError(400, 'invalid_input', 'Nome obbligatorio');
+  const metric = (BADGE_METRICS as readonly string[]).includes(String(o.metric)) ? (o.metric as BadgeDef['metric']) : null;
+  if (!metric) throw new HttpError(400, 'invalid_input', 'Metrica non valida');
+  return { id, name, description: str(o.description, 200), icon: str(o.icon, 8, '🏅') || '🏅', metric, threshold: int(o.threshold, 1, 1, 100_000_000), enabled: o.enabled !== false };
+}
+
+export function cleanQuest(b: unknown, id: string): QuestDef {
+  const o = isObj(b) ? b : {};
+  const name = str(o.name, 80);
+  if (!name) throw new HttpError(400, 'invalid_input', 'Nome obbligatorio');
+  const metric = (QUEST_METRICS as readonly string[]).includes(String(o.metric)) ? (o.metric as QuestDef['metric']) : null;
+  if (!metric) throw new HttpError(400, 'invalid_input', 'Obiettivo non valido');
+  const period = o.period === 'weekly' ? 'weekly' : o.period === 'custom' ? 'custom' : 'daily';
+  const date = (v: unknown) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+  const q: QuestDef = { id, name, description: str(o.description, 200), period, metric, goal: int(o.goal, 1, 1, 1_000_000), rewardPoints: int(o.rewardPoints, 0, 0, MAXP), rewardXp: int(o.rewardXp, 0, 0, MAXP), startsAt: period === 'custom' ? date(o.startsAt) : null, endsAt: period === 'custom' ? date(o.endsAt) : null, enabled: o.enabled !== false };
+  if (q.period === 'custom' && q.startsAt && q.endsAt && q.endsAt < q.startsAt) throw new HttpError(400, 'invalid_input', 'La fine deve seguire l’inizio');
+  return q;
+}
+
+export function cleanItem(b: unknown, id: string): ShopItem {
+  const o = isObj(b) ? b : {};
+  const name = str(o.name, 60);
+  if (!name) throw new HttpError(400, 'invalid_input', 'Nome obbligatorio');
+  const f = isObj(o.fulfil) ? o.fulfil : {};
+  const kind = f.kind === 'action' ? 'action' : f.kind === 'sound' ? 'sound' : 'manual';
+  if (kind === 'action' && !str(f.actionId, 40)) throw new HttpError(400, 'invalid_input', 'Scegli l’azione da eseguire');
+  if (kind === 'sound' && !str(f.soundId, 60)) throw new HttpError(400, 'invalid_input', 'Scegli il suono');
+  return {
+    id,
+    name,
+    description: str(o.description, 300),
+    cost: int(o.cost, 100, 0, MAXP),
+    stock: o.stock === null || o.stock === undefined || o.stock === '' ? null : int(o.stock, 0, 0, 1_000_000),
+    perUserLimit: int(o.perUserLimit, 0, 0, 10_000),
+    perUserWindow: o.perUserWindow === 'week' ? 'week' : o.perUserWindow === 'ever' ? 'ever' : 'day',
+    cooldownSec: int(o.cooldownSec, 0, 0, 7 * 86400),
+    minLevel: int(o.minLevel, 1, 1, 1000),
+    roles: roleList(o.roles),
+    fulfil: { kind, ...(kind === 'action' ? { actionId: str(f.actionId, 40) } : {}), ...(kind === 'sound' ? { soundId: str(f.soundId, 60) } : {}) },
+    enabled: o.enabled !== false,
+  };
+}
+
+export function communityModule(ctx: AppContext, deps: { automation: AutomationModule }): CommunityModule {
+  const store = new CommunityStore(ctx.db);
+  const auto = deps.automation.engine;
+  const ports: CommunityPorts = {
+    ledger: deps.automation.store.ledger,
+    publish: (e) => auto.publish(e),
+    blocked: (platform, login) => ctx.chatPolicy?.blocksCommands(platform, login) ?? false,
+    runAction: (actionId, args, source) => auto.enqueue(actionId, args, source),
+    notify: (topic, id) => ctx.adminHub.broadcast({ type: 'community', topic, ...(id ? { id } : {}) }),
+    audit: (action, target, details, actor) => ctx.audit.record({ actorType: actor && actor !== 'system' ? 'user' : 'system', actorId: null, action, target, details: { ...details, ...(actor ? { by: actor } : {}) } }),
+    random: (max) => randomInt(Math.max(1, max)),
+    now: () => Date.now(),
+  };
+  const service = new CommunityService(store, ports);
+  const OWNER = 'community';
+
+  const who = (req: FastifyRequest) => req.session!.user.username;
+  const audit = (req: FastifyRequest, action: string, target: string | null, details: Record<string, unknown> = {}) => ctx.audit.record({ actorType: 'user', actorId: req.session?.user.id ?? null, action, target, details, ip: req.ip });
+  const wrap = async <T>(fn: () => T): Promise<T> => {
+    try {
+      return fn();
+    } catch (e) {
+      if (e instanceof CommunityError) throw new HttpError(e.status, e.code, e.message);
+      throw e;
+    }
+  };
+
+  // Chiusura dei sondaggi e giveaway a tempo: un solo compito per elemento, solo finché è aperto.
+  const scheduleClose = (kind: 'poll' | 'giveaway', id: string, at: number | null) => {
+    if (!at) return;
+    ctx.scheduler.after(OWNER, `${kind}:${id}`, Math.max(0, at - Date.now()), () => {
+      try {
+        if (kind === 'poll') service.closePoll(id, 'system');
+        else service.closeGiveaway(id, 'system');
+      } catch (err) {
+        ctx.log.warn({ err, id }, 'Chiusura automatica non riuscita');
+      }
+    });
+  };
+
+  // --- Utente da una sotto-azione --------------------------------------------------------
+  const userOf = (c: RunCtx, v: unknown) => {
+    const raw = c.sub(v ?? '%userLogin%').replace(/^@/, '').trim().toLowerCase();
+    if (!raw) throw new Error('Utente mancante');
+    const platform = String(c.args.get('platform') ?? 'twitch');
+    const key = raw.includes(':') ? raw : `${['twitch', 'youtube', 'kick'].includes(platform) ? platform : 'twitch'}:${raw}`;
+    const same = key.split(':').pop() === String(c.args.get('userLogin') ?? '').toLowerCase();
+    const name = same ? String(c.args.get('user') || raw) : raw;
+    const roles = same && Array.isArray(c.args.get('roles')) ? (c.args.get('roles') as string[]).map(String) : [];
+    return { key, name, roles };
+  };
+  /** Chiave di idempotenza per le sotto-azioni nate da un evento: stesso evento e stessa azione = stessa chiave. */
+  const eventKey = (c: RunCtx, op: string) => {
+    const ev = String(c.args.get('eventId') ?? '');
+    return ev ? `${op}:${ev}:${c.action.id}` : null;
+  };
+
+  return {
+    name: 'community',
+    dependsOn: ['auth', 'automation'],
+    store,
+    service,
+    init() {
+      const { app, guards, bus } = ctx;
+      bus.subscribe(COMMUNITY_SUBSCRIBER, (e) => service.onEvent(e));
+
+      // --- Sotto-azioni (M2) ----------------------------------------------------------------
+      auto.register('community.add_points', (c, p) => {
+        const u = userOf(c, p.user);
+        const amount = Math.trunc(c.num(p.amount, 0));
+        const once = p.once !== false;
+        const r = ports.ledger.post({ user: u.key, displayName: u.name, delta: amount, kind: amount >= 0 ? 'reward' : 'spend', requireBalance: amount < 0, idemKey: once ? eventKey(c, 'auto') : null, ref: c.runId, reason: c.sub(p.reason) || `Azione ${c.action.name}` });
+        c.args.set('pointsOk', r.ok);
+        c.args.set('points', r.balance);
+        if (r.ok && !r.duplicate && amount > 0) {
+          store.touch(u.key, u.name, Date.now());
+          store.bump(u.key, 'earned', amount);
+        }
+      });
+      auto.register('community.add_xp', (c, p) => {
+        const u = userOf(c, p.user);
+        const r = service.addXp(u.key, u.name, Math.trunc(c.num(p.amount, 0)), { idemKey: eventKey(c, 'autoxp'), reason: `Azione ${c.action.name}` });
+        c.args.set('xp', r.xp);
+        c.args.set('level', r.level);
+        c.args.set('leveledUp', r.leveledUp);
+      });
+      auto.register('community.get_profile', (c, p) => {
+        const u = userOf(c, p.user);
+        const prefix = c.sub(p.into).trim() || 'profile';
+        const pr = service.profile(u.key);
+        c.args.set(`${prefix}Points`, pr?.points ?? 0);
+        c.args.set(`${prefix}Xp`, pr?.xp ?? 0);
+        c.args.set(`${prefix}Level`, pr?.level ?? 1);
+        c.args.set(`${prefix}XpToNext`, pr?.xpToNext ?? 0);
+        c.args.set(`${prefix}Messages`, pr?.messages ?? 0);
+        c.args.set(`${prefix}Badges`, (pr?.badges ?? []).map((b) => `${b.icon} ${b.name}`).join(' '));
+        c.args.set(`${prefix}Currency`, service.settings().currencyName);
+      });
+      auto.register('community.buy', (c, p) => {
+        const u = userOf(c, p.user);
+        try {
+          const r = service.buy({ user: u.key, displayName: u.name, item: c.sub(p.item), roles: u.roles, input: String(c.args.get('rawInput') ?? ''), idemKey: eventKey(c, 'buy') });
+          c.args.set('buyOk', true);
+          c.args.set('redemptionId', r.redemption.id);
+          c.args.set('itemName', r.redemption.itemName);
+          c.args.set('itemCost', r.redemption.cost);
+        } catch (e) {
+          if (!(e instanceof CommunityError)) throw e;
+          c.args.set('buyOk', false);
+          c.args.set('buyError', e.message);
+        }
+      });
+      auto.register('community.giveaway_enter', (c, p) => {
+        const u = userOf(c, p.user);
+        const r = service.enterGiveaway({ user: u.key, displayName: u.name, roles: u.roles });
+        c.args.set('giveawayOk', r.ok);
+        c.args.set('giveawayError', r.reason ?? '');
+      });
+      auto.register('community.poll_vote', (c, p) => {
+        const u = userOf(c, p.user);
+        const r = service.vote({ user: u.key, displayName: u.name, option: Number(c.sub(p.option)) });
+        c.args.set('voteOk', r.ok);
+        c.args.set('voteError', r.reason ?? '');
+      });
+      auto.register('community.game', (c, p) => {
+        const u = userOf(c, p.user);
+        const game = p.game === 'roulette' ? 'roulette' : 'dice';
+        const r = service.play({ user: u.key, displayName: u.name, game, bet: Number(c.sub(p.bet)), choice: c.sub(p.choice), idemKey: eventKey(c, 'game') });
+        c.args.set('gameOk', r.ok);
+        c.args.set('gameError', r.reason ?? '');
+        c.args.set('gameOutcome', r.outcome);
+        c.args.set('gameWin', r.win);
+        c.args.set('gamePayout', r.payout);
+        c.args.set('points', r.balance);
+      });
+      auto.register('community.leaderboard', (c, p) => {
+        const prefix = c.sub(p.into).trim() || 'top';
+        const limit = Math.min(Math.max(Number(p.limit ?? 5), 1), 25);
+        const list = p.by === 'xp' ? store.topXp(limit).map((r) => ({ name: r.display_name, value: r.xp })) : deps.automation.store.leaderboard(limit).map((r) => ({ name: r.displayName, value: r.points }));
+        list.forEach((e, i) => {
+          c.args.set(`${prefix}${i + 1}`, e.name);
+          c.args.set(`${prefix}${i + 1}Value`, e.value);
+        });
+        c.args.set(`${prefix}Text`, list.map((e, i) => `${i + 1}. ${e.name} (${e.value})`).join(' · '));
+      });
+
+      // --- API ---------------------------------------------------------------------------
+      const Id = Type.Object({ id: Type.String({ pattern: '^[0-9A-Za-z_-]{1,40}$' }) });
+      const UserP = Type.Object({ user: Type.String({ minLength: 1, maxLength: 120, pattern: '^[a-z0-9_-]+:[A-Za-z0-9_.@-]+$' }) });
+
+      app.get('/api/v1/community', { preHandler: guards.auth }, async () => ({ settings: service.settings(), badges: store.badges(), quests: store.quests(), items: store.items(), profiles: store.countProfiles() }));
+      app.put('/api/v1/community/settings', { preHandler: guards.mutate, schema: { body: Type.Unknown() } }, async (req) => {
+        const s = cleanSettings(req.body, service.settings());
+        store.saveSettings(s);
+        audit(req, 'community.settings_changed', null, { games: s.games.enabled, earning: s.earning.enabled });
+        ports.notify('settings');
+        return s;
+      });
+
+      const crud = <T extends { id: string; name: string }>(path: string, list: () => T[], clean: (b: unknown, id: string) => T, save: (x: T) => void, del: (id: string) => boolean, max: number, label: string) => {
+        app.put(`/api/v1/community/${path}/:id`, { preHandler: guards.mutate, schema: { params: Id, body: Type.Unknown() } }, async (req) => {
+          const { id } = req.params as { id: string };
+          const exists = list().some((x) => x.id === id);
+          if (!exists && list().length >= max) throw new HttpError(400, 'invalid_input', `Massimo ${max} ${label}`);
+          const x = clean(req.body, id === 'new' ? ulid() : id);
+          save(x);
+          audit(req, `community.${path}_saved`, x.id, { name: x.name });
+          return x;
+        });
+        app.delete(`/api/v1/community/${path}/:id`, { preHandler: guards.mutate, schema: { params: Id } }, async (req) => {
+          const { id } = req.params as { id: string };
+          const ok = del(id);
+          if (ok) audit(req, `community.${path}_deleted`, id);
+          return { ok };
+        });
+      };
+      crud('badges', () => store.badges(), cleanBadge, (b) => store.saveBadge(b), (id) => store.deleteBadge(id), COMMUNITY_LIMITS.maxBadges, 'badge');
+      crud('quests', () => store.quests(), cleanQuest, (q) => store.saveQuest(q), (id) => store.deleteQuest(id), COMMUNITY_LIMITS.maxQuests, 'quest');
+      crud('items', () => store.items(), cleanItem, (i) => store.saveItem(i), (id) => store.deleteItem(id), COMMUNITY_LIMITS.maxItems, 'premi');
+
+      app.get(
+        '/api/v1/community/profiles',
+        { preHandler: guards.auth, schema: { querystring: Type.Object({ search: Type.Optional(Type.String({ maxLength: 60 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), offset: Type.Optional(Type.Integer({ minimum: 0 })) }) } },
+        async (req) => store.profiles(req.query as { search?: string }).map((p) => service.profile(p.user)),
+      );
+      app.get('/api/v1/community/profiles/:user', { preHandler: guards.auth, schema: { params: UserP } }, async (req) => {
+        const { user } = req.params as { user: string };
+        const profile = service.profile(user);
+        if (!profile) throw new HttpError(404, 'not_found', 'Utente non trovato');
+        return { profile, ledger: ports.ledger.list({ user, limit: 50 }), quests: store.userQuests(user), redemptions: store.redemptions({ user, limit: 20 }) };
+      });
+      app.post(
+        '/api/v1/community/profiles/:user/adjust',
+        { preHandler: guards.mutate, schema: { params: UserP, body: Type.Object({ currency: Type.Union([Type.Literal('points'), Type.Literal('xp')]), delta: Type.Integer({ minimum: -MAXP, maximum: MAXP }), reason: Type.String({ minLength: 3, maxLength: 300 }) }, { additionalProperties: false }) } },
+        async (req) => {
+          const { user } = req.params as { user: string };
+          const b = req.body as { currency: 'points' | 'xp'; delta: number; reason: string };
+          const name = store.profile(user)?.display_name ?? user.split(':').pop()!;
+          const r = b.currency === 'xp' ? (() => {
+            const x = service.addXp(user, name, b.delta, { reason: b.reason, actor: who(req) });
+            return { ok: true, balance: x.xp };
+          })() : ports.ledger.post({ user, displayName: name, delta: b.delta, kind: 'admin', actor: who(req), reason: b.reason });
+          audit(req, 'community.adjusted', user, { currency: b.currency, delta: b.delta, reason: b.reason, balance: r.balance });
+          ports.notify('profile', user);
+          return r;
+        },
+      );
+      app.delete('/api/v1/community/profiles/:user/badges/:id', { preHandler: guards.mutate, schema: { params: Type.Object({ user: UserP.properties.user, id: Id.properties.id }) } }, async (req) => {
+        const { user, id } = req.params as { user: string; id: string };
+        const ok = store.revokeBadge(user, id);
+        if (ok) audit(req, 'community.badge_revoked', user, { badge: id });
+        return { ok };
+      });
+      app.get(
+        '/api/v1/community/ledger',
+        { preHandler: guards.auth, schema: { querystring: Type.Object({ user: Type.Optional(Type.String({ maxLength: 120 })), currency: Type.Optional(Type.Union([Type.Literal('points'), Type.Literal('xp')])), kind: Type.Optional(Type.String({ maxLength: 20 })), before: Type.Optional(Type.String({ maxLength: 40 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })) }) } },
+        async (req) => ports.ledger.list(req.query as { user?: string }),
+      );
+      app.post('/api/v1/community/ledger/:id/reverse', { preHandler: guards.mutate, schema: { params: Id, body: Type.Object({ reason: Type.String({ minLength: 3, maxLength: 300 }), allowNegative: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req) => {
+        const { id } = req.params as { id: string };
+        const b = req.body as { reason: string; allowNegative?: boolean };
+        const r = ports.ledger.reverse(id, { actor: who(req), reason: b.reason, allowNegative: b.allowNegative });
+        if (!r.ok) {
+          if (r.reason === 'not_found') throw new HttpError(404, 'not_found', 'Movimento non trovato');
+          throw new HttpError(409, r.reason, r.reason === 'already_reversed' ? 'Movimento già stornato' : r.reason === 'insufficient' ? 'Saldo insufficiente per lo storno (punti già spesi)' : 'Movimento non stornabile');
+        }
+        audit(req, 'points.reversed', id, { reason: b.reason, entry: r.entry?.id ?? null });
+        return r;
+      });
+      app.get(
+        '/api/v1/community/leaderboard',
+        { preHandler: guards.auth, schema: { querystring: Type.Object({ by: Type.Optional(Type.Union(['points', 'xp', 'messages', 'earned'].map((x) => Type.Literal(x)))), period: Type.Optional(Type.Union(['day', 'week', 'all'].map((x) => Type.Literal(x)))), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) }) } },
+        async (req) => {
+          const q = req.query as { by?: string; period?: string; limit?: number };
+          const limit = q.limit ?? 20;
+          if (q.by === 'xp') return store.topXp(limit).map((r) => ({ user: r.user, displayName: r.display_name, value: r.xp, level: r.level }));
+          if (q.by === 'messages') return store.topMessages(limit).map((r) => ({ user: r.user, displayName: r.display_name, value: r.messages }));
+          if (q.by === 'earned') {
+            const since = q.period === 'day' ? dayStart(Date.now()) : q.period === 'week' ? weekStart(Date.now()) : 0;
+            return store.topEarnedSince(since, limit).map((r) => ({ user: r.user, displayName: store.profile(r.user)?.display_name ?? r.user, value: r.total }));
+          }
+          return deps.automation.store.leaderboard(limit).map((r) => ({ user: r.user, displayName: r.displayName, value: r.points }));
+        },
+      );
+      app.get('/api/v1/community/stats', { preHandler: guards.auth, schema: { querystring: Type.Object({ hours: Type.Optional(Type.Integer({ minimum: 1, maximum: 24 * 365 })) }) } }, async (req) => {
+        const hours = (req.query as { hours?: number }).hours ?? 24;
+        return { byKind: ports.ledger.stats(Date.now() - hours * 3600_000), profiles: store.countProfiles(), pending: store.redemptions({ status: 'pending', limit: 500 }).length, verify: ports.ledger.verify() };
+      });
+
+      // Riscatti
+      app.get('/api/v1/community/redemptions', { preHandler: guards.auth, schema: { querystring: Type.Object({ status: Type.Optional(Type.Union(['pending', 'fulfilled', 'refunded'].map((x) => Type.Literal(x)))), user: Type.Optional(Type.String({ maxLength: 120 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })) }) } }, async (req) =>
+        store.redemptions(req.query as { status?: 'pending' }),
+      );
+      app.post('/api/v1/community/redemptions/:id/:op', { preHandler: guards.mutate, schema: { params: Type.Object({ id: Id.properties.id, op: Type.Union([Type.Literal('fulfil'), Type.Literal('refund')]) }), body: Type.Optional(Type.Object({ note: Type.Optional(Type.String({ maxLength: 300 })) }, { additionalProperties: false })) } }, async (req) => {
+        const { id, op } = req.params as { id: string; op: 'fulfil' | 'refund' };
+        const note = (req.body as { note?: string } | undefined)?.note ?? '';
+        return wrap(() => (op === 'fulfil' ? service.fulfil(id, who(req), note) : service.refund(id, who(req), note)));
+      });
+
+      // Giveaway
+      app.get('/api/v1/community/giveaways', { preHandler: guards.auth }, async () => store.giveaways().map((g) => service.giveawayDto(g)));
+      app.post(
+        '/api/v1/community/giveaways',
+        { preHandler: guards.mutate, schema: { body: Type.Object({ title: Type.String({ minLength: 1, maxLength: 100 }), keyword: Type.Optional(Type.String({ maxLength: 30 })), cost: Type.Optional(Type.Integer({ minimum: 0, maximum: MAXP })), roles: Type.Optional(Type.Array(Type.String({ maxLength: 20 }), { maxItems: 4 })), minLevel: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000 })), subscriberTickets: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })), winners: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })), durationSec: Type.Optional(Type.Integer({ minimum: 10, maximum: 7 * 86400 })) }, { additionalProperties: false }) } },
+        async (req) => {
+          const b = req.body as { title: string; keyword?: string; cost?: number; roles?: string[]; minLevel?: number; subscriberTickets?: number; winners?: number; durationSec?: number };
+          const g = await wrap(() => service.createGiveaway({ title: b.title.trim(), keyword: (b.keyword ?? '!join').trim(), cost: b.cost ?? 0, roles: roleList(b.roles), minLevel: b.minLevel ?? 1, subscriberTickets: b.subscriberTickets ?? 1, winners: b.winners ?? 1, closesAt: b.durationSec ? Date.now() + b.durationSec * 1000 : null }, who(req)));
+          scheduleClose('giveaway', g.id, g.closesAt);
+          return service.giveawayDto(g);
+        },
+      );
+      app.post(
+        '/api/v1/community/giveaways/:id/:op',
+        { preHandler: guards.mutate, schema: { params: Type.Object({ id: Id.properties.id, op: Type.Union(['close', 'draw', 'cancel', 'reroll', 'enter'].map((x) => Type.Literal(x))) }), body: Type.Optional(Type.Object({ count: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })), user: Type.Optional(Type.String({ maxLength: 120 })), roles: Type.Optional(Type.Array(Type.String({ maxLength: 20 }), { maxItems: 5 })) }, { additionalProperties: false })) } },
+        async (req) => {
+          const { id, op } = req.params as { id: string; op: string };
+          const b = (req.body ?? {}) as { count?: number; user?: string; roles?: string[] };
+          return wrap(() => {
+            if (op === 'close') return service.giveawayDto(service.closeGiveaway(id, who(req)));
+            if (op === 'cancel') return service.giveawayDto(service.cancelGiveaway(id, who(req)));
+            if (op === 'draw') return service.drawGiveaway(id, who(req), b.count);
+            if (!b.user) throw new HttpError(400, 'invalid_input', 'Utente mancante');
+            const user = b.user.includes(':') ? b.user.toLowerCase() : `twitch:${b.user.toLowerCase()}`;
+            if (op === 'reroll') return service.rerollGiveaway(id, user, who(req));
+            // Iscrizione manuale (da moderatore): stesse regole della chat.
+            const r = service.enterGiveaway({ user, displayName: user.split(':').pop()!, roles: b.roles ?? [], giveawayId: id });
+            if (!r.ok) throw new HttpError(409, 'conflict', r.reason ?? 'Iscrizione non riuscita');
+            return service.giveawayDto(store.giveaway(id)!);
+          });
+        },
+      );
+
+      // Sondaggi
+      app.get('/api/v1/community/polls', { preHandler: guards.auth }, async () => store.polls().map((p) => service.pollDto(p)));
+      app.post(
+        '/api/v1/community/polls',
+        { preHandler: guards.mutate, schema: { body: Type.Object({ question: Type.String({ minLength: 1, maxLength: 200 }), options: Type.Array(Type.String({ minLength: 1, maxLength: 80 }), { minItems: 2, maxItems: COMMUNITY_LIMITS.maxOptions }), durationSec: Type.Optional(Type.Integer({ minimum: 10, maximum: 86400 })) }, { additionalProperties: false }) } },
+        async (req) => {
+          const b = req.body as { question: string; options: string[]; durationSec?: number };
+          const p = await wrap(() => service.createPoll(b.question, b.options, b.durationSec ?? null, who(req)));
+          scheduleClose('poll', p.id, p.closesAt);
+          return service.pollDto(p);
+        },
+      );
+      app.post('/api/v1/community/polls/:id/close', { preHandler: guards.mutate, schema: { params: Id } }, async (req) => wrap(() => service.closePoll((req.params as { id: string }).id, who(req))));
+    },
+    start() {
+      // Dopo un riavvio: i sondaggi e giveaway a tempo ancora aperti riprendono il loro timer.
+      for (const p of store.openPolls()) scheduleClose('poll', p.id, p.closesAt);
+      for (const g of store.openGiveaways()) scheduleClose('giveaway', g.id, g.closesAt);
+    },
+    stop() {
+      ctx.scheduler.cancelOwner(OWNER);
+      if (ports.ledger.xp) ports.ledger.xp = null;
+    },
+  };
+}

@@ -242,9 +242,9 @@ export class AutomationStore {
   private readonly db: Database;
   /** Registro dei punti (M4): ogni variazione passa da qui. */
   readonly ledger: PointsLedger;
-  constructor(db: Database) {
+  constructor(db: Database, now: () => number = Date.now) {
     this.db = db;
-    this.ledger = new PointsLedger(db);
+    this.ledger = new PointsLedger(db, now);
   }
 
   // --- Code ---------------------------------------------------------------
