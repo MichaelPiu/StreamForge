@@ -6,7 +6,7 @@
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
 > - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
 > - **M4 approvata e chiusa** dal proprietario il 2026-12-01 ([M4_REPORT.md](M4_REPORT.md), architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md)), con le deviazioni documentate: due obiettivi prestazionali non raggiunti e accettati, funzioni della riga M4 non implementate e rimaste nel backlog (§ 9). Codice verificato: commit `7b23725`; report e misure: commit `0d08fa7`. Decisioni Q1–Q5: D-45 in [DECISIONS.md](DECISIONS.md);
-> - **M5 autorizzata** dal proprietario il 2026-12-01 per la sola fase di analisi: architettura e perimetro proposti in [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md), **in attesa di approvazione**. Nessun codice M5 finché il proprietario non approva architettura e perimetro;
+> - **M5 implementata, in attesa di approvazione** ([M5_REPORT.md](M5_REPORT.md), architettura approvata con le condizioni C1–C8 in [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md)). Codice verificato: commit `78c3254`. Obiettivi C7 raggiunti; una lettura secondaria della RAM a riposo su arm64 (+0,7 MB, obiettivo +0,5 MB) è sottoposta al proprietario (Q1). Contest rinviato (D-51). **M6 non è iniziata** e richiede l'autorizzazione del proprietario;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
@@ -314,3 +314,21 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 | S4 | Protezione contro lo spoofing di `X-Forwarded-For` | senza `TRUST_PROXY` l'header è ignorato; con `TRUST_PROXY` conta solo se la richiesta arriva da un indirizzo fidato. **Non c'è ancora un test** | test: una richiesta diretta con `X-Forwarded-For` falso non cambia l'IP né aggira il limite, con e senza `TRUST_PROXY` |
 | S5 | Separazione completa dalle API amministrative | la soundboard web usa solo `/sb/` e `/api/sb/v1` con token propri; il token non apre una sessione amministrativa. Non c'è un test che lo dimostri su tutte le rotte | test: un token della soundboard web ottiene 401 su ogni rotta `/api/v1`; il tunnel può esporre solo `/sb/` e `/api/sb/v1` (configurazione documentata) |
 
+**Integrazioni reali di M5 non verificate** (dettaglio in [M5_REPORT.md § 8.1](M5_REPORT.md)). Restano nel backlog e "non verificate" finché il proprietario non le esegue:
+
+| Integrazione | Rientra in |
+|---|---|
+| Obiettivi mossi da eventi Twitch reali (follow, sub, regali, bits) e YouTube reali (Super Chat, abbonamenti) | R3 |
+| Template, fotogrammi chiave, numeri animati e `glass-reflection` in OBS reale (CEF, cadenza dei fotogrammi) | R3 |
+| Now Playing inviato da un vero programma musicale tramite API esterna o webhook | R3 |
+| Widget StreamElements del proprietario con i nuovi eventi dello shim | R5 / manuale |
+| umbrelOS sul Mac Pro reale (aggiornamento, riavvio e rollback con dati M5; `measure-creator.mjs`) | R4 |
+| Aggiornamento dal Community App Store (solo con la release 0.3.0) | R4 |
+
+**Funzioni di M5 rinviate** (non implementate, non vanno dichiarate tali):
+
+| Funzione | Stato |
+|---|---|
+| Contest (iscrizioni con contenuto e voto) | rinviato (C5, D-51); variante ridotta sottoposta al proprietario (M5_REPORT Q2) |
+| Pagina mance | esclusa dalla 0.3.0 (C4) |
+| Test nel browser dell'editor visuale (R5) | ancora da fare: M5 ha introdotto Playwright e i test di rendering degli overlay, non quelli dell'editor |
