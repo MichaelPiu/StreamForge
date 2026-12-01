@@ -17,7 +17,7 @@ import { AutomationDebugger, DebugError } from './debugger.ts';
 import { filesDirOf, registerCoreSubActions } from './core-subactions.ts';
 import { decide, matchCommand, userRoles } from './commands.ts';
 import { Scheduler } from './scheduler.ts';
-import { cleanAction, cleanCommand, cleanSchedule, cleanTimer, cleanTrigger, setKnownTypes } from './validate.ts';
+import { cleanAction, cleanCommand, cleanSchedule, cleanTimer, cleanTrigger, setKnownTypes, typesIn } from './validate.ts';
 import { substitute } from './vars.ts';
 
 export const AUTOMATION_SUBSCRIBER = 'automation.engine';
@@ -255,8 +255,11 @@ export function automationModule(ctx: AppContext): AutomationModule {
       });
       app.put('/api/v1/automation/actions/:id', { preHandler: guards.mutate, schema: { ...IdParams, body: Any } }, async (req) => {
         const body = req.body as Record<string, unknown>;
-        const a = cleanAction({ ...body, id: (req.params as { id: string }).id }, queueIds());
-        const triggers: TriggerDef[] = Array.isArray(body.triggers) && a.kind !== 'macro' ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id)) : a.kind === 'macro' ? [] : store.triggers(a.id);
+        const prevId = (req.params as { id: string }).id;
+        const prev = store.action(prevId);
+        const a = cleanAction({ ...body, id: prevId }, queueIds(), typesIn(prev?.subActions));
+        const keepTriggers = new Set(store.triggers(prevId).map((t) => t.type));
+        const triggers: TriggerDef[] = Array.isArray(body.triggers) && a.kind !== 'macro' ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id, keepTriggers)) : a.kind === 'macro' ? [] : store.triggers(a.id);
         const who = req.session!.user.username;
         ctx.db.transaction(() => {
           // Prima versione per le azioni nate prima delle versioni (0.2.0): lo stato precedente non va perso.
@@ -315,8 +318,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
         const v = store.version(id, n);
         if (!v) throw new HttpError(404, 'not_found', 'Versione non trovata');
         // Validata con il catalogo e le code di oggi: una coda eliminata nel frattempo diventa quella predefinita.
-        const a = cleanAction({ ...v.def, id }, queueIds());
-        const triggers = a.kind === 'macro' ? [] : v.triggers.map((t) => cleanTrigger(t, id));
+        const a = cleanAction({ ...v.def, id }, queueIds(), typesIn(v.def.subActions));
+        const triggers = a.kind === 'macro' ? [] : v.triggers.map((t) => cleanTrigger(t, id, new Set(v.triggers.map((x) => x.type))));
         const who = req.session!.user.username;
         ctx.db.transaction(() => {
           if (store.action(id)) store.saveVersion(id, 'precedente', who);

@@ -31,6 +31,15 @@ const obj = (v: unknown, what: string): Record<string, unknown> => (v && typeof 
 const str = (v: unknown, def: string, max: number): string => (typeof v === 'string' ? v.slice(0, max) : def);
 const num = (v: unknown, def: number, min: number, max: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(v, min), max) : def);
 const bool = (v: unknown, def: boolean): boolean => (typeof v === 'boolean' ? v : def);
+/** Tipi di sub-action usati in un'azione (per `keep`). */
+export function typesIn(nodes: SubActionNode[] | undefined, out = new Set<string>()): Set<string> {
+  for (const n of nodes ?? []) {
+    out.add(n.type);
+    typesIn(n.children, out);
+    typesIn(n.elseChildren, out);
+  }
+  return out;
+}
 const id = (v: unknown): string => (typeof v === 'string' && ID_RE.test(v) ? v : ulid());
 
 function cleanParams(p: unknown): Record<string, unknown> {
@@ -50,10 +59,11 @@ let extraKnown: { sub: (t: string) => boolean; trigger: (t: string) => boolean }
 export function setKnownTypes(k: typeof extraKnown): void {
   extraKnown = k;
 }
+const NONE: ReadonlySet<string> = new Set();
 const knownSub = (t: string) => KNOWN_SUB.has(t) || extraKnown.sub(t);
 const knownTrigger = (t: string) => KNOWN_TRIGGER.has(t) || extraKnown.trigger(t);
 
-export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }): SubActionNode[] {
+export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }, keep: ReadonlySet<string> = NONE): SubActionNode[] {
   if (list === undefined) return [];
   if (!Array.isArray(list)) bad('Elenco di sub-action non valido');
   if (depth > MAX_DEPTH) bad('Sub-action annidate troppo in profondità');
@@ -61,11 +71,11 @@ export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }): SubAct
     if (++counter.n > MAX_NODES) bad(`Troppe sub-action (massimo ${MAX_NODES})`);
     const n = obj(raw, 'Sub-action');
     const type = str(n.type, '', 80);
-    if (!knownSub(type)) bad(`Tipo di sub-action sconosciuto: ${type}`);
+    if (!knownSub(type) && !keep.has(type)) bad(`Tipo di sub-action sconosciuto: ${type}`);
     const node: SubActionNode = { id: id(n.id), type, enabled: bool(n.enabled, true), params: cleanParams(n.params) };
     if (n.weight !== undefined) node.weight = num(n.weight, 1, 0, 1000);
-    if (n.children !== undefined) node.children = cleanNodes(n.children, depth + 1, counter);
-    if (n.elseChildren !== undefined) node.elseChildren = cleanNodes(n.elseChildren, depth + 1, counter);
+    if (n.children !== undefined) node.children = cleanNodes(n.children, depth + 1, counter, keep);
+    if (n.elseChildren !== undefined) node.elseChildren = cleanNodes(n.elseChildren, depth + 1, counter, keep);
     if (type === 'logic.if' || type === 'logic.while') {
       if (node.params.op === 'regex' && typeof node.params.right === 'string' && !node.params.right.includes('%') && !safeRegex(node.params.right, true)) bad('Espressione regolare non valida o potenzialmente lenta');
     }
@@ -73,7 +83,12 @@ export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }): SubAct
   });
 }
 
-export function cleanAction(raw: unknown, queues: string[]): ActionDef {
+/**
+ * `keep`: tipi già presenti nell'azione salvata. Un tipo registrato da un modulo o plugin che
+ * oggi non c'è più resta salvabile (in esecuzione fallisce con un messaggio chiaro): l'azione non
+ * diventa immodificabile perché un modulo è stato rimosso.
+ */
+export function cleanAction(raw: unknown, queues: string[], keep: ReadonlySet<string> = NONE): ActionDef {
   const a = obj(raw, 'Azione');
   const name = str(a.name, '', 100).trim();
   if (!name) bad('Nome dell’azione obbligatorio');
@@ -96,7 +111,7 @@ export function cleanAction(raw: unknown, queues: string[]): ActionDef {
     userCooldownSec: Math.trunc(num(a.userCooldownSec, 0, 0, 86_400)),
     ...cleanMacro(a),
     ...(a.layout !== undefined ? { layout: cleanLayout(a.layout) } : {}),
-    subActions: cleanNodes(a.subActions),
+    subActions: cleanNodes(a.subActions, 0, { n: 0 }, keep),
   };
 }
 
@@ -127,10 +142,10 @@ function cleanLayout(v: unknown): Record<string, { x: number; y: number }> {
   return out;
 }
 
-export function cleanTrigger(raw: unknown, actionId: string): TriggerDef {
+export function cleanTrigger(raw: unknown, actionId: string, keep: ReadonlySet<string> = NONE): TriggerDef {
   const t = obj(raw, 'Trigger');
   const type = str(t.type, '', 80);
-  if (!knownTrigger(type)) bad(`Tipo di trigger sconosciuto: ${type}`);
+  if (!knownTrigger(type) && !keep.has(type)) bad(`Tipo di trigger sconosciuto: ${type}`);
   return { id: id(t.id), actionId, type, enabled: bool(t.enabled, true), criteria: cleanParams(t.criteria) };
 }
 

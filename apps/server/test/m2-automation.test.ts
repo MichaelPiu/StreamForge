@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AUTOMATION_TEMPLATES, diffActions, isEmptyDiff, type ActionDef, type ActionRunDto, type DebugSessionDto, type TriggerDef } from '@streamforge/shared';
+import { AUTOMATION_TEMPLATES, diffActions, isEmptyDiff, sameAction, stableJson, toGraph, toTree, type ActionDef, type ActionRunDto, type DebugSessionDto, type TriggerDef } from '@streamforge/shared';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
 // M2 — Automation Center, incremento 1: priorità, cooldown, Prova/Errore, macro, registro dei
@@ -479,5 +479,24 @@ describe('debugger passo-passo', () => {
     const list = await runs(a.id);
     expect(list.length).toBe(1);
     expect(['interrupted', 'cancelled']).toContain(list[0]!.status);
+  });
+});
+
+describe('editor visuale: round-trip attraverso l’API', () => {
+  it('ogni azione salvata nel database (create da questi test e dai template) si apre come grafo e, salvata dal grafo, torna identica', async () => {
+    const all = (await call<(ActionDef & { triggers: TriggerDef[] })[]>(s.base, sess, 'GET', '/api/v1/automation/actions')).body;
+    expect(all.length).toBeGreaterThan(30);
+    for (const a of all) {
+      const r = toTree(toGraph(a, a.triggers));
+      expect(r.ok, a.name).toBe(true);
+      if (!r.ok) continue;
+      expect(sameAction(r.action, a), a.name).toBe(true);
+      // Salvato dall'editor (con le posizioni): il motore riceve lo stesso albero.
+      const put = await call<ActionDef & { triggers: TriggerDef[] }>(s.base, sess, 'PUT', `/api/v1/automation/actions/${a.id}`, { ...r.action, triggers: r.triggers });
+      expect(put.status, `${a.name}: ${JSON.stringify(put.body)}`).toBe(200);
+      expect(sameAction(put.body, a), a.name).toBe(true);
+      expect(put.body.layout && Object.keys(put.body.layout).length).toBe(toGraph(a, a.triggers).nodes.length);
+      expect(stableJson(put.body.triggers.map(({ actionId: _x, ...t }) => t))).toBe(stableJson(a.triggers.map(({ actionId: _x, ...t }) => t)));
+    }
   });
 });
