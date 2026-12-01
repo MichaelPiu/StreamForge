@@ -347,6 +347,175 @@ describe('motore di moderazione (porte simulate)', () => {
   });
 });
 
+// --- Final M3 checks (owner's list): false positives, lists, windows, escalation, observe, isolation ---
+/** The ten rules of a typical live, one per filter (as in measure-moderation.mjs). */
+function typicalRules(h: Harness, mode: ModRule['mode'] = 'enforce') {
+  const steps: ModRule['steps'] = [{ kind: 'delete' }, { kind: 'timeout', seconds: 60 }];
+  rule(h, { mode, steps, filter: 'words', params: { terms: ['spam', 'truffa', 'scam', 'idiota', 'stupido', 'bot', 'follow4follow', 'cheap viewers'], wholeWord: true } });
+  rule(h, { mode, steps, filter: 'links', params: { allowDomains: ['twitch.tv', 'youtube.com', 'youtu.be'] } });
+  rule(h, { mode, steps, filter: 'caps', params: { minLetters: 15, percent: 70 } });
+  rule(h, { mode, steps, filter: 'symbols', params: { minChars: 15, percent: 50 } });
+  rule(h, { mode, steps, filter: 'length', params: { max: 400 } });
+  rule(h, { mode, steps, filter: 'emotes', params: { max: 15 } });
+  rule(h, { mode, steps, filter: 'mentions', params: { max: 5 } });
+  rule(h, { mode, steps, filter: 'flood', params: { messages: 6, seconds: 10 } });
+  rule(h, { mode, steps, filter: 'repeat', params: { times: 3, seconds: 60 } });
+  rule(h, { mode, steps, filter: 'regex', params: { pattern: 'free\\s+v-?bucks', ignoreCase: true } });
+}
+
+/** Legitimate chat that must not trigger the typical rules. */
+const LEGIT = [
+  'ciao a tutti!', 'GG', 'LOL', 'W', 'POG', 'ahahahahahah', 'nooooooo', 'sìììì', 'perché? è già finita?', "c'è la live domani? l'ho persa",
+  'spammare è brutto, lo spamming no', 'scampato pericolo', 'truffaldino il gatto', 'robot e bottega', 'abbottonati', 'Scampia', 'assassino nel film',
+  'stupidino 😄', 'idiotamente divertente', 'ore 3.30 domani', 'versione 1.2.3 uscita', 'per es. questo', 'salvato in file.txt', 'costa 3,50€', '1+1=2',
+  'grazie!!!', 'wow!!', '...', '?!', 'OK OK', 'BRAVO', 'TOP', 'bella live 😀🔥🎉', 'привет всем', '你好', 'مرحبا', 'こんにちは',
+  'guarda https://www.twitch.tv/streamer', 'il video è su youtube.com/watch?v=abc', 'clip: https://youtu.be/xyz', '@streamer ciao', '@a @b ciao',
+  'Kappa', 'mi piace questo gioco', 'che bello questo boss', 'dai che ce la fai', 'free time stasera',
+];
+
+describe('verifiche finali M3 (porte simulate)', () => {
+  let h: Harness;
+  beforeEach(() => {
+    h = harness();
+  });
+
+  it('falsi positivi: messaggi legittimi (parole simili, numeri, punti, emoji, alfabeti, link consentiti) non fanno scattare le regole tipiche', async () => {
+    enforce(h);
+    typicalRules(h);
+    const hits: string[] = [];
+    LEGIT.forEach((text, i) => {
+      const r = h.engine.evaluate(chat(h, text, { login: `u${i}`, emotes: text === 'Kappa' ? 1 : 0 }), false);
+      if (r.matches.length) hits.push(`${text} → ${r.matches.map((m) => `${m.filter}: ${m.detail}`).join('; ')}`);
+    });
+    expect(hits).toEqual([]);
+    // Una persona che scrive a ritmo normale (un messaggio ogni 3 s, testi diversi) non è flood né ripetizione.
+    for (let i = 0; i < 12; i++) {
+      h.engine.onEvent(chat(h, LEGIT[i]!, { login: 'chiacchierone' }));
+      h.clock.t += 3000;
+    }
+    await settle();
+    expect(h.calls).toEqual([]);
+    expect(logs(h)).toEqual([]);
+  });
+
+  it('veri positivi: le stesse regole riconoscono le evasioni comuni', () => {
+    typicalRules(h);
+    const bad = ['compra spam', 'una TRUFF4', 's p a m', 'sc@m', 'vai su evil.com', 'evil . com', 'QUESTO È TUTTO MAIUSCOLO DAVVERO', '!!!!!!!!!!!!!!!!!!!!', 'free v-bucks', '@a @b @c @d @e @f'];
+    for (const [i, text] of bad.entries()) expect(h.engine.evaluate(chat(h, text, { login: `b${i}` }), false).matches.length, text).toBeGreaterThan(0);
+  });
+
+  it('whitelist e blacklist: effetto immediato, rimozione, osservazione rispettata, mai ban per i bloccati', async () => {
+    typicalRules(h);
+    h.store.setUser({ platform: 'twitch', login: 'amica', trust: 'exempt' }, 'test');
+    h.store.setUser({ platform: 'twitch', login: 'troll', trust: 'blocked' }, 'test');
+    // Osservazione globale: la blacklist è registrata ma nessuna azione parte.
+    h.engine.onEvent(chat(h, 'ciao', { login: 'troll' }));
+    await settle();
+    expect(h.calls).toEqual([]);
+    expect(logs(h)[0]).toMatchObject({ filter: 'blocked', mode: 'observe', status: 'skipped' });
+    // Applicata: azione per i bloccati, con il tetto del timeout automatico.
+    enforce(h, { blockedAction: { kind: 'timeout', seconds: 86_400 } });
+    h.engine.onEvent(chat(h, 'ciao', { login: 'troll' }));
+    await waitUntil(() => h.calls.length === 1);
+    expect(h.calls[0]).toMatchObject({ action: 'chat.timeout', params: { user: 'troll', seconds: 600 } });
+    // La whitelist salta tutte le regole, anche per contenuti che altrimenti scatterebbero.
+    expect(h.engine.evaluate(chat(h, 'compra spam su evil.com', { login: 'amica' }), false).exempt).toMatch(/esente/);
+    // Rimossa dalla lista, torna "normale" subito.
+    expect(h.store.deleteUser('twitch', 'amica')).toBe(true);
+    expect(h.engine.evaluate(chat(h, 'compra spam', { login: 'amica' }), false).matches).toHaveLength(1);
+    expect(h.store.deleteUser('twitch', 'troll')).toBe(true);
+    // (testo diverso: due «ciao» sono già nello storico e un terzo sarebbe una ripetizione)
+    expect(h.engine.evaluate(chat(h, 'buona serata', { login: 'troll' }), false).matches).toEqual([]);
+  });
+
+  it('escalation: per utente e per regola indipendenti, si ferma all’ultimo passo, finestre diverse per regola', async () => {
+    enforce(h);
+    const a = rule(h, { filter: 'words', params: { terms: ['spam'] }, steps: [{ kind: 'delete' }, { kind: 'timeout', seconds: 30 }, { kind: 'timeout', seconds: 120 }], windowSec: 600 });
+    rule(h, { filter: 'links', params: { allowDomains: [] }, steps: [{ kind: 'delete' }, { kind: 'timeout', seconds: 10 }], windowSec: 60 });
+    const step = (login: string, text: string) => {
+      const r = h.engine.evaluate(chat(h, text, { login }), true);
+      h.clock.t += 1000;
+      return r.decision ? `${r.decision.step.kind}${r.decision.step.seconds ?? ''}` : null;
+    };
+    expect([step('anna', 'spam'), step('anna', 'spam'), step('anna', 'spam'), step('anna', 'spam')]).toEqual(['delete', 'timeout30', 'timeout120', 'timeout120']);
+    // Un altro utente parte dal primo passo; un'altra regola per lo stesso utente anche.
+    expect(step('bruno', 'spam')).toBe('delete');
+    expect(step('anna', 'evil.com')).toBe('delete');
+    // Finestra della regola dei link (60 s) scaduta: si riparte; quella delle parole (600 s) no.
+    h.clock.t += 61_000;
+    expect(step('anna', 'evil.com')).toBe('delete');
+    expect(step('anna', 'spam')).toBe('timeout120');
+    expect(a.steps.some((s) => s.kind === 'ban')).toBe(false);
+  });
+
+  it('osservazione: nessuna azione per nessun filtro né per la scala; passando ad applica la scala riparte dal primo passo', async () => {
+    typicalRules(h);
+    const bad = ['spam', 'evil.com', 'QUESTO È TUTTO MAIUSCOLO DAVVERO', '!!!!!!!!!!!!!!!!!!!!', 'x'.repeat(401), '@a @b @c @d @e @f', 'free vbucks'];
+    for (let round = 0; round < 3; round++) for (const text of bad) h.engine.onEvent(chat(h, text, { login: 'osservato' }));
+    h.engine.onEvent(chat(h, 'Kappa', { login: 'osservato', emotes: 20 }));
+    await settle();
+    expect(h.calls).toEqual([]);
+    expect(logs(h).length).toBeGreaterThan(20);
+    expect(logs(h).every((l) => l.mode === 'observe' && l.status === 'skipped')).toBe(true);
+    // La scala osservata arriva al timeout…
+    expect(logs(h).some((l) => l.action === 'timeout')).toBe(true);
+    // …ma le infrazioni osservate non spingono la scala applicata.
+    enforce(h);
+    h.clock.t += 60_000;
+    h.engine.onEvent(chat(h, 'spam', { login: 'osservato' }));
+    await waitUntil(() => h.calls.length === 1);
+    expect(h.calls[0]!.action).toBe('chat.delete_message');
+  });
+
+  it('interruttore di sicurezza: le azioni manuali restano possibili dopo che è scattato', async () => {
+    enforce(h, { breakerPerMinute: 2 });
+    rule(h, { filter: 'words', params: { terms: ['spam'] } });
+    for (let i = 0; i < 5; i++) h.engine.onEvent(chat(h, 'spam', { login: `s${i}` }));
+    await waitUntil(() => h.calls.length === 2);
+    expect(h.store.settings()).toMatchObject({ mode: 'observe' });
+    expect(h.store.settings().trippedAt).not.toBeNull();
+    const m = await h.engine.manual({ platform: 'twitch', login: 's4', step: { kind: 'timeout', seconds: 60 }, actor: 'admin' });
+    expect(m.status).toBe('ok');
+    expect(h.calls).toHaveLength(3);
+  });
+
+  it('isolamento: le azioni vanno solo all’adapter della piattaforma del messaggio, mai a un’altra', async () => {
+    enforce(h);
+    rule(h, { filter: 'words', params: { terms: ['spam'] }, steps: [{ kind: 'timeout', seconds: 60 }] });
+    h.caps.youtube = [];
+    h.engine.onEvent(chat(h, 'spam', { platform: 'youtube', login: 'yt1' }));
+    await waitUntil(() => logs(h)[0]?.status === 'unsupported');
+    expect(h.calls).toEqual([]);
+    h.caps.youtube = ['chat.timeout'];
+    h.engine.onEvent(chat(h, 'spam', { platform: 'youtube', login: 'yt2' }));
+    h.engine.onEvent(chat(h, 'spam', { platform: 'twitch', login: 'tw1' }));
+    await waitUntil(() => h.calls.length === 2);
+    expect(h.calls.map((c) => `${c.platform}:${c.params.user}`)).toEqual(['youtube:yt2', 'twitch:tw1']);
+  });
+
+  it('isolamento: una piattaforma lenta non blocca la valutazione; la coda delle azioni è limitata', async () => {
+    enforce(h, { breakerPerMinute: 10_000 });
+    rule(h, { filter: 'words', params: { terms: ['spam'] } });
+    const pending: (() => void)[] = [];
+    const ports = (h.engine as unknown as { ports: ModerationPorts }).ports;
+    ports.invoke = (platform, action, params) => {
+      h.calls.push({ platform, action, params });
+      return new Promise((r) => pending.push(() => r({})));
+    };
+    const t0 = performance.now();
+    for (let i = 0; i < 600; i++) h.engine.onEvent(chat(h, 'spam', { login: `p${i}` }));
+    // 600 messaggi valutati e registrati subito, anche se la prima azione non è ancora tornata.
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(h.engine.messagesSeen).toBe(600);
+    expect(h.calls).toHaveLength(1);
+    expect(h.engine.stateSize().queued).toBe(500);
+    const rejected = logs(h).filter((l) => l.status === 'error' && /coda della moderazione piena/.test(l.detail ?? ''));
+    expect(rejected).toHaveLength(99);
+    pending.shift()!();
+    await waitUntil(() => h.calls.length === 2);
+  });
+});
+
 // --- Server: API, permissions, M2 integration, simulated Twitch ------------------------------
 interface Mock {
   http: Server;
@@ -476,9 +645,12 @@ describe('moderazione nel server (Twitch simulato)', () => {
     say('spammer', 'spam spam');
     await waitUntil(async () => (await modLog())[0]?.action === 'timeout' && (await modLog())[0]?.status === 'ok', 5000);
     const mod = tw.requests.filter((r) => r.path.startsWith('/helix/moderation'));
-    // Prima "osservazione" (strike 1, nessuna richiesta), poi timeout 60 (strike 2), poi timeout 60 (ultimo passo).
-    expect(mod[0]).toMatchObject({ method: 'POST', body: { data: { user_id: 'id-spammer', duration: 60 } } });
-    expect(mod[0]!.path).toContain('/helix/moderation/bans?broadcaster_id=1001&moderator_id=1001');
+    // L'infrazione osservata non conta per la scala applicata: dopo il passaggio ad "applica" si parte
+    // dal primo passo (elimina), poi timeout 60.
+    expect(mod[0]).toMatchObject({ method: 'DELETE' });
+    expect(mod[0]!.path).toContain('/helix/moderation/chat?broadcaster_id=1001&moderator_id=1001&message_id=');
+    expect(mod[1]).toMatchObject({ method: 'POST', body: { data: { user_id: 'id-spammer', duration: 60 } } });
+    expect(mod[1]!.path).toContain('/helix/moderation/bans?broadcaster_id=1001&moderator_id=1001');
   });
 
   it('annulla dal registro: DELETE su /moderation/bans di Helix', async () => {
@@ -557,17 +729,81 @@ describe('moderazione nel server (Twitch simulato)', () => {
     const users = (await call<{ login: string }[]>(s.base, sess, 'GET', '/api/v1/moderation/users')).body;
     expect(users.some((u) => u.login === 'x')).toBe(false);
   });
+
+  it('audit: modifiche e azioni manuali con autore; azioni reali delle automazioni con esecuzione; nulla per quelle simulate', async () => {
+    const audit = () => s.sf.ctx.db.all<{ action: string; actor_type: string; actor_id: string | null; target: string | null; details: string | null }>("SELECT action, actor_type, actor_id, target, details FROM audit_log WHERE action LIKE 'moderation.%' OR action LIKE 'automation.chat_%' ORDER BY rowid");
+    // Il test precedente ha eseguito chat.timeout e set_trust solo in simulazione: nessuna traccia nell'audit.
+    expect(audit().filter((a) => a.target === 'twitch:x')).toEqual([]);
+    // Modifiche dalla dashboard: sempre con l'utente che le ha fatte.
+    const mine = audit().filter((a) => a.actor_type === 'user');
+    expect(mine.length).toBeGreaterThan(3);
+    expect(mine.every((a) => !!a.actor_id)).toBe(true);
+    // Azioni automatiche della moderazione: nel registro con la causa, senza autore umano.
+    const auto = (await modLog()).filter((l) => l.mode === 'enforce');
+    expect(auto.length).toBeGreaterThan(0);
+    // Ogni voce ha una causa verificabile: la regola, oppure la blacklist (livello di fiducia).
+    expect(auto.filter((l) => l.actor !== null || (!l.ruleId && l.filter !== 'blocked'))).toEqual([]);
+    expect(auto.some((l) => l.status === 'ok' && !!l.ruleId)).toBe(true);
+    // Azioni reali di un'automazione: audit con azione ed esecuzione.
+    const a = await call<{ id: string }>(s.base, sess, 'POST', '/api/v1/automation/actions', {
+      queueId: 'default',
+      name: 'modera davvero',
+      subActions: [
+        { id: 'n1', type: 'chat.timeout', enabled: true, params: { platform: 'twitch', user: 'AuditUser', seconds: '30', reason: 'prova' } },
+        { id: 'n2', type: 'moderation.set_trust', enabled: true, params: { platform: 'twitch', user: 'AuditUser', trust: 'trusted' } },
+      ],
+    });
+    expect((await call(s.base, sess, 'POST', `/api/v1/automation/actions/${a.body.id}/run`, {})).status).toBeLessThan(300);
+    await waitUntil(() => audit().some((x) => x.action === 'moderation.trust_changed' && x.target === 'twitch:audituser'), 5000);
+    const t = audit().find((x) => x.action === 'automation.chat_timeout' && x.target === 'twitch:audituser')!;
+    expect(t.actor_type).toBe('system');
+    expect(JSON.parse(t.details!)).toMatchObject({ actionId: a.body.id, actionName: 'modera davvero', ok: true, seconds: 30 });
+    expect(JSON.parse(t.details!).runId).toBeTruthy();
+    const tr = audit().find((x) => x.action === 'moderation.trust_changed' && x.target === 'twitch:audituser')!;
+    expect(JSON.parse(tr.details!)).toMatchObject({ trust: 'trusted', by: 'automation', actionId: a.body.id });
+  });
+
+  it('cooldown dei comandi con la moderazione attiva: globale e per utente invariati; un bloccato non consuma il cooldown', async () => {
+    await call(s.base, sess, 'PUT', '/api/v1/automation/commands/c-glob', { name: 'glob', aliases: ['!glob'], mode: 'exact', reply: 'g %user%', globalCooldownSec: 60 });
+    await call(s.base, sess, 'PUT', '/api/v1/automation/commands/c-user', { name: 'user', aliases: ['!user'], mode: 'exact', reply: 'u %user%', userCooldownSec: 60 });
+    const cmds = () =>
+      s.sf.ctx.db
+        .all<{ type: string; data: string; user_login: string | null }>("SELECT type, data, user_login FROM events WHERE type IN ('command','command_cooldown') ORDER BY rowid")
+        .map((r) => ({ type: r.type, login: r.user_login, ...(JSON.parse(r.data) as { commandId?: string; reason?: string }) }))
+        .filter((x) => x.commandId === 'c-glob' || x.commandId === 'c-user');
+    // Il bloccato (test precedente) prova per primo: niente comando e nessun cooldown consumato.
+    say('troll', '!glob');
+    await new Promise((r) => setTimeout(r, 200));
+    say('primo', '!glob');
+    say('secondo', '!glob');
+    say('primo', '!user');
+    say('primo', '!user');
+    say('secondo', '!user');
+    await waitUntil(() => cmds().length === 6 || cmds().length === 5, 5000);
+    await new Promise((r) => setTimeout(r, 200));
+    const got = cmds().map((x) => `${x.type}:${x.commandId}:${x.login}`);
+    expect(got).toEqual(['command:c-glob:primo', 'command_cooldown:c-glob:secondo', 'command:c-user:primo', 'command_cooldown:c-user:primo', 'command:c-user:secondo']);
+  });
 });
 
 describe('modulo spento', () => {
-  it('nessuna rotta, nessuna lane, nessuna politica della chat; i sub-action dicono perché', async () => {
-    process.env.STREAMFORGE_DISABLED_MODULES = 'moderation';
+  it('moderazione e YouTube spenti: nessuna rotta, lane, politica della chat, timer o connessione; i sub-action dicono perché', async () => {
+    process.env.STREAMFORGE_DISABLED_MODULES = 'moderation,youtube';
     const s = await startServer().finally(() => delete process.env.STREAMFORGE_DISABLED_MODULES);
     try {
       const sess = await login(s.base);
       expect((await call(s.base, sess, 'GET', '/api/v1/moderation')).status).toBe(404);
       expect(s.sf.ctx.queues.get('moderation')).toBeUndefined();
       expect(s.sf.ctx.chatPolicy).toBeUndefined();
+      // Nessun timer e nessuna connessione: né compiti nello scheduler né richieste in uscita, anche con chat in arrivo.
+      const out0 = s.sf.ctx.outbound.stats.requests;
+      for (let i = 0; i < 20; i++) s.sf.ctx.bus.publish({ platform: 'twitch', type: 'chat_message', sourceId: `off${i}`, user: { id: 'u', login: 'u', displayName: 'u' }, message: 'compra spam su evil.com', data: { messageId: `off${i}` } });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(s.sf.ctx.scheduler.list().filter((t) => ['moderation', 'youtube'].includes(t.owner))).toEqual([]);
+      expect(s.sf.ctx.outbound.stats.requests).toBe(out0);
+      expect(s.sf.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM mod_log')!.n).toBe(0);
+      expect(s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type = 'moderation_match'")!.n).toBe(0);
+      expect(s.sf.ctx.integrations.get('youtube')).toBeNull();
       // Le tabelle esistono comunque: riattivando il modulo i dati tornano.
       expect(s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'mod_rules'")!.n).toBe(1);
       const a = await call<{ id: string }>(s.base, sess, 'POST', '/api/v1/automation/actions', { queueId: 'default', name: 'x', subActions: [{ id: 'n1', type: 'moderation.permit_link', enabled: true, params: { user: 'a' } }] });

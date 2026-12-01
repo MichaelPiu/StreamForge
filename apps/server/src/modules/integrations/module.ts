@@ -210,8 +210,25 @@ export function registerIntegrationSubActions(engine: AutomationEngine, ctx: App
   tw('chat.announce', (c, p) => ({ message: c.sub(p.message), color: p.color }));
   tw('chat.shoutout', (c, p) => ({ user: c.sub(p.user) }));
   // Moderazione: sulla piattaforma dell'evento (o scelta), tramite l'adapter che dichiara l'azione.
+  // Every moderation action an automation really performs goes to the audit log, done or failed (M3).
+  // Simulated runs (Prova, Debug) never reach this handler, so they leave no audit entry.
   const chat = (type: string, map: (c: RunCtx, p: Record<string, unknown>) => Record<string, unknown>) => engine.register(type, async (c, p) => {
-    await inv(platformOf(c, p), type, map(c, p));
+    const platform = platformOf(c, p);
+    const params = map(c, p);
+    const record = (ok: boolean, error?: string) =>
+      ctx.audit.record({
+        actorType: 'system',
+        action: `automation.${type.replace('.', '_')}`,
+        target: `${platform}:${String(params.user ?? params.messageId ?? '').toLowerCase()}`,
+        details: { actionId: c.action.id, actionName: c.action.name, runId: c.runId, ok, ...(params.seconds !== undefined ? { seconds: params.seconds } : {}), ...(error ? { error: error.slice(0, 200) } : {}) },
+      });
+    try {
+      await inv(platform, type, params);
+    } catch (err) {
+      record(false, err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+    record(true);
   });
   chat('chat.timeout', (c, p) => ({ user: c.sub(p.user), seconds: c.num(p.seconds, 60), reason: c.sub(p.reason) }));
   chat('chat.ban', (c, p) => ({ user: c.sub(p.user), reason: c.sub(p.reason) }));

@@ -207,6 +207,11 @@ export class ModerationStore {
   }
 
   // --- Log -------------------------------------------------------------------------
+  /** Runs fn in one transaction (nestable). fn must be synchronous. */
+  batch<T>(fn: () => T): T {
+    return this.db.transaction(fn);
+  }
+
   addLog(e: NewLogEntry): ModLogEntry {
     const id = ulid();
     const at = new Date().toISOString();

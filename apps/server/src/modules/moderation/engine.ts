@@ -144,11 +144,14 @@ export class ModerationEngine {
       if (trust === 'trusted' && TRUSTED_SKIPS.includes(r.filter)) continue;
       const detail = checkFilter(r.filter, r.params, view);
       if (!detail) continue;
-      const sk = `${key}:${r.id}`;
+      const mode = globalObserve || r.mode === 'observe' ? 'observe' : 'enforce';
+      // Strikes are kept apart per mode: observed matches show the ladder but never push a user up
+      // the enforced ladder, so switching to enforce always starts from the first step.
+      const sk = `${key}:${r.id}:${mode}`;
       const prev = (this.strikes.get(sk) ?? []).filter((t) => now - t <= r.windowSec * 1000);
       const step = r.steps[Math.min(prev.length, r.steps.length - 1)] ?? { kind: 'log' };
       if (record) this.strikes.set(sk, [...prev, now].slice(-10));
-      matches.push({ ruleId: r.id, ruleName: r.name, filter: r.filter, detail, step, mode: globalObserve || r.mode === 'observe' ? 'observe' : 'enforce', strikes: prev.length });
+      matches.push({ ruleId: r.id, ruleName: r.name, filter: r.filter, detail, step, mode, strikes: prev.length });
     }
     if (record) this.history.set(key, [...hist, { at: now, normalized }].slice(-HISTORY_PER_USER));
     result.matches = matches;
@@ -196,27 +199,34 @@ export class ModerationEngine {
     let enforce = d.mode === 'enforce' && d.step.kind !== 'log';
     if (enforce && !this.breakerAllows()) enforce = false;
 
-    for (const m of res.matches) {
-      const isChosen = m === res.matches.find((x) => x.ruleId === d.ruleId && x.filter === d.filter);
-      const step = isChosen ? d.step : m.step;
-      const base = { platform: e.platform, userLogin: e.user.login, userName: e.user.displayName, ruleId: m.ruleId || null, ruleName: m.ruleName, filter: m.filter, action: step.kind, seconds: step.kind === 'timeout' ? (step.seconds ?? 60) : null, excerpt, eventId: e.id, messageId, actor: null } as const;
-      if (isChosen && enforce) {
-        const entry = this.store.addLog({ ...base, mode: 'enforce', status: 'pending', detail: m.detail + (d.capped ? ` · timeout ridotto al massimo automatico (${d.step.seconds} s)` : '') });
-        actionLogId = entry.id;
-        this.ports.notify({ entry });
-        // Same priority for every job: actions run in arrival order, so a user's ladder stays in order.
-        const admitted = this.backlog.admit({ priority: 0, queuedAt: this.now(), logId: entry.id, platform: e.platform, login: e.user.login, step, messageId, reason: this.store.rule(m.ruleId)?.reason || m.ruleName });
-        if (!admitted.ok) this.finish(entry.id, 'error', 'coda della moderazione piena');
-        else {
-          applied = true;
-          this.lane.pump();
+    // One transaction for all the rows of this message: with many matching rules, one commit instead of one per row.
+    const chosenMatch = res.matches.find((x) => x.ruleId === d.ruleId && x.filter === d.filter);
+    let pump = false;
+    const user = e.user;
+    this.store.batch(() => {
+      for (const m of res.matches) {
+        const isChosen = m === chosenMatch;
+        const step = isChosen ? d.step : m.step;
+        const base = { platform: e.platform, userLogin: user.login, userName: user.displayName, ruleId: m.ruleId || null, ruleName: m.ruleName, filter: m.filter, action: step.kind, seconds: step.kind === 'timeout' ? (step.seconds ?? 60) : null, excerpt, eventId: e.id, messageId, actor: null } as const;
+        if (isChosen && enforce) {
+          const entry = this.store.addLog({ ...base, mode: 'enforce', status: 'pending', detail: m.detail + (d.capped ? ` · timeout ridotto al massimo automatico (${d.step.seconds} s)` : '') });
+          actionLogId = entry.id;
+          this.ports.notify({ entry });
+          // Same priority for every job: actions run in arrival order, so a user's ladder stays in order.
+          const admitted = this.backlog.admit({ priority: 0, queuedAt: this.now(), logId: entry.id, platform: e.platform, login: user.login, step, messageId, reason: this.store.rule(m.ruleId)?.reason || m.ruleName });
+          if (!admitted.ok) this.finish(entry.id, 'error', 'coda della moderazione piena');
+          else {
+            applied = true;
+            pump = true;
+          }
+        } else {
+          const why = e.test ? 'evento di prova: mai applicato' : m.mode === 'observe' ? 'modalità osservazione' : d.mode === 'enforce' && !enforce && isChosen ? 'interruttore di sicurezza: nessuna azione' : step.kind === 'log' ? 'solo registro' : 'superata da un’azione più severa';
+          const entry = this.store.addLog({ ...base, mode: m.mode, status: 'skipped', detail: `${m.detail} · ${why}` });
+          this.ports.notify({ entry });
         }
-      } else {
-        const why = e.test ? 'evento di prova: mai applicato' : m.mode === 'observe' ? 'modalità osservazione' : d.mode === 'enforce' && !enforce && isChosen ? 'interruttore di sicurezza: nessuna azione' : step.kind === 'log' ? 'solo registro' : 'superata da un’azione più severa';
-        const entry = this.store.addLog({ ...base, mode: m.mode, status: 'skipped', detail: `${m.detail} · ${why}` });
-        this.ports.notify({ entry });
       }
-    }
+    });
+    if (pump) this.lane.pump();
 
     this.ports.publish({
       type: 'moderation_match',

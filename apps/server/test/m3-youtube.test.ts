@@ -125,6 +125,10 @@ describe('modulo YouTube (server Google simulato)', () => {
     s = await startServer({ dataDir });
     sess = await login(s.base);
     expect(yt()).toBeTruthy();
+    // Acceso ma non configurato: nessuna richiesta a Google e nessun timer.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(g.requests).toEqual([]);
+    expect(s.sf.ctx.scheduler.list().filter((t) => t.owner === 'youtube')).toEqual([]);
     expect((await call(s.base, sess, 'POST', '/api/v1/integrations/youtube/device')).status).toBe(400);
     expect((await call(s.base, sess, 'PUT', '/api/v1/integrations/youtube', { clientId: 'cliente-123.apps.googleusercontent.com', clientSecret: 'segreto-del-client', dailyBudget: 1_000_000, liveHours: 1 })).status).toBe(200);
     const d = await call<{ userCode: string }>(s.base, sess, 'POST', '/api/v1/integrations/youtube/device');
@@ -142,6 +146,7 @@ describe('modulo YouTube (server Google simulato)', () => {
     // Authorised but no live chat yet: no polling at all.
     await waitUntil(() => s.sf.ctx.integrations.status('youtube') === 'connected');
     expect(g.requests.filter((r) => r.path.startsWith('/yt/liveChat/messages'))).toEqual([]);
+    expect(s.sf.ctx.scheduler.list().filter((t) => t.owner === 'youtube')).toEqual([]);
   });
 
   it('cerca live: la prima pagina salta lo storico; i messaggi nuovi arrivano sul bus', async () => {

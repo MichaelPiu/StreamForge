@@ -430,3 +430,11 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 - **Excluded:** unofficial Pusher WebSocket feeds.
 - **Status:** "integration that requires external configuration". It waits for the owner's decision Q2 (M3_ARCHITECTURE.md §9).
 
+### D-37 — Changes from the M3 verification (M3)
+- **Strikes per mode:** an observed match counts only towards the observed ladder. So switching a rule or the whole module from observe to enforce always starts from the first step.
+  - **Why:** before, matches observed in the last few minutes pushed the first enforced action straight to a timeout. That is an accidental escalation.
+- **Audit of automation moderation:** `chat.timeout`, `chat.ban`, `chat.unban`, `chat.warn` and `chat.delete_message` run for real by an automation, and `moderation.set_trust`, now write an audit entry with the action and the run. Simulated runs (Prova, Debug) write none.
+- **One transaction per message:** the log rows of a message that matches several rules are written in a single transaction.
+  - **Effect:** p95 with 1,000 rules drops from 3.3 to 1.2 ms (Mac).
+- **Rule limit unchanged at 200:** 500 and 1,000 rules are measured only as a stress test past the limit.
+

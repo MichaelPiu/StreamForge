@@ -145,7 +145,9 @@ export function moderationModule(ctx: AppContext, deps: { automation: Automation
         const login = loginOf(c, p);
         if (!login) throw new Error('Utente mancante');
         const trust = (TRUST_LEVELS as readonly string[]).includes(String(p.trust)) ? (p.trust as TrustLevel) : 'normal';
-        store.setUser({ platform: platformOf(c, p), login, trust }, 'automazione');
+        const platform = platformOf(c, p);
+        store.setUser({ platform, login, trust }, 'automazione');
+        audit(null, 'moderation.trust_changed', `${platform}:${login.toLowerCase()}`, { trust, by: 'automation', actionId: c.action.id, actionName: c.action.name, runId: c.runId });
       });
       auto.register('moderation.permit_link', async (c, p) => {
         const login = loginOf(c, p);

@@ -57,7 +57,9 @@ Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansi
   - filtri per parole vietate (resistenti a maiuscole, accenti, sostituzioni come 0→o, lettere ripetute e separatori), link con domini consentiti e permessi temporanei, maiuscole, simboli, lunghezza, emote, menzioni, flood, ripetizioni ed espressioni regolari;
   - scala delle azioni per regola (registro, eliminazione, avviso, timeout, ban) in base alle infrazioni dell'utente nella finestra;
   - livelli di fiducia: bloccato (anche senza comandi), normale, fidato, esente;
-  - interruttore di sicurezza, tetto ai timeout automatici, ban solo con conferma esplicita, annulla dal registro.
+  - interruttore di sicurezza, tetto ai timeout automatici, ban solo con conferma esplicita, annulla dal registro;
+  - le infrazioni registrate in osservazione non contano per la scala applicata: passando ad «applica» si parte sempre dal primo passo;
+  - registro di audit anche per timeout, ban, revoche, avvisi, eliminazioni e livelli di fiducia eseguiti da un'automazione.
 - **Dashboard:** pagina **Moderazione** (modalità, regole, registro, utenti, statistiche, prova di un messaggio) e azioni sui messaggi nella pagina Chat.
 - **Automazioni:** trigger «Regola di moderazione scattata»; sub-action per revoca del ban, avviso, livello di fiducia, permesso per i link e azzeramento delle infrazioni. Timeout, ban ed eliminazione valgono sulla piattaforma del messaggio.
 - **Twitch:** revoca del ban e avvisi formali. Gli avvisi richiedono di ricollegare Twitch, le altre funzioni no.

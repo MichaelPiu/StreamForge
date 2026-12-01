@@ -146,7 +146,7 @@ Broadcaster and moderators are always exempt. VIPs are exempt by default (settin
 | Acting on stale or fake input | Test events (`test: true`) and messages from StreamForge itself are never acted on. Messages older than 30 s are ignored. |
 | Mistakes | Every enforced timeout or ban in the log has **Undo** (unban). Every manual action records who did it. |
 | Acting during Prova/Debug | Moderation sub-actions are `external` effects: simulated by default in M2's Prova and Debug (D-30). |
-| Escalation across users or platforms | Strikes are per platform, user and rule; they decay with the window. |
+| Escalation across users or platforms | Strikes are per platform, user, rule and mode (observed strikes never push the enforced ladder, D-37); they decay with the window. |
 | Rule evaluation cost (ReDoS) | Regex rules go through `safeRegex` (length cap, nested quantifiers refused); messages are capped at 2,000 chars by the adapter. |
 
 ### 3.6 Data (migration `moderation/0001`, additive only)
