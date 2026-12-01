@@ -86,7 +86,7 @@ Legenda delle colonne: *SB* = presente in Streamer.bot · *Desiderato* = stato o
 | Twitch: titolo, categoria, marker, clip | Azioni canale | Sì | **IMPLEMENTATA** | — | Helix | P2 | B | — | Non testato su Twitch reale |
 | Twitch: sondaggi/pronostici/raid in uscita, Guest Star, tag, pin | Azioni | Sì | **MANCANTE** | P3 | Helix | P3 | B | — | — |
 | Twitch: shared chat, emote 7TV/BTTV | Trigger | Sì | **MANCANTE** | P3 | — | P3 | M | — | — |
-| YouTube | Live chat, Super Chat, membri | Sì | **MANCANTE** | IMPLEMENTATA | Data API v3, OAuth Google (progetto Cloud dell'utente), quota | P1 | A | — | Rimandata: polling di `liveChatMessages` consuma molta quota (10 000 unità/giorno) e richiede un progetto Google Cloud |
+| YouTube | Live chat, Super Chat, membri | Sì | **MANCANTE** | IMPLEMENTATA | Data API v3, OAuth Google (progetto Cloud dell'utente), quota | P1 | A | — | M3 (0.3.0, non rilasciata): modulo opzionale con chat, Super Chat, abbonamenti e moderazione; lettura con budget di quota. Provato solo con server simulato |
 | Kick | Chat, follow, sub, kicks | Sì (API pubblica) | **BLOCCATA DA API ESTERNA** | IMPLEMENTATA | Kick Public API: eventi solo via webhook HTTPS pubblico | P2 | M | — | Un Umbrel in LAN non ha un URL pubblico; con un tunnel sarebbe possibile (webhook in entrata già presente) |
 | Comandi multi-piattaforma | Stesso comando su più piattaforme | Sì | **IMPLEMENTATA** | — | — | P0 | B | automation.test.ts | Oggi riceve chat solo Twitch |
 

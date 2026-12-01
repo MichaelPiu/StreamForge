@@ -281,3 +281,20 @@ A single engine, two views: the list editor and the node editor (D-24). Both sav
 Timers: the resumption of delayed runs, the TimerDef timers and cron are tasks of the single Scheduler (owner `automation`).
 
 Upgrade and rollback of automation data: `scripts/upgrade-check.mjs` (phases seed → upgraded → restarted → rolled-back), run with local processes by `scripts/upgrade-local.mjs` (in `perf-compare.yml`) and inside umbrelOS by `umbrel-update.yml`.
+
+## 14. Chat & Moderation (M3 della milestone Platform Expansion)
+
+Design and limits: [M3_ARCHITECTURE.md](M3_ARCHITECTURE.md). Decisions D-32…D-36.
+
+| Part | File | Notes |
+|---|---|---|
+| Filters | `modules/moderation/filters.ts` | normalisation (NFKC, diacritics, substitutions inside words, letter runs), 10 filters; word lists compiled once per rule |
+| Engine | `modules/moderation/engine.ts` | ephemeral listener, trust levels, ladder and strikes (bounded LRU), observe mode, breaker, lane `moderation`, fallback, undo, permits |
+| Store | `modules/moderation/store.ts` (migration `moderation/0001_init`) | settings, rules, trust levels, log (pruned beyond 90 days or 50,000 rows) |
+| API and sub-actions | `modules/moderation/module.ts` | `/api/v1/moderation/*` (capabilities `chat:read`, `chat:moderate`, `moderation:write`), `moderation.*` sub-actions, `chatPolicy` |
+| Twitch adapter | `integrations/twitch/connector.ts` | `chat.unban`, `chat.warn` (scope `moderator:manage:warnings`), emote count |
+| YouTube adapter | `integrations/youtube/connector.ts`, `modules/youtube/module.ts` | optional module, off by default; device flow with the user's Google client, polling within a quota budget |
+| Dashboard | `pages/ModerationPage.tsx`, `pages/ChatPage.tsx`, `pages/IntegrationsPage.tsx` | rules, log with undo, trust levels, test box; per-message actions; YouTube setup |
+
+Measurement: `scripts/measure-moderation.mjs` (cost per message through the real engine), also in `perf-compare.yml`.
+

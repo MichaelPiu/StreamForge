@@ -82,7 +82,7 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 |---|---|---|---|---|---|
 | Lettura chat Twitch | ✅ | ✅ | ✅ EventSub `channel.chat.message` | 2 | |
 | Invio chat Twitch (broadcaster o bot) | ✅ | ✅ | ✅ Helix Send Chat Message | 2 | |
-| YouTube chat lettura/scrittura | ✅ | ✅ | ✅ streamList (gRPC) / insert | 2 | Quota Google (vedi API doc) |
+| YouTube chat lettura/scrittura | ✅ | ✅ | ✅ liveChatMessages.list con budget di quota / insert (M3; streamList dopo una prova reale) | 2 | Quota Google (vedi API doc) |
 | Kick chat | ✅ | 🟡 | 🟡 scrittura sì; **lettura solo via webhook pubblico** | 2 | Serve tunnel |
 | Multi-chat unificata | 🟡 | ❌ | ✅ | 5 | |
 | Badge ed emote | 🟡 | ✅ | ✅ Twitch/YouTube nativi; 7TV/BTTV/FFZ come plugin | 5 | API terze, opzionali |

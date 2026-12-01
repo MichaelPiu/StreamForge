@@ -388,3 +388,45 @@ Prova and Debug in the editor must not cause effects by accident during a test.
   - **"Caught" is decided when the error happens:** inside a "Prova" block and not an abort or timeout. Entries are no longer rewritten afterwards. The type of the failing node travels with the error and feeds `%lastErrorType%`.
   - **Compact storage:** the trace is stored as tuples.
   - **Fewer reads:** live notifications, cancel and the run list don't read the trace.
+
+### D-32 — Moderazione come modulo opzionale con ascoltatore effimero (M3)
+- **Choice:** the moderation engine reads chat from an ephemeral bus listener, not a durable subscriber.
+- **Why:**
+  - a durable subscriber writes a delivery row for every event and retries after a restart;
+  - for moderation a late timeout for an old message is worse than none.
+- **Consequences:**
+  - nothing is written for a message that matches no rule (verified by a test that counts SQLite changes);
+  - messages received more than 30 s earlier are ignored;
+  - if the process stops between receiving a message and acting on it, that message is not moderated (documented limit);
+  - commands and moderation read the same event independently; the only link is the `chatPolicy` hook (blocked users run no commands), so the core automation module does not import the optional module.
+
+### D-33 — Valori prudenti e protezioni contro azioni distruttive (M3)
+- **Defaults:**
+  - global observe mode after an upgrade and on new installs;
+  - every new rule in observe unless saved as enforce;
+  - breaker at 20 enforced actions per minute: it switches the engine to observe, writes an audit entry and waits for a person;
+  - automatic timeouts capped at 600 s (setting, max 14 days).
+- **Irreversible actions:**
+  - a ban happens only as an explicit ladder step;
+  - saving such a rule needs `confirmBan`; a manual ban needs `confirm`;
+  - escalation never invents a ban; blocked users can never be banned automatically.
+- **Never acted on:** test events and StreamForge's own messages.
+- **Undo:** an applied timeout or ban can be undone from the log (unban), once.
+
+### D-34 — Adapter di chat come Connector con capacità dichiarate (M3)
+- **Choice:** no new interface. A chat adapter is a `Connector` that declares `actions:chat.*`.
+- **Fallback:** when a platform lacks the action of a step, the engine falls back to a weaker supported one (ban → timeout → delete; timeout → delete) and the log says so. An action with nothing to fall back to is logged as `unsupported`.
+- **Queue:** enforced actions go through the Queue Manager lane `moderation`, one at a time in arrival order, with a bounded retry on 429 (2 s, then 5 s).
+
+### D-35 — YouTube: lettura con `liveChatMessages.list` entro un budget di quota (M3)
+- **Choice:** poll `liveChatMessages.list` at the interval the server asks for, or slower, so that `liveHours` of polling fit the daily budget set by the user (default 6,000 units over 8 h: one poll every 24 s).
+- **Why not `streamList`:** its HTTP chunk format is not described precisely enough to implement without a real test.
+- **No timers when idle:** nothing is polled until a live chat is found, on request or 60 s after a stream goes online elsewhere. The first page after (re)starting only skips history.
+- **Quota:** every call is counted per Pacific day before it is sent; ban calls are counted at 200 units, the quota calculator's value. A server-side `quotaExceeded` marks the day as spent.
+- **Identity:** YouTube channel ids are case-sensitive; logins are lower-case in StreamForge. The adapter remembers the id of every author seen in the chat, and an unknown user is a clear error, never a guess.
+
+### D-36 — Kick non implementato in M3 (M3)
+- **Why:** the official API delivers chat only through webhooks to a public HTTPS URL. That needs a tunnel, and decision D1 keeps public exposure off by default.
+- **Excluded:** unofficial Pusher WebSocket feeds.
+- **Status:** "integration that requires external configuration". It waits for the owner's decision Q2 (M3_ARCHITECTURE.md §9).
+

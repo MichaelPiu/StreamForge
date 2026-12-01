@@ -52,6 +52,18 @@ Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansi
   - primo caricamento a 290 KB (era 293 KB in M1);
   - l'editor (con `@xyflow/react`, MIT) è un chunk separato che si scarica solo quando si apre.
 
+### M3 — Chat e moderazione
+- **Moderazione automatica** (nuovo modulo, attivo ma **in osservazione**: nessuna azione reale finché non la attivi):
+  - filtri per parole vietate (resistenti a maiuscole, accenti, sostituzioni come 0→o, lettere ripetute e separatori), link con domini consentiti e permessi temporanei, maiuscole, simboli, lunghezza, emote, menzioni, flood, ripetizioni ed espressioni regolari;
+  - scala delle azioni per regola (registro, eliminazione, avviso, timeout, ban) in base alle infrazioni dell'utente nella finestra;
+  - livelli di fiducia: bloccato (anche senza comandi), normale, fidato, esente;
+  - interruttore di sicurezza, tetto ai timeout automatici, ban solo con conferma esplicita, annulla dal registro.
+- **Dashboard:** pagina **Moderazione** (modalità, regole, registro, utenti, statistiche, prova di un messaggio) e azioni sui messaggi nella pagina Chat.
+- **Automazioni:** trigger «Regola di moderazione scattata»; sub-action per revoca del ban, avviso, livello di fiducia, permesso per i link e azzeramento delle infrazioni. Timeout, ban ed eliminazione valgono sulla piattaforma del messaggio.
+- **Twitch:** revoca del ban e avvisi formali. Gli avvisi richiedono di ricollegare Twitch, le altre funzioni no.
+- **YouTube** (modulo spento di default): chat delle live, Super Chat e abbonamenti, eliminazione, timeout, ban e revoca, con il progetto Google Cloud dell'utente e un budget di quota giornaliero. Provato solo con un server simulato.
+- **Kick:** valutato e non incluso (serve un URL pubblico per i webhook).
+
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 
 Immagine pubblica `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, costruita dal commit `6c55b1a` (tag `v0.2.0`). Community App Store aggiornato. Aggiornamento dalla 0.1.0 e rollback verificati in umbrelOS containerizzato su amd64 e arm64. **Non** verificati: Umbrel reale, OBS Studio, Twitch e OBS WebSocket reali ([report](docs/RELEASE_MILESTONE_REPORT.md)).
