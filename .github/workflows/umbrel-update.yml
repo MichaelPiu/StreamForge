@@ -112,7 +112,7 @@ jobs:
           in_app() { docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" "$@"; }
           # Script di verifica delle automazioni nella cartella dati dell'app: c'è anche nelle immagini
           # che non lo includono (la versione dello store) e sopravvive alla sostituzione del container.
-          put_check() { docker cp scripts/upgrade-check.mjs umbrelos-test:"$DATA/upgrade-check.mjs" && S "chown 1000:1000 '$DATA/upgrade-check.mjs'"; }
+          put_check() { docker exec -i umbrelos-test sh -c "cat > '$DATA/upgrade-check.mjs' && chown 1000:1000 '$DATA/upgrade-check.mjs'" < scripts/upgrade-check.mjs; }
           db_sum() { S "sha256sum '$DATA/streamforge.db' | cut -d' ' -f1"; }
           EOF
 
