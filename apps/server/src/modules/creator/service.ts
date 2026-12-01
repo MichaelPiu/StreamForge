@@ -53,6 +53,8 @@ export interface CreatorPorts {
 /** Catene di eventi Creator → azione → Creator oltre questo limite vengono interrotte. */
 export const MAX_CREATOR_CHAIN = 16;
 const SEEN_RETENTION_MS = 8 * 86400_000;
+/** Le classifiche a 7 giorni, 30 giorni e totale negli overlay si aggiornano al massimo una volta al minuto. */
+export const LONG_SUPPORTERS_MS = 60_000;
 
 /** Quanto vale un evento per una metrica (0 = non conta). */
 export function contribution(metric: GoalMetric, e: Pick<StreamEvent, 'type' | 'amount' | 'data'>, currency: string | null): number {
@@ -84,6 +86,10 @@ export class CreatorService {
   private seenSincePrune = 0;
   private supportersDirty = true;
   private supportersCache: CreatorOverlayState['supporters'] = [];
+  /** Classifica della live corrente in memoria (solo gli utenti di questa live), aggiornata per evento. */
+  private streamTotals: Map<string, Omit<SupporterDto, 'score'>> | null = null;
+  /** Classifiche lunghe (7 giorni, 30 giorni, tutto): ricalcolate in SQL al massimo una volta al minuto. */
+  private longCache: { at: number; lists: CreatorOverlayState['supporters'] } = { at: 0, lists: [] };
 
   constructor(store: CreatorStore, ports: CreatorPorts) {
     this.store = store;
@@ -332,6 +338,7 @@ export class CreatorService {
       if (e.type === 'stream_online') {
         if (e.test) return;
         this.store.setStreamStart(e.occurredAt);
+        this.streamTotals = new Map();
         for (const g of this.store.goals()) if (g.def.period === 'stream') this.resetState(g, 'stream_online');
         changed = true;
         support = true;
@@ -385,26 +392,44 @@ export class CreatorService {
     const user = `${platform}:${e.user!.login.toLowerCase()}`;
     const name = e.user!.displayName || e.user!.login;
     const bucket = hourBucket(Date.parse(e.occurredAt) || now);
+    let c: { currency?: string; amount?: number; bits?: number; subs?: number; gifts?: number };
     switch (e.type) {
       case 'donation':
       case 'superchat':
         if (!e.amount || e.amount.value <= 0) return false;
-        this.store.addSupport(user, name, bucket, { currency: e.amount.currency.toUpperCase(), amount: e.amount.value });
-        return true;
+        c = { currency: e.amount.currency.toUpperCase(), amount: e.amount.value };
+        break;
       case 'bits':
-        this.store.addSupport(user, name, bucket, { bits: Math.max(0, Math.trunc(e.amount?.value ?? Number(e.data.bits ?? 0))) });
-        return true;
+        c = { bits: Math.max(0, Math.trunc(e.amount?.value ?? Number(e.data.bits ?? 0))) };
+        break;
       case 'sub':
       case 'resub':
       case 'membership':
-        this.store.addSupport(user, name, bucket, { subs: 1 });
-        return true;
+        c = { subs: 1 };
+        break;
       case 'gift_sub':
-        this.store.addSupport(user, name, bucket, { gifts: Math.max(1, Math.trunc(Number(e.data.count ?? 1)) || 1) });
-        return true;
+        c = { gifts: Math.max(1, Math.trunc(Number(e.data.count ?? 1)) || 1) };
+        break;
       default:
         return false;
     }
+    this.store.addSupport(user, name, bucket, c);
+    // Classifica della live in memoria: aggiornata solo se già caricata e se l'evento è della live.
+    if (this.streamTotals && bucket >= this.fromBucket('stream', now)) {
+      const t = this.streamTotals.get(user) ?? { user, displayName: name, donations: {}, bits: 0, subs: 0, gifts: 0 };
+      t.displayName = name;
+      if (c.currency && c.amount) t.donations[c.currency] = round2((t.donations[c.currency] ?? 0) + c.amount);
+      t.bits += c.bits ?? 0;
+      t.subs += c.subs ?? 0;
+      t.gifts += c.gifts ?? 0;
+      this.streamTotals.set(user, t);
+    }
+    return true;
+  }
+
+  private scoreOf(s: Omit<SupporterDto, 'score'>, set: CreatorSettings['supporters']): number {
+    const w = set.weights;
+    return round2((s.donations[set.currency.toUpperCase()] ?? 0) * w.donationUnit + (s.bits / 100) * w.bitsPer100 + s.subs * w.sub + s.gifts * w.gift);
   }
 
   fromBucket(period: SupporterPeriod, now = this.p.now()): string {
@@ -428,40 +453,35 @@ export class CreatorService {
     return b > retention ? b : retention;
   }
 
-  score(s: Omit<SupporterDto, 'score'>, set = this.settings().supporters): number {
-    const w = set.weights;
-    const don = s.donations[set.currency.toUpperCase()] ?? 0;
-    return round2(don * w.donationUnit + (s.bits / 100) * w.bitsPer100 + s.subs * w.sub + s.gifts * w.gift);
-  }
-
   topSupporters(period: SupporterPeriod, limit = 10): SupporterDto[] {
     const set = this.settings().supporters;
-    return this.store
-      .supporters(this.fromBucket(period))
-      .map((s) => ({ ...s, score: this.score(s, set) }))
-      .filter((s) => s.score > 0 || Object.keys(s.donations).length > 0)
-      .sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName))
-      .slice(0, limit);
+    return this.store.topSupporters(this.fromBucket(period), set.currency.toUpperCase(), set.weights, limit);
   }
 
   /** Cancellazione automatica: i bucket più vecchi della conservazione configurata. */
   pruneSupporters(): number {
     const n = this.store.pruneSupporters(hourBucket(this.p.now() - this.settings().supporters.retentionDays * 86400_000));
     if (n) {
-      this.supportersDirty = true;
+      this.invalidateSupporters();
       this.p.refreshOverlays();
     }
     return n;
   }
   deleteSupporter(user: string): number {
     const n = user === '*' ? this.store.deleteAllSupporters() : this.store.deleteSupporter(user);
-    this.supportersDirty = true;
+    this.invalidateSupporters();
     this.p.notify('supporters');
     this.p.refreshOverlays();
     return n;
   }
   markSupportersDirty(): void {
     this.supportersDirty = true;
+  }
+  /** Dopo cancellazioni o cambi di impostazioni: tutto si ricalcola dal database alla prossima lettura. */
+  invalidateSupporters(): void {
+    this.supportersDirty = true;
+    this.streamTotals = null;
+    this.longCache = { at: 0, lists: [] };
   }
 
   // --- Now Playing --------------------------------------------------------------------
@@ -478,7 +498,22 @@ export class CreatorService {
   overlayState(): CreatorOverlayState {
     if (this.supportersDirty) {
       this.supportersDirty = false;
-      this.supportersCache = (['stream', 'week', 'month', 'all'] as const).map((period) => ({ period, list: this.topSupporters(period, 10).map((s) => ({ displayName: s.displayName, score: s.score })) }));
+      const set = this.settings().supporters;
+      const now = this.p.now();
+      if (!this.streamTotals) {
+        // Caricata una volta dal database (dall'ora d'inizio della live), poi aggiornata in memoria.
+        this.streamTotals = new Map(this.store.topSupporters(this.fromBucket('stream', now), set.currency.toUpperCase(), set.weights, 100_000).map((x) => [x.user.toLowerCase(), { user: x.user, displayName: x.displayName, donations: x.donations, bits: x.bits, subs: x.subs, gifts: x.gifts }]));
+      }
+      const stream = [...this.streamTotals.values()]
+        .map((x) => ({ displayName: x.displayName, score: this.scoreOf(x, set), any: Object.keys(x.donations).length > 0 }))
+        .filter((x) => x.score > 0 || x.any)
+        .sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName))
+        .slice(0, 10)
+        .map(({ displayName, score }) => ({ displayName, score }));
+      if (now - this.longCache.at >= LONG_SUPPORTERS_MS || !this.longCache.lists.length) {
+        this.longCache = { at: now, lists: (['week', 'month', 'all'] as const).map((period) => ({ period, list: this.topSupporters(period, 10).map((x) => ({ displayName: x.displayName, score: x.score })) })) };
+      } else this.supportersDirty = true; // le classifiche lunghe restano da aggiornare alla prossima occasione
+      this.supportersCache = [{ period: 'stream', list: stream }, ...this.longCache.lists];
     }
     return {
       goals: this.store

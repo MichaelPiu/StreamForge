@@ -1,6 +1,6 @@
 // Automazioni attraverso aggiornamento e rollback: migrazioni del database, azioni, trigger, code,
 // esecuzioni in attesa, globali, contatori, versioni, bozze, macro e template; dati della moderazione (M3);
-// punti della 0.2.0 nel registro, Community e Soundboard (M4).
+// punti della 0.2.0 nel registro, Community e Soundboard (M4); Creator Tools e overlay con funzioni M5 (M5).
 //
 //   SF_BASE=… SF_PASSWORD=… [SF_DB=/data/streamforge.db] node upgrade-check.mjs <fase> <file-stato>
 //
@@ -14,10 +14,14 @@
 //                Poi la M4: i punti della 0.2.0 diventano righe di apertura del registro (saldi identici),
 //                Community e Soundboard spenti di default; accesi dall'API (riavvio nello stesso processo),
 //                badge, quest, premio, giveaway con iscrizione, correzione motivata, suono caricato.
-//   restarted    sulla candidata dopo un riavvio: i dati nuovi della M2, della M3 e della M4 ci sono tutti.
+//                Poi la M5: Creator spento di default; acceso dall'API; obiettivo con traguardo superato,
+//                profilo, Now Playing; un overlay con fotogrammi chiave e nuovi widget esportato in .sf-overlay
+//                (l'esportazione chiede la conferma delle perdite nella 0.2.0).
+//   restarted    sulla candidata dopo un riavvio: i dati nuovi della M2, della M3, della M4 e della M5 ci sono tutti.
 //   rolled-back  sulla 0.2.0 dopo il rollback con la copia pre-migration (ROLLBACK.md, punto B): i dati
 //                di prima dell'aggiornamento sono identici; le aggiunte fatte dopo l'aggiornamento non ci
-//                sono (atteso: la copia è precedente); le azioni esportate dalla candidata si reimportano.
+//                sono (atteso: la copia è precedente); le azioni esportate dalla candidata si reimportano;
+//                il pacchetto .sf-overlay della M5 si importa e si installa nella 0.2.0 (senza le funzioni M5).
 //
 // Usato da umbrel-update.yml (dentro umbrelOS, amd64 e arm64) e da upgrade-local.sh (processi locali).
 
@@ -271,6 +275,37 @@ if (phase === 'upgraded') {
   st.m4 = { badge: badge.id, quest: quest.id, item: item.id, giveaway: gw.id, sound: upBody.sound.soundId };
   save();
   ok('dati M4 creati: badge, quest, premio, giveaway con iscrizione a pagamento, correzione motivata, suono caricato (0,5 s)');
+
+  // M5: Creator Tools e formato degli overlay.
+  if (!migrations().includes('creator/0001_init')) fail('migrazione creator/0001_init non applicata');
+  if ((await api('GET', '/api/v1/creator')).status !== 404) fail('Creator attivo dopo l’aggiornamento (deve essere spento)');
+  ok('Creator spento dopo l’aggiornamento; tabelle presenti');
+  await must('PUT', '/api/v1/system/modules/creator', { enabled: true });
+  if (!(await until(async () => {
+    try {
+      return (await api('GET', '/api/v1/creator')).status === 200;
+    } catch {
+      return false;
+    }
+  }, 30_000))) fail('modulo creator non attivo dopo il riavvio nello stesso processo');
+  const goal = await must('PUT', '/api/v1/creator/goals/new', { name: 'Aggiornamento', metric: 'custom', target: 10, milestones: [5] });
+  const adjusted = await must('POST', `/api/v1/creator/goals/${goal.id}/adjust`, { delta: 6 });
+  if (adjusted.value !== 6 || stable(adjusted.milestonesHit) !== stable([5])) fail(`obiettivo dopo la correzione: ${JSON.stringify(adjusted)}`);
+  await must('PUT', '/api/v1/creator/profile', { displayName: 'Aggiornamento', links: [{ platform: 'twitch', label: 'Twitch', url: 'https://twitch.tv/aggiornamento' }] });
+  await must('PUT', '/api/v1/creator/now-playing', { title: 'Brano di prova', artist: 'Aggiornamento', durationSec: 120 });
+  const ovl = await must('POST', '/api/v1/studio/overlays', { name: 'Aggiornamento M5', mode: 'studio', templateId: 'kinetic-brb' });
+  const info = await must('GET', `/api/v1/studio/overlays/${ovl.id}`);
+  const doc = info.doc;
+  doc.layers.push({ ...doc.layers[1], id: 'aggts', name: 'Supporter', kind: 'widget', widget: { type: 'top-supporters', period: 'week', max: 5 }, keyframes: undefined, keyframesLoop: undefined });
+  await must('PUT', `/api/v1/studio/overlays/${ovl.id}/doc`, { doc, revision: info.revision });
+  const meta = { overlayIds: [ovl.id], name: 'Aggiornamento M5', author: 'CI', license: 'CC0-1.0', version: '1.0.0' };
+  const blocked = await api('POST', '/api/v1/studio/export', meta);
+  if (blocked.status !== 409 || !(blocked.body?.losses ?? []).some((l) => l.feature === 'keyframes')) fail(`esportazione senza conferma: HTTP ${blocked.status}`);
+  const exp = await fetch(`${base}/api/v1/studio/export`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ ...meta, acknowledgeLosses: true }) });
+  if (exp.status !== 200) fail(`esportazione con conferma: HTTP ${exp.status}`);
+  st.m5 = { goal: goal.id, overlay: ovl.id, layers: doc.layers.length, sfOverlay: Buffer.from(await exp.arrayBuffer()).toString('base64') };
+  save();
+  ok('dati M5 creati: obiettivo con traguardo superato, profilo, Now Playing; overlay con fotogrammi chiave e widget Top supporter esportato (perdite nella 0.2.0 dichiarate e confermate)');
 } else if (phase === 'restarted') {
   if (integrity() !== 'ok') fail('integrity_check del database fallito');
   const a = await action(st.a);
@@ -297,6 +332,13 @@ if (phase === 'upgraded') {
   const sb = await must('GET', '/api/v1/soundboard');
   if (!sb.sounds.some((x) => x.soundId === st.m4.sound && x.durationMs === 500)) fail('suono caricato perso al riavvio');
   ok('dopo il riavvio: moduli M4 accesi, badge, quest, premio, giveaway con iscrizione, saldi e registro coerenti, suono caricato');
+  const cr = await must('GET', '/api/v1/creator');
+  const g = cr.goals.find((x) => x.id === st.m5.goal);
+  if (!g || g.value !== 6 || stable(g.milestonesHit) !== stable([5]) || g.epoch !== 0) fail(`obiettivo dopo il riavvio: ${JSON.stringify(g)}`);
+  if (cr.profile.displayName !== 'Aggiornamento' || cr.nowPlaying?.title !== 'Brano di prova') fail('profilo o Now Playing persi al riavvio');
+  const od = (await must('GET', `/api/v1/studio/overlays/${st.m5.overlay}`)).doc;
+  if (!od.layers.some((l) => l.keyframes?.length) || !od.layers.some((l) => l.widget?.type === 'top-supporters')) fail('fotogrammi chiave o widget M5 persi al riavvio');
+  ok('dopo il riavvio: Creator acceso, obiettivo (valore, traguardo, epoca), profilo, Now Playing e overlay con funzioni M5 presenti');
 } else {
   // Rollback alla 0.2.0 con la copia pre-migration.
   const m = migrations();
@@ -317,6 +359,18 @@ if (phase === 'upgraded') {
   const points = (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort();
   if (stable(points) !== stable(st.points)) fail(`punti dopo il rollback: ${JSON.stringify(points)}`);
   ok('punti come prima dell’aggiornamento; atteso: registro, Community e Soundboard (e le variazioni successive) non sono nella copia pre-migration');
+  if (tableExists('creator_goals') || (await api('GET', '/api/v1/creator')).status !== 404) fail('dati o rotte del Creator presenti nella 0.2.0');
+  ok('atteso: obiettivi, supporter, profilo e Now Playing (M5) non sono nella copia pre-migration');
+  // Pacchetto .sf-overlay esportato dalla M5: la 0.2.0 lo importa e lo installa (senza le funzioni M5, come dichiarato).
+  const imp = await fetch(`${base}/api/v1/studio/import?name=aggiornamento-m5.sf-overlay`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/octet-stream' }, body: Buffer.from(st.m5.sfOverlay, 'base64') });
+  const impBody = await imp.json();
+  if (imp.status !== 200 || !impBody.packageId) fail(`import del pacchetto M5 nella 0.2.0: HTTP ${imp.status} ${JSON.stringify(impBody).slice(0, 200)}`);
+  await must('POST', `/api/v1/studio/packages/${impBody.packageId}/review`, { status: 'approved', grantedHosts: [] });
+  const inst = await must('POST', `/api/v1/studio/packages/${impBody.packageId}/install`);
+  const got = (await must('GET', `/api/v1/studio/overlays/${inst.overlays[0]}`)).doc;
+  if (got.layers.length !== st.m5.layers) fail(`livelli dopo l'import nella 0.2.0: ${got.layers.length} invece di ${st.m5.layers}`);
+  if (got.layers.some((l) => l.keyframes) || got.layers.some((l) => l.widget?.type === 'top-supporters')) fail('la 0.2.0 ha conservato campi M5 che non conosce');
+  ok(`pacchetto .sf-overlay della M5 importato e installato nella 0.2.0: ${got.layers.length} livelli, fotogrammi chiave e widget M5 assenti come dichiarato all'esportazione`);
   // Recupero del lavoro fatto sulla candidata con un'esportazione.
   const bad = await api('POST', '/api/v1/automation/import', { bundle: st.exportMacro, mode: 'copy' });
   const afterBad = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();

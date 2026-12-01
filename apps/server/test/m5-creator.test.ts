@@ -417,8 +417,15 @@ describe('supporter, Now Playing, profilo, API esterna', () => {
     svc.overlayState();
     svc.overlayState();
     expect(queries).toBe(0);
+    // Un evento di supporto aggiorna la classifica della live in memoria: nessuna lettura della tabella.
     pub('bits', 'zoe', { amount: { value: 100, currency: 'BIT' } });
-    await waitUntil(() => (svc.overlayState(), queries > 0));
+    await waitUntil(() => svc.overlayState().supporters.find((x) => x.period === 'stream')!.list.some((x) => x.displayName === 'ZOE'));
+    expect(queries).toBe(0);
+    // Dopo un cambio d'impostazioni (pesi, valuta) tutto si ricalcola dal database.
+    await call(srv.base, s, 'PUT', '/api/v1/creator/settings', { supporters: { weights: { bitsPer100: 10 } } });
+    const zoe = svc.overlayState().supporters.find((x) => x.period === 'stream')!.list.find((x) => x.displayName === 'ZOE');
+    expect(zoe?.score).toBe(10);
+    expect(queries).toBeGreaterThan(0);
     db.all = orig;
   });
 });

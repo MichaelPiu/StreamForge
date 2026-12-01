@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/**', '**/node_modules/**', '.data/**'] },
+  { ignores: ['**/dist/**', '**/node_modules/**', '.data/**', 'tests/browser/.harness-dist/**', 'tests/browser/.results/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -12,6 +12,11 @@ export default tseslint.config(
       '@typescript-eslint/consistent-type-imports': 'error',
       'no-restricted-syntax': ['error', { selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']", message: 'Vietato: usa testo semplice (vedi SECURITY_PLAN §3).' }],
     },
+  },
+  {
+    // Banco di prova dei test nel browser (M5): codice che gira in Chromium.
+    files: ['tests/browser/harness/**/*.ts'],
+    languageOptions: { globals: { addEventListener: 'readonly', requestAnimationFrame: 'readonly' } },
   },
   {
     // Confini modulari: il Core non può dipendere da moduli o integrazioni concrete.

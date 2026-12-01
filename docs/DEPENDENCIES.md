@@ -10,7 +10,7 @@ Runtime: Node.js >=26.0.0 (vedi `.node-version`). Il codice originale di StreamF
 | | Pacchetti | Licenze |
 |---|---|---|
 | Distribuite (immagine Docker, bundle di dashboard e overlay) | 123 | MIT 90, ISC 16, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 5 |
-| Solo sviluppo e build | 208 | MIT 166, Apache-2.0 15, MPL-2.0 12, BSD-2-Clause 6, ISC 5, BSD-3-Clause 2, BlueOak-1.0.0 1, 0BSD 1 |
+| Solo sviluppo e build | 211 | MIT 166, Apache-2.0 18, MPL-2.0 12, BSD-2-Clause 6, ISC 5, BSD-3-Clause 2, BlueOak-1.0.0 1, 0BSD 1 |
 
 Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, OFL-1.1. Nessuna dipendenza distribuita è copyleft. Licenze MPL-2.0 solo tra gli strumenti di build, che non finiscono nell'immagine né nei bundle: lightningcss, lightningcss-android-arm64, lightningcss-darwin-arm64, lightningcss-darwin-x64, lightningcss-freebsd-x64, lightningcss-linux-arm-gnueabihf, lightningcss-linux-arm64-gnu, lightningcss-linux-arm64-musl, lightningcss-linux-x64-gnu, lightningcss-linux-x64-musl, lightningcss-win32-arm64-msvc, lightningcss-win32-x64-msvc.
 
@@ -207,6 +207,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @keyv/serialize | 1.1.1 | MIT | |
 | @napi-rs/wasm-runtime | 1.2.2 | MIT | facoltativa (binario per piattaforma) |
 | @oxc-project/types | 0.160.0 | MIT | |
+| @playwright/test | 1.65.1 | Apache-2.0 | |
 | @rolldown/binding-android-arm-eabi | 1.3.4 | MIT | facoltativa (binario per piattaforma) |
 | @rolldown/binding-android-arm64 | 1.3.4 | MIT | facoltativa (binario per piattaforma) |
 | @rolldown/binding-darwin-arm64 | 1.3.4 | MIT | facoltativa (binario per piattaforma) |
@@ -335,6 +336,8 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | path-key | 3.1.1 | MIT | |
 | picocolors | 1.1.1 | ISC | |
 | picomatch | 4.0.7 | MIT | |
+| playwright | 1.65.1 | Apache-2.0 | |
+| playwright-core | 1.65.1 | Apache-2.0 | |
 | postcss | 8.5.34 | MIT | |
 | prelude-ls | 1.2.1 | MIT | |
 | punycode | 2.3.1 | MIT | |

@@ -236,24 +236,32 @@ export class CreatorStore {
       [user, bucket, displayName.slice(0, 80), JSON.stringify(don), c.bits ?? 0, c.subs ?? 0, c.gifts ?? 0],
     );
   }
-  /** Totali per utente dal bucket indicato (incluso). */
-  supporters(fromBucket: string): Omit<SupporterDto, 'score'>[] {
-    const rows = this.db.all<{ user: string; display_name: string; donations: string; bits: number; subs: number; gifts: number }>(
-      'SELECT user, display_name, donations, bits, subs, gifts FROM creator_supporters WHERE bucket >= ? ORDER BY bucket',
-      [fromBucket],
+  /**
+   * Classifica calcolata da SQLite (aggregazione, punteggio e ordinamento): nessuna riga caricata in
+   * memoria oltre ai primi `limit`. Le donazioni contano solo nella valuta del punteggio.
+   */
+  topSupporters(fromBucket: string, currency: string, w: { donationUnit: number; bitsPer100: number; sub: number; gift: number }, limit: number): SupporterDto[] {
+    const cur = /^[A-Z]{3}$/.test(currency) ? currency : 'EUR';
+    const rows = this.db.all<{ user: string; display_name: string; d: number; bits: number; subs: number; gifts: number; anyDon: number; score: number }>(
+      `SELECT user, MAX(display_name) AS display_name, SUM(COALESCE(json_extract(donations, '$.${cur}'), 0)) AS d,
+              SUM(bits) AS bits, SUM(subs) AS subs, SUM(gifts) AS gifts, MAX(donations <> '{}') AS anyDon,
+              ROUND(SUM(COALESCE(json_extract(donations, '$.${cur}'), 0)) * ? + SUM(bits) / 100.0 * ? + SUM(subs) * ? + SUM(gifts) * ?, 2) AS score
+       FROM creator_supporters WHERE bucket >= ? GROUP BY user COLLATE NOCASE
+       HAVING score > 0 OR anyDon = 1
+       ORDER BY score DESC, display_name LIMIT ?`,
+      [w.donationUnit, w.bitsPer100, w.sub, w.gift, fromBucket, limit],
     );
-    const by = new Map<string, Omit<SupporterDto, 'score'>>();
-    for (const r of rows) {
+    if (!rows.length) return [];
+    // Importi per valuta (non convertiti) solo per gli utenti in classifica.
+    const dons = new Map<string, Record<string, number>>();
+    const marks = rows.map(() => '?').join(',');
+    for (const r of this.db.all<{ user: string; donations: string }>(`SELECT user, donations FROM creator_supporters WHERE bucket >= ? AND donations <> '{}' AND user IN (${marks})`, [fromBucket, ...rows.map((r) => r.user)])) {
       const k = r.user.toLowerCase();
-      const s = by.get(k) ?? { user: r.user, displayName: r.display_name, donations: {}, bits: 0, subs: 0, gifts: 0 };
-      s.displayName = r.display_name;
-      for (const [cur, v] of Object.entries(json<Record<string, number>>(r.donations))) s.donations[cur] = Math.round(((s.donations[cur] ?? 0) + v) * 100) / 100;
-      s.bits += r.bits;
-      s.subs += r.subs;
-      s.gifts += r.gifts;
-      by.set(k, s);
+      const acc = dons.get(k) ?? {};
+      for (const [c, v] of Object.entries(json<Record<string, number>>(r.donations))) acc[c] = Math.round(((acc[c] ?? 0) + v) * 100) / 100;
+      dons.set(k, acc);
     }
-    return [...by.values()];
+    return rows.map((r) => ({ user: r.user, displayName: r.display_name, score: r.score, donations: dons.get(r.user.toLowerCase()) ?? {}, bits: r.bits, subs: r.subs, gifts: r.gifts }));
   }
   countSupporterRows(): number {
     return this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM creator_supporters')?.n ?? 0;

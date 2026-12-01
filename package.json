@@ -19,8 +19,9 @@
     "start": "npm run start --workspace @streamforge/server",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -p packages/shared --noEmit && tsc -p packages/overlay-runtime --noEmit && tsc -p apps/server --noEmit && tsc -p apps/overlay --noEmit && tsc -p apps/dashboard --noEmit",
+    "typecheck": "tsc -p packages/shared --noEmit && tsc -p packages/overlay-runtime --noEmit && tsc -p apps/server --noEmit && tsc -p apps/overlay --noEmit && tsc -p apps/dashboard --noEmit && tsc -p tests/browser --noEmit",
     "lint": "eslint .",
+    "test:browser": "playwright test --config tests/browser/playwright.config.ts",
     "check": "npm run typecheck && npm run lint && npm test && node scripts/licenses.mjs --check && node scripts/check-secrets.mjs",
     "measure": "node scripts/measure.mjs",
     "licenses": "node scripts/licenses.mjs",
@@ -28,6 +29,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
     "@types/node": "26.6.11",
     "eslint": "10.16.0",
     "typescript": "6.0.3",

@@ -1,4 +1,6 @@
 # Dipendenze e build
+tests/browser/.harness-dist/
+tests/browser/.results/
 node_modules/
 dist/
 coverage/

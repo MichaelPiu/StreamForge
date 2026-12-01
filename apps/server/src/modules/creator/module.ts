@@ -256,7 +256,7 @@ export function creatorModule(ctx: AppContext, deps: { automation: AutomationMod
       app.put('/api/v1/creator/settings', { preHandler: guards.mutate, schema: { body: Type.Unknown() } }, async (req) => {
         const s = cleanSettings(req.body, service.settings());
         store.saveSettings(s);
-        service.markSupportersDirty();
+        service.invalidateSupporters();
         audit(req, 'creator.settings_changed', null, { retentionDays: s.supporters.retentionDays, currency: s.supporters.currency });
         ctx.adminHub.broadcast({ type: 'creator', topic: 'settings' });
         deps.overlays.refreshState();

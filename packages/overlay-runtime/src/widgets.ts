@@ -43,6 +43,7 @@ export function createWidget(host: HTMLElement, layer: Layer, initial: OverlaySt
   // M5: animate "none" spegne il conteggio; il movimento ridotto lo spegne sempre (opts.animate).
   const animate = opts.animate && w.animate !== 'none';
   const st = layer.style;
+  host.dataset.widget = w.type;
   host.style.color = st.color ?? '#fff';
   const boxed = st.fill || st.gradient;
   const panel = el('div');
