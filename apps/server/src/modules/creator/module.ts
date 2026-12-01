@@ -224,10 +224,12 @@ export function creatorModule(ctx: AppContext, deps: { automation: AutomationMod
       });
       auto.register('creator.now_playing_set', (c, p) => {
         const np = service.setNowPlaying(cleanNowPlaying({ title: c.sub(p.title), artist: c.sub(p.artist), durationSec: Number(c.sub(p.durationSec ?? '0')) || 0, cover: c.sub(p.cover ?? '') }, `action:${c.action.name}`));
+        audit(null, 'creator.now_playing_set', null, { title: np?.title ?? '', by: 'automation', actionId: c.action.id });
         c.args.set('nowPlaying', np ? `${np.artist ? `${np.artist} — ` : ''}${np.title}` : '');
       });
-      auto.register('creator.now_playing_clear', () => {
+      auto.register('creator.now_playing_clear', (c) => {
         service.setNowPlaying(null);
+        audit(null, 'creator.now_playing_cleared', null, { by: 'automation', actionId: c.action.id });
       });
       auto.register('creator.top_supporters', (c, p) => {
         const period = (['stream', 'week', 'month', 'all'] as const).includes(p.period as SupporterPeriod) ? (p.period as SupporterPeriod) : 'stream';

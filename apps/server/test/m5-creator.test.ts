@@ -429,3 +429,186 @@ describe('supporter, Now Playing, profilo, API esterna', () => {
     db.all = orig;
   });
 });
+
+describe('modulo Creator acceso e poi spento (verifica di chiusura M5)', () => {
+  it('spegnendolo spariscono rotte, sottoscrittore, compito, aggancio al registro e stato negli overlay; gli eventi non scrivono nulla; i dati restano', async () => {
+    const first = await serverWith(['creator']);
+    const dir = first.dir;
+    let srv = first.srv;
+    let s = await login(srv.base);
+    // Acceso: tutto presente.
+    expect(srv.sf.ctx.bus.subscriberNames()).toContain('creator');
+    expect(srv.sf.ctx.scheduler.list().filter((t) => t.owner === 'creator').map((t) => t.name)).toEqual(['supporters-retention']);
+    expect(srv.sf.modules.automation.store.ledger.onPosted).not.toBeNull();
+    const g = (await call<GoalDto>(srv.base, s, 'PUT', '/api/v1/creator/goals/new', { name: 'Resta', metric: 'follows', target: 10 })).body;
+    srv.sf.ctx.bus.publish({ platform: 'twitch', type: 'follow', sourceId: 'on-1', user: { id: 'u1', login: 'u1', displayName: 'U1' } });
+    await waitUntil(async () => (await call<{ goals: GoalDto[] }>(srv.base, s, 'GET', '/api/v1/creator')).body.goals.find((x) => x.id === g.id)?.value === 1);
+    const tasksOn = srv.sf.ctx.scheduler.list().map((t) => `${t.owner}/${t.name}`);
+
+    // Spento dalla dashboard: riavvio nello stesso processo, come main.ts.
+    const r = await call<{ restarting: boolean }>(srv.base, s, 'PUT', '/api/v1/system/modules/creator', { enabled: false });
+    expect(r.body.restarting).toBe(true);
+    await srv.close();
+    srv = await startServer({ dataDir: dir });
+    s = await login(srv.base);
+    expect(srv.sf.modules.creator).toBeNull();
+    expect(srv.sf.ctx.bus.subscriberNames()).not.toContain('creator');
+    const tasksOff = srv.sf.ctx.scheduler.list().map((t) => `${t.owner}/${t.name}`);
+    expect(tasksOff.filter((t) => t.startsWith('creator/'))).toEqual([]);
+    expect(tasksOff).toEqual(tasksOn.filter((t) => !t.startsWith('creator/'))); // nessun altro compito cambia
+    expect(srv.sf.modules.automation.store.ledger.onPosted).toBeNull();
+    for (const p of ['/api/v1/creator', '/api/v1/creator/supporters', `/api/v1/creator/goals/${g.id}/history`]) expect((await call(srv.base, s, 'GET', p)).status, p).toBe(404);
+    expect((await call(srv.base, s, 'PUT', '/api/v1/creator/now-playing', { title: 'x' })).status).toBe(404);
+    // Sotto-azioni elencate come non disponibili.
+    const cat = (await call<{ available: string[]; unavailable: { prefix: string }[] }>(srv.base, s, 'GET', '/api/v1/automation/catalog')).body;
+    expect(cat.unavailable.map((u) => u.prefix)).toContain('creator.');
+    expect(cat.available.filter((t) => t.startsWith('creator.'))).toEqual([]);
+    // Eventi con il modulo spento: nessuna scrittura nelle tabelle Creator.
+    const count = () => srv.sf.ctx.db.get<{ n: number }>('SELECT (SELECT COUNT(*) FROM creator_seen) + (SELECT COUNT(*) FROM creator_supporters) + (SELECT COUNT(*) FROM creator_goal_log) AS n')!.n;
+    const before = count();
+    for (let i = 0; i < 20; i++) srv.sf.ctx.bus.publish({ platform: 'twitch', type: i % 2 ? 'follow' : 'bits', sourceId: `off-${i}`, user: { id: `v${i}`, login: `v${i}`, displayName: `V${i}` }, amount: { value: 100, currency: 'BIT' } });
+    await new Promise((res) => setTimeout(res, 200));
+    expect(count()).toBe(before);
+    expect(srv.sf.ctx.db.get<{ value: number }>('SELECT value FROM creator_goals WHERE id = ?', [g.id])!.value).toBe(1); // dati conservati, non aggiornati
+    await srv.close();
+    cleanup(dir);
+  });
+
+  it('il codice del modulo non crea timer propri: solo il compito dello Scheduler, tolto allo spegnimento', async () => {
+    const { readFileSync, readdirSync } = await import('node:fs');
+    const src = new URL('../src/modules/creator/', import.meta.url);
+    for (const f of readdirSync(src)) {
+      const code = readFileSync(new URL(f, src), 'utf8');
+      expect(code, f).not.toMatch(/\bset(Timeout|Interval|Immediate)\s*\(/);
+    }
+  });
+});
+
+describe('privacy dei supporter (verifica di chiusura M5)', () => {
+  let srv: TestServer;
+  let s: Session;
+  let dir: string;
+  beforeAll(async () => {
+    ({ srv, dir } = await serverWith(['creator']));
+    s = await login(srv.base);
+  });
+  afterAll(async () => {
+    await srv.close();
+    cleanup(dir);
+  });
+
+  it('conservazione predefinita 90 giorni; impostazione limitata a 1–3650 e registrata nell’audit', async () => {
+    const get = async () => (await call<{ settings: { supporters: { retentionDays: number } } }>(srv.base, s, 'GET', '/api/v1/creator')).body.settings.supporters.retentionDays;
+    expect(await get()).toBe(90);
+    for (const [v, want] of [[0, 1], [-5, 1], [99999, 3650], [30, 30], ['30x', 30], [365.7, 365]] as const) {
+      await call(srv.base, s, 'PUT', '/api/v1/creator/settings', { supporters: { retentionDays: v } });
+      expect(await get(), String(v)).toBe(want);
+    }
+    expect(srv.sf.ctx.db.all("SELECT 1 FROM audit_log WHERE action = 'creator.settings_changed'").length).toBeGreaterThanOrEqual(6);
+    await call(srv.base, s, 'PUT', '/api/v1/creator/settings', { supporters: { retentionDays: 90 } });
+  });
+
+  it('cancellazione automatica dal compito pianificato reale (ogni 6 ore, primo giro dopo 30 s), registrata nell’audit', async () => {
+    const db = srv.sf.ctx.db;
+    const task = srv.sf.ctx.scheduler.list().find((t) => t.owner === 'creator' && t.name === 'supporters-retention')!;
+    expect(task.everyMs).toBe(6 * 3600_000);
+    expect(task.dueInMs).toBeLessThanOrEqual(30_000);
+    db.run("INSERT INTO creator_supporters (user, bucket, display_name) VALUES ('twitch:91g', ?, 'Vecchio'), ('twitch:89g', ?, 'Recente')", [hourBucket(Date.now() - 91 * 86400_000), hourBucket(Date.now() - 89 * 86400_000)]);
+    expect(await srv.sf.ctx.scheduler.runNow('creator', 'supporters-retention')).toBe(true);
+    const users = db.all<{ user: string }>('SELECT user FROM creator_supporters').map((r) => r.user);
+    expect(users).toContain('twitch:89g');
+    expect(users).not.toContain('twitch:91g');
+    const a = db.get<{ actor_type: string; details: string }>("SELECT actor_type, details FROM audit_log WHERE action = 'creator.supporters_pruned' ORDER BY rowid DESC LIMIT 1")!;
+    expect(a.actor_type).toBe('system');
+    expect(JSON.parse(a.details)).toMatchObject({ rows: 1, retentionDays: 90 });
+  });
+
+  it('cancellazione manuale per utente e totale: solo il proprietario, audit con chi l’ha fatta; i dati spariscono anche dalla classifica in memoria', async () => {
+    const pub = (id: string, i: number) => srv.sf.ctx.bus.publish({ platform: 'twitch', type: 'bits', sourceId: `priv-${id}-${i}`, user: { id, login: id, displayName: id }, amount: { value: 500, currency: 'BIT' } });
+    pub('anna', 1);
+    pub('bruno', 1);
+    await waitUntil(async () => (await call<SupporterDto[]>(srv.base, s, 'GET', '/api/v1/creator/supporters?period=stream')).body.length >= 2);
+    await call(srv.base, s, 'POST', '/api/v1/auth/users', { username: 'modpriv', password: 'password-moderatore-p', role: 'moderator' });
+    const m = await login(srv.base, 'modpriv', 'password-moderatore-p');
+    expect((await call(srv.base, m, 'DELETE', '/api/v1/creator/supporters/twitch:anna')).status).toBe(403);
+    expect((await call(srv.base, s, 'DELETE', '/api/v1/creator/supporters/twitch:anna')).status).toBe(200);
+    for (const period of ['stream', 'week', 'month', 'all']) {
+      const list = (await call<SupporterDto[]>(srv.base, s, 'GET', `/api/v1/creator/supporters?period=${period}`)).body;
+      expect(list.some((x) => x.user === 'twitch:anna'), period).toBe(false);
+      if (period === 'stream') expect(list.some((x) => x.user === 'twitch:bruno')).toBe(true);
+    }
+    const ov = creatorOf(srv)!.service.overlayState();
+    expect(JSON.stringify(ov.supporters)).not.toContain('anna');
+    await call(srv.base, s, 'DELETE', '/api/v1/creator/supporters/*');
+    expect(srv.sf.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM creator_supporters')!.n).toBe(0);
+    expect(JSON.stringify(creatorOf(srv)!.service.overlayState().supporters)).not.toContain('bruno');
+    const rows = srv.sf.ctx.db.all<{ actor_type: string; actor_id: string | null; target: string | null; details: string }>("SELECT actor_type, actor_id, target, details FROM audit_log WHERE action = 'creator.supporters_deleted' ORDER BY rowid");
+    expect(rows.map((r) => [r.actor_type, r.target, JSON.parse(r.details).all])).toEqual([['user', 'twitch:anna', false], ['user', null, true]]);
+    expect(rows.every((r) => r.actor_id)).toBe(true);
+  });
+});
+
+describe('Now Playing: tre ingressi, permessi e audit (verifica di chiusura M5)', () => {
+  let srv: TestServer;
+  let s: Session;
+  let dir: string;
+  beforeAll(async () => {
+    ({ srv, dir } = await serverWith(['creator', 'extapi']));
+    s = await login(srv.base);
+  });
+  afterAll(async () => {
+    await srv.close();
+    cleanup(dir);
+  });
+  const audits = () => srv.sf.ctx.db.all<{ action: string; actor_type: string; actor_id: string | null; details: string }>("SELECT action, actor_type, actor_id, details FROM audit_log WHERE action LIKE 'creator.now_playing_%' ORDER BY rowid").map((r) => ({ ...r, details: JSON.parse(r.details) as Record<string, unknown> }));
+
+  it('manuale (dashboard): proprietario e moderatore; audit con l’utente', async () => {
+    await call(srv.base, s, 'POST', '/api/v1/auth/users', { username: 'modnp', password: 'password-moderatore-n', role: 'moderator' });
+    const m = await login(srv.base, 'modnp', 'password-moderatore-n');
+    expect((await call(srv.base, s, 'PUT', '/api/v1/creator/now-playing', { title: 'Uno' })).status).toBe(200);
+    expect((await call(srv.base, m, 'PUT', '/api/v1/creator/now-playing', { title: 'Due' })).status).toBe(200);
+    expect((await call(srv.base, m, 'DELETE', '/api/v1/creator/now-playing')).status).toBe(200);
+    expect((await fetch(`${srv.base}/api/v1/creator/now-playing`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"title":"x"}' })).status).toBe(401);
+    const a = audits();
+    expect(a.map((x) => x.action)).toEqual(['creator.now_playing_set', 'creator.now_playing_set', 'creator.now_playing_cleared']);
+    expect(a.every((x) => x.actor_type === 'user' && x.actor_id)).toBe(true);
+    expect(new Set(a.map((x) => x.actor_id)).size).toBe(2);
+  });
+
+  it('automazione M2 (sotto-azioni set e clear): stesso motore, audit con l’azione', async () => {
+    const before = audits().length;
+    const act = await call<{ id: string }>(srv.base, s, 'POST', '/api/v1/automation/actions', {
+      name: 'brano da automazione',
+      subActions: [
+        { id: 'n1', type: 'creator.now_playing_set', enabled: true, params: { title: 'Da M2', artist: 'Motore' } },
+        { id: 'n2', type: 'creator.now_playing_clear', enabled: true, params: {} },
+      ],
+    });
+    await call(srv.base, s, 'POST', `/api/v1/automation/actions/${act.body.id}/run`, {});
+    await waitUntil(async () => (await call<ActionRunDto[]>(srv.base, s, 'GET', `/api/v1/automation/runs?actionId=${act.body.id}`)).body.some((r) => r.status === 'done'));
+    const a = audits().slice(before);
+    expect(a.map((x) => x.action)).toEqual(['creator.now_playing_set', 'creator.now_playing_cleared']);
+    expect(a.every((x) => x.actor_type === 'system' && x.details.by === 'automation' && x.details.actionId === act.body.id)).toBe(true);
+    expect(a[0]!.details.title).toBe('Da M2');
+  });
+
+  it('API esterna: solo con il permesso creator:now_playing, audit con la chiave; i rifiuti non cambiano nulla', async () => {
+    const before = audits().length;
+    const k = async (name: string, scopes: string[]) => (await call<{ key: string; id: string }>(srv.base, s, 'POST', '/api/v1/extapi/keys', { name, scopes })).body;
+    const ok = await k('Lettore', ['creator:now_playing']);
+    const wrong = await k('Obiettivi', ['creator:goal_adjust']);
+    const req = (key: string | null, method: string, body?: unknown) => fetch(`${srv.base}/api/ext/v1/creator/now-playing`, { method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    expect((await req(null, 'PUT', { title: 'a' })).status).toBe(401);
+    expect((await req('sfk_nonvalida', 'PUT', { title: 'a' })).status).toBe(401);
+    expect((await req(wrong.key, 'PUT', { title: 'a' })).status).toBe(403);
+    expect((await req(wrong.key, 'DELETE')).status).toBe(403);
+    expect(audits().length).toBe(before);
+    expect((await call<{ nowPlaying: NowPlaying | null }>(srv.base, s, 'GET', '/api/v1/creator')).body.nowPlaying).toBeNull();
+    expect((await req(ok.key, 'PUT', { title: 'Da API', artist: 'Tool', durationSec: 120 })).status).toBe(200);
+    expect((await req(ok.key, 'PUT', { title: '' })).status).toBe(400);
+    expect((await req(ok.key, 'DELETE')).status).toBe(200);
+    const a = audits().slice(before);
+    expect(a.map((x) => x.action)).toEqual(['creator.now_playing_set', 'creator.now_playing_cleared']);
+    expect(a.every((x) => x.details.key === 'Lettore' && x.details.apiKeyId === ok.id)).toBe(true);
+  });
+});

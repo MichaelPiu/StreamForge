@@ -135,6 +135,70 @@ describe('compatibilità con la 0.2.0 (validatore reale della 0.2.0)', () => {
   });
 });
 
+/** Un livello per ogni campo M5, da solo (verifica di chiusura M5, C2). */
+function singleFeatureDocs(): { name: string; doc: OverlayDoc; expect: string[] }[] {
+  const anim = base.layers[0]!.anim;
+  const one = (name: string, over: Partial<Layer>, expect: string[]) => {
+    const d = JSON.parse(JSON.stringify(base)) as OverlayDoc;
+    d.layers.push(layerOf({ id: 'm5', name, ...over }));
+    return { name, doc: d, expect };
+  };
+  return [
+    one('kf', { keyframes: [{ at: 0, x: 0 }, { at: 500, x: 50 }] }, ['keyframes']),
+    one('kf-loop', { keyframes: [{ at: 0, opacity: 0 }, { at: 500, opacity: 1 }], keyframesLoop: true }, ['keyframes']),
+    one('glass', { anim: { ...anim, loop: { preset: 'glass-reflection', durationMs: 3000, delayMs: 0, intensity: 1 } } }, ['glass-reflection']),
+    one('ts', { kind: 'widget', widget: { type: 'top-supporters' } }, ['top-supporters']),
+    one('ts-period', { kind: 'widget', widget: { type: 'top-supporters', period: 'all', max: 3 } }, ['top-supporters']),
+    one('sl', { kind: 'widget', widget: { type: 'social-links' } }, ['social-links']),
+    one('goal-id', { kind: 'widget', widget: { type: 'goal', goalId: 'G1' } }, ['goal-studio']),
+    one('goal-none', { kind: 'widget', widget: { type: 'goal', animate: 'none' } }, ['animate-none']),
+    one('counter-none', { kind: 'widget', widget: { type: 'counter', animate: 'none' } }, ['animate-none']),
+    one('counter-up', { kind: 'widget', widget: { type: 'counter', animate: 'count-up' } }, []),
+  ];
+}
+
+describe('compatibilità 0.2.0: ogni funzione M5 da sola e combinazioni (verifica di chiusura M5)', () => {
+  // `animate: 'count-up'` equivale al campo assente (predefinito documentato in overlay-doc.ts): la 0.2.0
+  // lo scarta senza cambiare il significato. È l'unica normalizzazione ammessa.
+  const norm = (d: OverlayDoc): OverlayDoc => JSON.parse(JSON.stringify(d), (k, v) => (k === 'animate' && v === 'count-up' ? undefined : v)) as OverlayDoc;
+
+  it('ogni campo M5 da solo: o la 0.2.0 lo conserva, o la perdita è dichiarata con il nome del livello', () => {
+    for (const c of singleFeatureDocs()) {
+      expect(() => cleanDoc020(c.doc), c.name).not.toThrow();
+      const losses = v020Losses([c.doc]);
+      expect(losses.map((l) => l.feature), c.name).toEqual(c.expect);
+      for (const l of losses) expect(l.layers, c.name).toEqual([c.name]);
+      const changed = changedIn020(norm(c.doc));
+      if (c.expect.length) expect([...changed], c.name).toEqual([c.name]);
+      else expect([...changed], c.name).toEqual([]);
+    }
+  });
+
+  it('K2: fotogrammi chiave insieme a ingresso, permanenza e rotazione di base; nella 0.2.0 si perdono solo i fotogrammi, dichiarati', () => {
+    const d = JSON.parse(JSON.stringify(base)) as OverlayDoc;
+    const anim = { enter: { preset: 'slide-up', durationMs: 700, delayMs: 100, intensity: 1 }, loop: { preset: 'float', durationMs: 2000, delayMs: 0, intensity: 1 }, exit: { preset: 'fade', durationMs: 400, delayMs: 0, intensity: 1 } } as Layer['anim'];
+    d.layers.push(layerOf({ id: 'k2', name: 'Combinato', rotation: 15, anim, keyframes: [{ at: 0, x: 0, rotation: 0 }, { at: 800, x: 120, rotation: 30, easing: 'ease-in-out' }, { at: 1600, x: 0 }], keyframesLoop: true }));
+    const now = cleanDoc(d).layers.find((l) => l.id === 'k2')!;
+    expect(now.keyframes).toHaveLength(3);
+    expect(now.keyframesLoop).toBe(true);
+    expect(now.rotation).toBe(15);
+    expect(now.anim.enter.preset).toBe('slide-up');
+    expect(now.anim.loop.preset).toBe('float');
+    const old = cleanDoc020(d).layers.find((l) => l.id === 'k2')!;
+    expect(old.keyframes).toBeUndefined();
+    expect(old.keyframesLoop).toBeUndefined();
+    expect({ ...old }).toEqual({ ...now, keyframes: undefined, keyframesLoop: undefined }); // il resto identico
+    expect(v020Losses([d])).toEqual([expect.objectContaining({ feature: 'keyframes', layers: ['Combinato'] })]);
+  });
+
+  it('livelli annidati: una funzione M5 dentro un gruppo è dichiarata con il nome del livello interno', () => {
+    const d = JSON.parse(JSON.stringify(base)) as OverlayDoc;
+    d.layers.push(layerOf({ id: 'grp', name: 'Gruppo', kind: 'group', children: [layerOf({ id: 'inner', name: 'Interno', keyframes: [{ at: 0, y: 0 }, { at: 300, y: 10 }] })] }));
+    expect(v020Losses([d])).toEqual([expect.objectContaining({ feature: 'keyframes', layers: ['Interno'] })]);
+    expect(cleanDoc020(d).layers.find((l) => l.id === 'grp')!.children![0]!.keyframes).toBeUndefined();
+  });
+});
+
 describe('estensioni dello shim StreamElements (C8)', () => {
   it('la pagina del widget gestisce widget-button, event:skip e bot:counter; gli altri restano dichiarati non supportati', () => {
     const html = buildFrameHtml({ code: { html: '', css: '', js: '', compat: 'streamelements', fields: { go: { type: 'button', label: 'Vai', value: 'ok' } } }, packageBase: null, allowHosts: [], nonce: 'n' });
@@ -198,6 +262,35 @@ describe('esportazione e controlli dal vivo (server)', () => {
     expect(back).toEqual(saved);
     const audit = s.sf.ctx.db.get<{ details: string }>("SELECT details FROM audit_log WHERE action = 'overlay.export' ORDER BY rowid DESC LIMIT 1")!;
     expect(JSON.parse(audit.details).v020Losses).toHaveLength(6);
+  });
+
+  it('ogni funzione M5 da sola: controllo, esportazione bloccata (409, niente file), conferma, manifest e audit; la reimportazione nella 0.3.0 è identica', async () => {
+    for (const c of singleFeatureDocs().filter((x) => x.expect.length)) {
+      const id = await create(`F ${c.name}`, c.doc);
+      const saved = (await call<{ doc: OverlayDoc }>(s.base, sess, 'GET', `/api/v1/studio/overlays/${id}`)).body.doc;
+      const check = await call<{ losses: { feature: string }[] }>(s.base, sess, 'POST', '/api/v1/studio/export/check', { overlayIds: [id] });
+      expect(check.body.losses.map((l) => l.feature), c.name).toEqual(c.expect);
+      const blocked = await exportRaw({ overlayIds: [id] });
+      expect(blocked.status, c.name).toBe(409);
+      expect(blocked.headers.get('content-disposition'), c.name).toBeNull(); // nessun file scaricato
+      const auditsBefore = s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'overlay.export'")!.n;
+      expect((await exportRaw({ overlayIds: [id], acknowledgeLosses: false })).status, c.name).toBe(409);
+      expect(s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'overlay.export'")!.n, c.name).toBe(auditsBefore); // un'esportazione rifiutata non è registrata come fatta
+      const { zip, overlays } = await roundTrip([id], true);
+      const manifest = JSON.parse(readZip(zip).find((e) => e.path === 'manifest.json')!.data.toString()) as { compatibility?: { lossesIn020: { feature: string }[] } };
+      expect(manifest.compatibility?.lossesIn020.map((l) => l.feature), c.name).toEqual(c.expect);
+      const back = (await call<{ doc: OverlayDoc }>(s.base, sess, 'GET', `/api/v1/studio/overlays/${overlays[0]}`)).body.doc;
+      expect(back, c.name).toEqual(saved);
+    }
+  }, 120_000);
+
+  it('senza funzioni M5: nessuna conferma richiesta e nessuna sezione di compatibilità nel manifest', async () => {
+    const id = await create('Solo 0.2.0', TEMPLATES[0]!.build());
+    expect((await call<{ losses: unknown[] }>(s.base, sess, 'POST', '/api/v1/studio/export/check', { overlayIds: [id] })).body.losses).toEqual([]);
+    const r = await exportRaw({ overlayIds: [id] });
+    expect(r.status).toBe(200);
+    const manifest = JSON.parse(readZip(Buffer.from(await r.arrayBuffer())).find((e) => e.path === 'manifest.json')!.data.toString()) as { compatibility?: unknown };
+    expect(manifest.compatibility).toBeUndefined();
   });
 
   it('ogni template: round-trip .sf-overlay identico, senza conferma (nessuna funzione M5 nei template della 0.2.0)', async () => {

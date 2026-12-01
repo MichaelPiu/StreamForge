@@ -101,8 +101,16 @@ jobs:
       - run: npm ci
       - name: Chromium per i test (solo sul runner)
         run: npx playwright install --with-deps chromium
-      - name: Template, widget, animazioni, fotogrammi chiave, shim StreamElements, tempi dei fotogrammi
+      - name: Template, widget, animazioni, fotogrammi chiave, shim StreamElements, tempi dei fotogrammi; esportazione dalla dashboard
         run: npm run test:browser -- ${{ inputs.update_snapshots && '--update-snapshots' || '' }}
+      # In modalità confronto (predefinita) nessuna immagine di riferimento può essere stata scritta:
+      # una regressione visiva fa fallire il test invece di aggiornare la baseline.
+      - name: Immagini di riferimento invariate (modalità confronto)
+        if: ${{ !inputs.update_snapshots }}
+        run: |
+          changes="$(git status --porcelain -- tests/browser/__screenshots__)"
+          if [ -n "$changes" ]; then echo "$changes"; echo "::error::immagini di riferimento modificate in modalità confronto"; exit 1; fi
+          echo "modalità confronto: $(find tests/browser/__screenshots__/"$(node -p 'process.platform+"-"+process.arch')" -name '*.png' | wc -l) immagini di riferimento, nessuna modificata"
       - name: Risultati e immagini
         if: always()
         uses: actions/upload-artifact@v7

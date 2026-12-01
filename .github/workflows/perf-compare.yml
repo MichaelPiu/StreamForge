@@ -11,7 +11,7 @@ on:
   # condiviso, gli script di misura o il workflow (workflow_dispatch funziona solo dal branch principale).
   push:
     branches: ['milestone/**']
-    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-moderation.mjs', 'scripts/moderation-table.mjs', 'scripts/measure-community.mjs', 'scripts/community-table.mjs', 'scripts/measure-creator.mjs', 'scripts/creator-table.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs', 'apps/server/src/**', 'packages/shared/src/**']
+    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-moderation.mjs', 'scripts/moderation-table.mjs', 'scripts/measure-community.mjs', 'scripts/community-table.mjs', 'scripts/measure-creator.mjs', 'scripts/creator-table.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs', 'scripts/bundle-sizes.mjs', 'apps/server/src/**', 'packages/shared/src/**']
   workflow_dispatch:
     inputs:
       rounds:
@@ -51,6 +51,16 @@ jobs:
             git worktree add "$RUNNER_TEMP/${ref#*:}" "${ref%%:*}"
             (cd "$RUNNER_TEMP/${ref#*:}" && npm ci && npm run build)
           done
+      - name: Macchina e dimensioni dei bundle (server, dashboard, Browser Source) delle sei build
+        run: |
+          set -euo pipefail
+          {
+            echo "**Macchina:** $(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1) · $(nproc) CPU · $(free -g | awk '/^Mem:/{print $2}') GB RAM · $(uname -m) · $(lsb_release -ds 2>/dev/null || true) · Node $(node -v) · runner ${{ matrix.runner }} · ${ROUNDS} ripetizioni per build"
+            echo
+            node scripts/bundle-sizes.mjs v020="$RUNNER_TEMP/v020" m1="$RUNNER_TEMP/m1" m2="$RUNNER_TEMP/m2" m3="$RUNNER_TEMP/m3" m4="$RUNNER_TEMP/m4" m5="$PWD"
+            echo
+          } | tee bundles.md >> "$GITHUB_STEP_SUMMARY"
+          node scripts/bundle-sizes.mjs --json v020="$RUNNER_TEMP/v020" m1="$RUNNER_TEMP/m1" m2="$RUNNER_TEMP/m2" m3="$RUNNER_TEMP/m3" m4="$RUNNER_TEMP/m4" m5="$PWD" > bundles.json
       - name: Misure (${{ env.ROUNDS }} giri, ordine ruotato)
         env:
           SF_MEASURE_IDLE: '30'
@@ -100,4 +110,6 @@ jobs:
           path: |
             perf/
             compare.md
+            bundles.md
+            bundles.json
             upgrade.log

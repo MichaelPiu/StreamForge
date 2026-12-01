@@ -233,6 +233,105 @@ test('shim StreamElements: widget-button, event:skip e bot:counter arrivano al w
   expect(by('bot:counter')).toEqual([{ probe: true, listener: 'bot:counter', event: { counter: 'morti', value: 4 } }]);
 });
 
+test('K2: fotogrammi chiave insieme a ingresso e permanenza, con rotazione di base e loop: elementi separati, nessuna sovrapposizione', async ({ page }) => {
+  const errors = await open(page);
+  const kf = [{ at: 0, x: 0, rotation: 0 }, { at: 800, x: 120, rotation: 30, easing: 'ease-in-out' }, { at: 1600, x: 0 }];
+  const d = doc([layer({ id: 'k2', rotation: 15, keyframes: kf, keyframesLoop: true, anim: { enter: { preset: 'slide-up', durationMs: 700, delayMs: 100, intensity: 1 }, loop: step('float', 2000), exit: step('fade') } })]);
+  type Info = { target: 'layer' | 'content'; iterations: number | null; delay: number; props: string[]; state: string; time: number | null; first: string | null };
+  const read = () =>
+    page.evaluate(() => {
+      const el = document.querySelector('[data-layer="k2"]') as HTMLElement;
+      const content = el.firstElementChild as HTMLElement;
+      const info = (target: 'layer' | 'content', a: Animation) => {
+        const fx = a.effect as KeyframeEffect;
+        const t = fx.getTiming();
+        const frames = fx.getKeyframes();
+        const props = [...new Set(frames.flatMap((f) => Object.keys(f).filter((k) => !['offset', 'computedOffset', 'easing', 'composite'].includes(k))))].sort();
+        return { target, iterations: t.iterations === Infinity ? null : (t.iterations as number), delay: Number(t.delay), props, state: a.playState, time: a.currentTime === null ? null : Number(a.currentTime), first: (frames[0]?.transform as string | undefined) ?? null };
+      };
+      return [...el.getAnimations({ subtree: false }).map((a) => info('layer', a)), ...content.getAnimations({ subtree: false }).map((a) => info('content', a))];
+    }) as Promise<Info[]>;
+  await page.evaluate((dd) => (window as unknown as { sf: { render(d: unknown, o: unknown): number } }).sf.render(dd, { static: false }), d);
+  const start = await read();
+  const onLayer = start.filter((a) => a.target === 'layer');
+  const onContent = start.filter((a) => a.target === 'content');
+  // Fotogrammi: una sola animazione sul livello, infinita, che parte dalla rotazione di base.
+  expect(onLayer).toHaveLength(1);
+  expect(onLayer[0]!.iterations).toBeNull();
+  expect(onLayer[0]!.first).toContain('rotate(15deg)');
+  // Ingresso (finito) e permanenza (infinita, dopo l'ingresso: 100 + 700 ms) sul contenuto interno.
+  expect(onContent.filter((a) => a.iterations === 1)).toHaveLength(1);
+  const loop = onContent.filter((a) => a.iterations === null);
+  expect(loop).toHaveLength(1);
+  expect(loop[0]!.delay).toBe(800);
+  // Mai la stessa proprietà sullo stesso elemento: i due sistemi non si sovrappongono.
+  for (const a of onContent) expect(a.target).not.toBe('layer');
+  await page.waitForTimeout(1100);
+  const later = await read();
+  expect(later.filter((a) => a.target === 'layer' && a.state === 'running')).toHaveLength(1);
+  const loopLater = later.find((a) => a.target === 'content' && a.iterations === null)!;
+  expect(loopLater.state).toBe('running');
+  expect(loopLater.time!).toBeGreaterThan(800); // la permanenza è partita, i fotogrammi continuano
+  expect(later.filter((a) => a.target === 'content' && a.iterations === 1 && a.state === 'running')).toHaveLength(0); // ingresso finito
+  // Il livello si muove davvero (fotogrammi applicati) e il contenuto pure (permanenza).
+  const t1 = await page.evaluate(() => getComputedStyle(document.querySelector('[data-layer="k2"]')!).transform);
+  await page.waitForTimeout(300);
+  const t2 = await page.evaluate(() => getComputedStyle(document.querySelector('[data-layer="k2"]')!).transform);
+  expect(t1).not.toBe(t2);
+  // Movimento ridotto: niente fotogrammi e niente permanenza; resta solo la breve dissolvenza d'ingresso.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate((dd) => (window as unknown as { sf: { render(d: unknown, o: unknown): number } }).sf.render(dd, { static: false }), d);
+  const reduced = await read();
+  expect(reduced.filter((a) => a.target === 'layer')).toHaveLength(0);
+  expect(reduced.filter((a) => a.iterations === null)).toHaveLength(0);
+  expect(reduced.every((a) => a.props.join() === 'opacity')).toBe(true);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  expect(errors).toEqual([]);
+});
+
+test('widget personalizzato già caricato: ogni aggiornamento di stato arriva al frame, senza ricaricarlo (StreamForge.on e onSessionUpdate)', async ({ page }) => {
+  await open(page);
+  const js = "parent.postMessage({ probe: true, listener: 'live-boot', event: null }, '*'); StreamForge.on('state', (s) => parent.postMessage({ probe: true, listener: 'live-state', event: s.vars['counter.giri'] }, '*'));";
+  const seJs = "window.addEventListener('onSessionUpdate', () => parent.postMessage({ probe: true, listener: 'live-se', event: null }, '*'));";
+  const html = await page.evaluate(([a, b]) => {
+    const sf = (window as unknown as { sf: { frameHtml(o: unknown): string } }).sf;
+    return [sf.frameHtml({ code: { html: '<div></div>', css: '', js: a, compat: 'none', fields: {} }, packageBase: null, allowHosts: [], nonce: 'n' }), sf.frameHtml({ code: { html: '<div></div>', css: '', js: b, compat: 'streamelements', fields: {} }, packageBase: null, allowHosts: [], nonce: 'n' })];
+  }, [js, seJs] as const);
+  for (const [i, h] of html.entries()) {
+    const d = doc([layer({ id: `cw${i}`, kind: 'custom', custom: { html: '', css: '', js: '', compat: i ? 'streamelements' : 'none' }, w: 300, h: 100 })]);
+    await page.evaluate(([dd, hh]) => {
+      const sf = (window as unknown as { sf: { render(d: unknown, o: unknown): number; sampleState(): Json } }).sf;
+      const st = sf.sampleState() as Json & { vars: Record<string, string> };
+      st.vars['counter.giri'] = '1';
+      sf.render(dd, { static: false, state: st, customHtml: hh });
+    }, [d, h] as const);
+    await page.waitForTimeout(1200); // frame caricato
+    const frameMark = await page.evaluate(() => {
+      const f = document.querySelector('iframe') as HTMLIFrameElement & { __mark?: number };
+      f.__mark = 42;
+      return f.__mark;
+    });
+    expect(frameMark).toBe(42);
+    for (const v of ['2', '3', '4']) {
+      await page.evaluate((vv) => {
+        const sf = (window as unknown as { sf: { setState(s: unknown): void; sampleState(): Json } }).sf;
+        const st = sf.sampleState() as Json & { vars: Record<string, string> };
+        st.vars['counter.giri'] = vv;
+        sf.setState(st);
+      }, v);
+      await page.waitForTimeout(80);
+    }
+    await page.waitForTimeout(400);
+    // Stesso frame di prima: nessun ricaricamento.
+    expect(await page.evaluate(() => (document.querySelector('iframe') as HTMLIFrameElement & { __mark?: number }).__mark)).toBe(42);
+  }
+  const got = await page.evaluate(() => (window as unknown as { sf: { frameMessages: { listener: string; event: unknown }[] } }).sf.frameMessages);
+  expect(got.filter((m) => m.listener === 'live-boot')).toHaveLength(1);
+  expect(got.filter((m) => m.listener === 'live-state').map((m) => m.event)).toEqual(['1', '2', '3', '4']);
+  // StreamElements: onSessionUpdate a ogni aggiornamento dopo il caricamento (onWidgetLoad al primo stato).
+  expect(got.filter((m) => m.listener === 'live-se')).toHaveLength(3);
+});
+
 test('salta alert: l’alert in corso si chiude prima della sua durata', async ({ page }) => {
   await open(page);
   const r = await page.evaluate(async (dd) => {

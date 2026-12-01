@@ -90,6 +90,15 @@ export class Scheduler {
     return [...this.tasks.values()].map((x) => ({ owner: x.owner, name: x.name, everyMs: x.everyMs, dueInMs: Math.max(0, x.due - t), runs: x.runs })).sort((a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name));
   }
 
+  /** Esegue subito il compito indicato, come al suo turno (diagnostica e test). False se non esiste. */
+  async runNow(owner: string, name: string): Promise<boolean> {
+    const task = [...this.tasks.values()].find((t) => t.owner === owner && t.name === name);
+    if (!task) return false;
+    task.runs++;
+    await task.fn();
+    return true;
+  }
+
   /** True se il timer di sistema è armato (zero compiti → nessun timer). */
   get armed(): boolean {
     return this.timer !== null;
