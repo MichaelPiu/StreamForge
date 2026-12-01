@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Plug } from 'lucide-react';
-import type { IntegrationDto } from '@streamforge/shared';
+import type { AuthStatus, IntegrationDto } from '@streamforge/shared';
 import { api } from '../lib/api.ts';
 import { Badge, Button, Card, Field, Input, Notice, PageHeader } from '../components/ui.tsx';
 import { Toggle, useRun } from '../components/forms.tsx';
@@ -99,8 +99,83 @@ function Obs() {
   );
 }
 
+interface YouTubeView {
+  clientId: string;
+  hasClientSecret: boolean;
+  channel: string | null;
+  liveChatId: string | null;
+  broadcastTitle: string | null;
+  dailyBudget: number;
+  liveHours: number;
+  quotaUsed: number;
+  quotaDay: string;
+  pollIntervalMs: number | null;
+  status: string | null;
+}
+
+function YouTube() {
+  const qc = useQueryClient();
+  const y = useQuery({ queryKey: ['integrations', 'youtube'], queryFn: () => api.get<YouTubeView>('/api/v1/integrations/youtube'), refetchInterval: 5000 });
+  const { run, busy } = useRun();
+  const [form, setForm] = useState<{ clientId: string; clientSecret: string; dailyBudget: number; liveHours: number } | null>(null);
+  const [device, setDevice] = useState<{ userCode: string; verificationUri: string } | null>(null);
+  useEffect(() => {
+    if (!device) return;
+    const timer = setInterval(() => {
+      void api.post<{ status: string }>('/api/v1/integrations/youtube/device/poll').then((r) => {
+        if (r.status !== 'pending') {
+          setDevice(null);
+          void qc.invalidateQueries({ queryKey: ['integrations'] });
+        }
+      }, () => setDevice(null));
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [device, qc]);
+  const d = y.data;
+  const f = form ?? { clientId: d?.clientId ?? '', clientSecret: '', dailyBudget: d?.dailyBudget ?? 6000, liveHours: d?.liveHours ?? 8 };
+  const refresh = () => qc.invalidateQueries({ queryKey: ['integrations'] });
+  return (
+    <Card title="YouTube" description="Chat delle live (messaggi, Super Chat, abbonamenti) e moderazione con le API ufficiali, usando il tuo progetto Google Cloud e la sua quota giornaliera." action={<Badge tone={tone(d?.status)}>{d?.status ?? '—'}</Badge>}>
+      <div className="space-y-3 text-sm">
+        {d?.channel ? (
+          <Notice tone="ok" title={`Collegato al canale ${d.channel}`} action={<Button variant="danger" onClick={() => void run('x', async () => { await api.post('/api/v1/integrations/youtube/disconnect'); await refresh(); }, 'YouTube scollegato')}>Scollega</Button>}>
+            {d.liveChatId ? <>Live: <b>{d.broadcastTitle}</b>{d.pollIntervalMs ? ` · lettura ogni ${Math.round(d.pollIntervalMs / 1000)} s` : ''}</> : 'Nessuna live collegata.'}
+          </Notice>
+        ) : (
+          <ol className="list-decimal space-y-1 pl-5 text-[13px] text-muted">
+            <li>
+              In <a className="text-violet-soft underline" href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noreferrer">Google Cloud Console</a> crea un progetto e abilita <b>YouTube Data API v3</b>.
+            </li>
+            <li>Crea credenziali OAuth di tipo <b>“TV e dispositivi con input limitato”</b> e copia qui Client ID e Client secret.</li>
+            <li>Premi “Collega” e inserisci il codice su google.com/device.</li>
+          </ol>
+        )}
+        <Notice tone="warn" title="Permesso ampio">
+          Per i dispositivi senza browser Google concede solo l’ambito <code>youtube</code>, che permette di gestire l’account YouTube. StreamForge lo usa solo per chat e moderazione; il token resta cifrato sul tuo server.
+        </Notice>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Client ID"><Input value={f.clientId} onChange={(e) => setForm({ ...f, clientId: e.target.value.trim() })} className="font-mono" /></Field>
+          <Field label="Client secret" hint={d?.hasClientSecret ? 'Salvato (cifrato). Lascia vuoto per mantenerlo.' : undefined}><Input type="password" autoComplete="off" value={f.clientSecret} onChange={(e) => setForm({ ...f, clientSecret: e.target.value })} /></Field>
+          <Field label="Budget di quota al giorno (unità)" hint="10.000 è il limite predefinito di Google per progetto"><Input type="number" min={100} value={f.dailyBudget} onChange={(e) => setForm({ ...f, dailyBudget: Number(e.target.value) })} /></Field>
+          <Field label="Ore di live al giorno" hint="La lettura rallenta per restare nel budget"><Input type="number" min={1} max={24} value={f.liveHours} onChange={(e) => setForm({ ...f, liveHours: Number(e.target.value) })} /></Field>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!f.clientId || (!f.clientSecret && !d?.hasClientSecret)} loading={busy === 'c'} onClick={() => void run('c', async () => { await api.put('/api/v1/integrations/youtube', { clientId: f.clientId, clientSecret: f.clientSecret || null, dailyBudget: f.dailyBudget, liveHours: f.liveHours }); setForm(null); await refresh(); }, 'Salvato')}>Salva</Button>
+          {d?.clientId && d.hasClientSecret && !d.channel && !device && <Button variant="primary" onClick={() => void run('d', async () => setDevice(await api.post('/api/v1/integrations/youtube/device')))}>Collega YouTube</Button>}
+          {d?.channel && <Button variant="primary" loading={busy === 'f'} onClick={() => void run('f', async () => { const r = await api.post<{ found: boolean; title?: string }>('/api/v1/integrations/youtube/find-live'); await refresh(); if (!r.found) throw new Error('Nessuna live attiva sul canale'); return r; }, 'Live trovata')}>Cerca live</Button>}
+        </div>
+        {device && (
+          <Notice tone="info" title={<span>Codice: <code className="text-lg font-bold tracking-widest">{device.userCode}</code></span>} action={<a href={device.verificationUri} target="_blank" rel="noreferrer"><Button>Apri google.com/device <ExternalLink className="size-3.5" /></Button></a>}>
+            Inseriscilo e approva l’accesso. Questa pagina si aggiorna da sola.
+          </Notice>
+        )}
+        {d && <p className="text-xs text-faint">Quota usata oggi ({d.quotaDay}, ora del Pacifico): {d.quotaUsed} / {d.dailyBudget} unità.</p>}
+      </div>
+    </Card>
+  );
+}
+
 const NOT_YET: [string, string][] = [
-  ['YouTube', 'Live chat, Super Chat, membership: richiede un progetto Google Cloud e quota API; non inclusa in questa versione (vedi matrice di parità).'],
   ['Kick', 'L’API ufficiale consegna gli eventi solo tramite webhook verso un URL pubblico HTTPS: non raggiungibile da Umbrel in LAN senza tunnel. Non inclusa.'],
   ['Streamlabs / StreamElements (donazioni)', 'Socket API con token personale: in programma.'],
   ['Streamlabs Desktop, Meld Studio', 'Applicazioni desktop: richiedono un connettore sul PC. Non incluse.'],
@@ -108,6 +183,8 @@ const NOT_YET: [string, string][] = [
 
 export function IntegrationsPage() {
   const q = useQuery({ queryKey: ['integrations'], queryFn: () => api.get<IntegrationDto[]>('/api/v1/integrations'), refetchInterval: 5000 });
+  const qc = useQueryClient();
+  const youtubeOn = (qc.getQueryData<AuthStatus>(['auth'])?.enabledModules ?? []).includes('youtube');
   return (
     <>
       <PageHeader title="Integrazioni" description="Collegamenti reali alle piattaforme, gestiti dal registro delle integrazioni. Le credenziali sono cifrate con la master key." />
@@ -119,6 +196,7 @@ export function IntegrationsPage() {
       <div className="grid gap-6 lg:grid-cols-2">
         <Twitch />
         <Obs />
+        {youtubeOn ? <YouTube /> : <Card title="YouTube" description="Modulo spento (predefinito). Attivalo in Sistema → Moduli per collegare la chat delle live YouTube con il tuo progetto Google Cloud." />}
       </div>
       <Card className="mt-6" title="Non ancora disponibili" description="Dichiarate disponibili solo dopo un’implementazione e un test reali.">
         <ul className="divide-y divide-line/60 text-sm">

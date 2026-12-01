@@ -136,12 +136,17 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     const { moderationModule } = await import('./modules/moderation/module.ts');
     host.add(moderationModule(ctx, { automation }));
   } else automation.engine.markUnavailable('moderation.', 'Il modulo «Moderazione» è disattivato');
+  if (registry.isEnabled('youtube')) {
+    const { youtubeModule } = await import('./modules/youtube/module.ts');
+    host.add(youtubeModule(ctx, { config: integrationsMod.config }));
+  } else integrations.markDisabled('youtube', 'YouTube');
   if (registry.isEnabled('extapi')) {
     const { extApiModule } = await import('./modules/extapi/module.ts');
     host.add(extApiModule(ctx, { automation }));
   }
   // Rotte delle integrazioni con il modulo spento: 404 come per i moduli non caricati.
-  const integrationPrefixes: [string, 'twitch' | 'obs' | 'bridge'][] = [
+  const integrationPrefixes: [string, 'twitch' | 'youtube' | 'obs' | 'bridge'][] = [
+    ['/api/v1/integrations/youtube', 'youtube'],
     ['/api/v1/integrations/twitch', 'twitch'],
     ['/api/v1/integrations/obs', 'obs'],
     ['/api/v1/bridge/', 'bridge'],
