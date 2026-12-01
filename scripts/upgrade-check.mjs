@@ -1,5 +1,6 @@
 // Automazioni attraverso aggiornamento e rollback: migrazioni del database, azioni, trigger, code,
-// esecuzioni in attesa, globali, contatori, versioni, bozze, macro e template; dati della moderazione (M3).
+// esecuzioni in attesa, globali, contatori, versioni, bozze, macro e template; dati della moderazione (M3);
+// punti della 0.2.0 nel registro, Community e Soundboard (M4).
 //
 //   SF_BASE=… SF_PASSWORD=… [SF_DB=/data/streamforge.db] node upgrade-check.mjs <fase> <file-stato>
 //
@@ -10,7 +11,10 @@
 //                della 0.2.0 identici, esecuzioni in attesa che ripartono; poi crea dati nuovi della M2
 //                (versioni, bozza, macro, template, azione duplicata) e un'esportazione.
 //                Poi la moderazione (M3): parte in osservazione, una regola e un livello di fiducia.
-//   restarted    sulla candidata dopo un riavvio: i dati nuovi della M2 e della M3 ci sono tutti.
+//                Poi la M4: i punti della 0.2.0 diventano righe di apertura del registro (saldi identici),
+//                Community e Soundboard spenti di default; accesi dall'API (riavvio nello stesso processo),
+//                badge, quest, premio, giveaway con iscrizione, correzione motivata, suono caricato.
+//   restarted    sulla candidata dopo un riavvio: i dati nuovi della M2, della M3 e della M4 ci sono tutti.
 //   rolled-back  sulla 0.2.0 dopo il rollback con la copia pre-migration (ROLLBACK.md, punto B): i dati
 //                di prima dell'aggiornamento sono identici; le aggiunte fatte dopo l'aggiornamento non ci
 //                sono (atteso: la copia è precedente); le azioni esportate dalla candidata si reimportano.
@@ -123,6 +127,9 @@ if (phase === 'seed') {
   const b = await must('POST', '/api/v1/automation/actions', { name: 'Aggiornamento B', queueId: 'default', subActions: [n('core.run_action', { actionId: a.id, wait: true })], triggers: [] });
   await must('PUT', '/api/v1/automation/globals/agg_g', { value: 'v1', persisted: true });
   await must('PUT', '/api/v1/automation/counters/agg_c', { value: 7 });
+  // Punti interni della 0.2.0 (M4 li porta nel registro).
+  await must('POST', '/api/v1/automation/points', { user: 'twitch:agg_anna', delta: 150 });
+  await must('POST', '/api/v1/automation/points', { user: 'twitch:agg_bob', delta: 40 });
   for (let i = 0; i < 3; i++) await must('POST', `/api/v1/automation/actions/${a.id}/run`, { args: { user: `Prima${i}` } });
   const queued = (await runsOf(a.id)).filter((r) => r.status === 'queued').map((r) => r.id);
   if (queued.length !== 3) fail(`attese 3 esecuzioni in coda, trovate ${queued.length}`);
@@ -133,6 +140,7 @@ if (phase === 'seed') {
     snapshot: { [a.id]: core(await action(a.id)), [b.id]: core(await action(b.id)) },
     actionIds: (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort(),
     queued,
+    points: (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort(),
     migrationsBefore: migrations(),
   };
   writeFileSync(stateFile, JSON.stringify(state));
@@ -211,6 +219,58 @@ if (phase === 'upgraded') {
   st.m3 = { rule: rule.id };
   save();
   ok('dati M3 creati: regola in osservazione, utente bloccato; la prova della regola risponde');
+
+  // M4: registro dei punti, Community e Soundboard.
+  for (const id of ['automation/0005_points_ledger', 'community/0001_init', 'soundboard/0001_init']) if (!m.includes(id)) fail(`migrazione ${id} non applicata`);
+  const points = (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort();
+  if (stable(points) !== stable(st.points)) fail(`saldi della 0.2.0 cambiati: ${JSON.stringify(points)}`);
+  const verify = await must('GET', '/api/v1/automation/points/verify');
+  const opening = await must('GET', '/api/v1/automation/points/ledger?kind=opening&limit=500');
+  if (!verify.ok || opening.length !== st.points.filter(([, v]) => v !== 0).length) fail(`registro: verifica ${verify.ok}, ${opening.length} righe di apertura`);
+  ok(`punti della 0.2.0: saldi identici, ${opening.length} righe di apertura nel registro, SUM = saldo`);
+  if ((await api('GET', '/api/v1/community')).status !== 404 || (await api('GET', '/api/v1/soundboard')).status !== 404) fail('Community o Soundboard attivi dopo l’aggiornamento (devono essere spenti)');
+  ok('Community e Soundboard spenti dopo l’aggiornamento (nessun cambiamento finché il proprietario non li accende)');
+  for (const id of ['community', 'soundboard']) {
+    await must('PUT', `/api/v1/system/modules/${id}`, { enabled: true });
+    if (!(await until(async () => {
+      try {
+        return (await api('GET', `/api/v1/${id}`)).status === 200;
+      } catch {
+        return false;
+      }
+    }, 30_000))) fail(`modulo ${id} non attivo dopo il riavvio nello stesso processo`);
+  }
+  ok('Community e Soundboard accesi dall’API (riavvio nello stesso processo)');
+  const badge = await must('PUT', '/api/v1/community/badges/new', { name: 'Aggiornamento', icon: '🏅', metric: 'messages', threshold: 10 });
+  const quest = await must('PUT', '/api/v1/community/quests/new', { name: 'Aggiornamento', metric: 'messages', goal: 3, rewardPoints: 20, period: 'weekly' });
+  const item = await must('PUT', '/api/v1/community/items/new', { name: 'Aggiornamento premio', cost: 25, stock: 5 });
+  const gw = await must('POST', '/api/v1/community/giveaways', { title: 'Aggiornamento', cost: 10 });
+  await must('POST', `/api/v1/community/giveaways/${gw.id}/enter`, { user: 'twitch:agg_anna' });
+  const adj = await must('POST', '/api/v1/community/profiles/twitch:agg_bob/adjust', { currency: 'points', delta: 5, reason: 'prova di aggiornamento' });
+  if (adj.balance !== 45) fail(`correzione: saldo ${adj.balance}`);
+  const wav = (() => {
+    const data = 8000;
+    const b = Buffer.alloc(44 + data);
+    b.write('RIFF', 0, 'latin1');
+    b.writeUInt32LE(36 + data, 4);
+    b.write('WAVEfmt ', 8, 'latin1');
+    b.writeUInt32LE(16, 16);
+    b.writeUInt16LE(1, 20);
+    b.writeUInt16LE(1, 22);
+    b.writeUInt32LE(8000, 24);
+    b.writeUInt32LE(16000, 28);
+    b.writeUInt16LE(2, 32);
+    b.writeUInt16LE(16, 34);
+    b.write('data', 36, 'latin1');
+    b.writeUInt32LE(data, 40);
+    return b;
+  })();
+  const up = await fetch(`${base}/api/v1/soundboard/upload?name=Aggiornamento&pack=Aggiornamento`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/octet-stream' }, body: wav });
+  const upBody = await up.json();
+  if (up.status !== 201 || upBody.durationMs !== 500) fail(`caricamento del suono: ${up.status} ${JSON.stringify(upBody).slice(0, 200)}`);
+  st.m4 = { badge: badge.id, quest: quest.id, item: item.id, giveaway: gw.id, sound: upBody.sound.soundId };
+  save();
+  ok('dati M4 creati: badge, quest, premio, giveaway con iscrizione a pagamento, correzione motivata, suono caricato (0,5 s)');
 } else if (phase === 'restarted') {
   if (integrity() !== 'ok') fail('integrity_check del database fallito');
   const a = await action(st.a);
@@ -227,6 +287,16 @@ if (phase === 'upgraded') {
   if (!mod.rules.some((r) => r.id === st.m3.rule) || mod.settings.mode !== 'observe') fail('regola di moderazione persa o modalità cambiata al riavvio');
   if (!(await must('GET', '/api/v1/moderation/users')).some((u) => u.login === 'aggiornamento_troll' && u.trust === 'blocked')) fail('livello di fiducia perso al riavvio');
   ok('dopo il riavvio: regola di moderazione, modalità osservazione e utente bloccato presenti');
+  const ov = await must('GET', '/api/v1/community');
+  if (!ov.badges.some((b) => b.id === st.m4.badge) || !ov.quests.some((q) => q.id === st.m4.quest) || !ov.items.some((i) => i.id === st.m4.item)) fail('badge, quest o premio persi al riavvio');
+  const gw = (await must('GET', '/api/v1/community/giveaways')).find((g) => g.id === st.m4.giveaway);
+  if (gw?.entries !== 1 || gw.status !== 'open') fail(`giveaway dopo il riavvio: ${JSON.stringify(gw)}`);
+  const pts = Object.fromEntries((await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]));
+  if (pts['twitch:agg_anna'] !== 140 || pts['twitch:agg_bob'] !== 45) fail(`saldi dopo il riavvio: ${JSON.stringify(pts)}`);
+  if (!(await must('GET', '/api/v1/automation/points/verify')).ok) fail('registro incoerente dopo il riavvio');
+  const sb = await must('GET', '/api/v1/soundboard');
+  if (!sb.sounds.some((x) => x.soundId === st.m4.sound && x.durationMs === 500)) fail('suono caricato perso al riavvio');
+  ok('dopo il riavvio: moduli M4 accesi, badge, quest, premio, giveaway con iscrizione, saldi e registro coerenti, suono caricato');
 } else {
   // Rollback alla 0.2.0 con la copia pre-migration.
   const m = migrations();
@@ -243,6 +313,10 @@ if (phase === 'upgraded') {
   if (tableExists('mod_rules') || tableExists('mod_log')) fail('tabelle della moderazione presenti nel database della 0.2.0');
   if ((await api('GET', '/api/v1/moderation')).status !== 404) fail('la 0.2.0 risponde su /api/v1/moderation');
   ok('atteso: regole, livelli di fiducia e registro della moderazione non sono nella copia pre-migration (la 0.2.0 non li conosce)');
+  if (tableExists('points_ledger') || tableExists('community_profiles') || tableExists('soundboard_sounds')) fail('tabelle della M4 presenti nel database della 0.2.0');
+  const points = (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort();
+  if (stable(points) !== stable(st.points)) fail(`punti dopo il rollback: ${JSON.stringify(points)}`);
+  ok('punti come prima dell’aggiornamento; atteso: registro, Community e Soundboard (e le variazioni successive) non sono nella copia pre-migration');
   // Recupero del lavoro fatto sulla candidata con un'esportazione.
   const bad = await api('POST', '/api/v1/automation/import', { bundle: st.exportMacro, mode: 'copy' });
   const afterBad = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();

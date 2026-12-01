@@ -174,11 +174,16 @@ const toRed = (r: RedRow): RedemptionDto => ({ id: r.id, itemId: r.item_id, item
 
 export class CommunityStore {
   readonly db: Database;
+  // Configurazione letta a ogni messaggio di chat: in memoria, invalidata a ogni salvataggio.
+  private cache: { settings?: CommunitySettings; badges?: BadgeDef[]; quests?: QuestDef[] } = {};
   constructor(db: Database) {
     this.db = db;
   }
 
   settings(): CommunitySettings {
+    return (this.cache.settings ??= this.readSettings());
+  }
+  private readSettings(): CommunitySettings {
     const r = this.db.get<{ def: string }>('SELECT def FROM community_settings WHERE id = 1');
     const s = r ? json<Partial<CommunitySettings>>(r.def) : {};
     const d = DEFAULT_COMMUNITY_SETTINGS;
@@ -191,6 +196,7 @@ export class CommunityStore {
     };
   }
   saveSettings(s: CommunitySettings): void {
+    this.cache.settings = undefined;
     this.db.run('INSERT INTO community_settings (id, def) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def', [JSON.stringify(s)]);
   }
 
@@ -246,12 +252,14 @@ export class CommunityStore {
 
   // --- Badge -------------------------------------------------------------------
   badges(): BadgeDef[] {
-    return this.db.all<{ def: string }>('SELECT def FROM community_badges').map((r) => json<BadgeDef>(r.def)).sort((a, b) => a.metric.localeCompare(b.metric) || a.threshold - b.threshold);
+    return (this.cache.badges ??= this.db.all<{ def: string }>('SELECT def FROM community_badges').map((r) => json<BadgeDef>(r.def)).sort((a, b) => a.metric.localeCompare(b.metric) || a.threshold - b.threshold));
   }
   saveBadge(b: BadgeDef): void {
+    this.cache.badges = undefined;
     this.db.run('INSERT INTO community_badges (id, def) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def', [b.id, JSON.stringify(b)]);
   }
   deleteBadge(id: string): boolean {
+    this.cache.badges = undefined;
     return this.db.run('DELETE FROM community_badges WHERE id = ?', [id]).changes > 0;
   }
   /** true se il badge è nuovo per l'utente (assegnazione idempotente). */
@@ -267,12 +275,14 @@ export class CommunityStore {
 
   // --- Quest -------------------------------------------------------------------
   quests(): QuestDef[] {
-    return this.db.all<{ def: string }>('SELECT def FROM community_quests').map((r) => json<QuestDef>(r.def)).sort((a, b) => a.period.localeCompare(b.period) || a.name.localeCompare(b.name));
+    return (this.cache.quests ??= this.db.all<{ def: string }>('SELECT def FROM community_quests').map((r) => json<QuestDef>(r.def)).sort((a, b) => a.period.localeCompare(b.period) || a.name.localeCompare(b.name)));
   }
   saveQuest(q: QuestDef): void {
+    this.cache.quests = undefined;
     this.db.run('INSERT INTO community_quests (id, def) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def', [q.id, JSON.stringify(q)]);
   }
   deleteQuest(id: string): boolean {
+    this.cache.quests = undefined;
     return this.db.transaction(() => {
       this.db.run('DELETE FROM community_quest_progress WHERE quest_id = ?', [id]);
       return this.db.run('DELETE FROM community_quests WHERE id = ?', [id]).changes > 0;

@@ -1,8 +1,8 @@
-name: Confronto prestazioni (0.2.0, M1, commit)
+name: Confronto prestazioni (0.2.0, M1, M2, M3, commit)
 
-# Stesso runner, stessi script, tre build: 0.2.0 (rollback), M1 (commit e25fdc1, approvata) e il
-# commit corrente. In ogni giro si misurano tutti e tre con measure.mjs (Event Bus, overlay, RAM a
-# riposo e sotto carico) e measure-automation.mjs (motore delle azioni), ruotando l'ordine a ogni
+# Stesso runner, stessi script, cinque build: 0.2.0 (rollback), M1 (e25fdc1), M2 (2ac8ce9), M3 (b500740),
+# tutte approvate, e il commit corrente. In ogni giro si misurano tutti con measure.mjs (Event Bus,
+# overlay, RAM a riposo e sotto carico) e measure-automation.mjs (motore delle azioni), ruotando l'ordine a ogni
 # giro per non favorire nessuno; la tabella riporta mediana e min–max delle ripetizioni. I runner
 # condivisi cambiano hardware da un'esecuzione all'altra: solo il confronto sulla stessa macchina
 # dice se c'è una regressione. In coda, aggiornamento 0.2.0 → commit e rollback con processi locali.
@@ -11,7 +11,7 @@ on:
   # condiviso, gli script di misura o il workflow (workflow_dispatch funziona solo dal branch principale).
   push:
     branches: ['milestone/**']
-    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-moderation.mjs', 'scripts/moderation-table.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs', 'apps/server/src/**', 'packages/shared/src/**']
+    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-moderation.mjs', 'scripts/moderation-table.mjs', 'scripts/measure-community.mjs', 'scripts/community-table.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs', 'apps/server/src/**', 'packages/shared/src/**']
   workflow_dispatch:
     inputs:
       rounds:
@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   compare:
-    name: 0.2.0 / M1 / commit (${{ matrix.arch }})
+    name: 0.2.0 / M1 / M2 / M3 / commit (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +31,7 @@ jobs:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       ROUNDS: ${{ inputs.rounds || '5' }}
     steps:
@@ -44,10 +44,10 @@ jobs:
           cache: npm
       - name: Build del commit corrente
         run: npm ci && npm run build
-      - name: Build di 0.2.0 e M1 (worktree)
+      - name: Build di 0.2.0, M1, M2 e M3 (worktree)
         run: |
           set -euo pipefail
-          for ref in v0.2.0:v020 e25fdc1:m1; do
+          for ref in v0.2.0:v020 e25fdc1:m1 2ac8ce9:m2 b500740:m3; do
             git worktree add "$RUNNER_TEMP/${ref#*:}" "${ref%%:*}"
             (cd "$RUNNER_TEMP/${ref#*:}" && npm ci && npm run build)
           done
@@ -57,23 +57,30 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p perf
-          dir_of() { case "$1" in v020) echo "$RUNNER_TEMP/v020/apps/server" ;; m1) echo "$RUNNER_TEMP/m1/apps/server" ;; m3) echo "$PWD/apps/server" ;; esac; }
-          order=(v020 m1 m3)
+          dir_of() { case "$1" in m4) echo "$PWD/apps/server" ;; *) echo "$RUNNER_TEMP/$1/apps/server" ;; esac; }
+          order=(v020 m1 m2 m3 m4)
           for i in $(seq 1 "$ROUNDS"); do
-            for j in 0 1 2; do
-              b=${order[$(( (i + j) % 3 ))]}
+            for j in 0 1 2 3 4; do
+              b=${order[$(( (i + j) % 5 ))]}
               echo "giro $i: $b"
               SF_SERVER_DIR="$(dir_of "$b")" node scripts/measure.mjs > "perf/$b-bus-$i.json"
               SF_SERVER_DIR="$(dir_of "$b")" node scripts/measure-automation.mjs > "perf/$b-auto-$i.json"
             done
           done
-          node scripts/perf-table.mjs perf v020 m1 m3 | tee compare.md
+          node scripts/perf-table.mjs perf v020 m1 m2 m3 m4 | tee compare.md
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
       - name: Costo della moderazione per messaggio (solo commit; 20, 100, 500 e 1.000 regole; ${{ env.ROUNDS }} giri)
         run: |
           set -euo pipefail
           for i in $(seq 1 "$ROUNDS"); do node --disable-warning=ExperimentalWarning --expose-gc scripts/measure-moderation.mjs 10000 2000 20,100,500,1000 > "perf/moderation-$i.json"; done
           { echo; node scripts/moderation-table.mjs perf; } | tee -a compare.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Costo di Community e Soundboard (solo commit; motori e server a riposo con i moduli spenti e accesi; ${{ env.ROUNDS }} giri)
+        env:
+          SF_MEASURE_IDLE: '30'
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 "$ROUNDS"); do node --disable-warning=ExperimentalWarning --expose-gc scripts/measure-community.mjs 10000 2000 > "perf/community-$i.json"; done
+          { echo; node scripts/community-table.mjs perf; } | tee -a compare.md >> "$GITHUB_STEP_SUMMARY"
       - name: Aggiornamento 0.2.0 → commit e rollback (processi locali)
         run: |
           set -o pipefail
