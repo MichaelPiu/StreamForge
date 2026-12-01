@@ -5,7 +5,7 @@
 > - **M1 approvata** dal proprietario il 2026-12-01 ([M1_REPORT.md](M1_REPORT.md), con lo scostamento RAM di +1 MB accettato e documentato);
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
 > - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
-> - M4 non iniziata: serve l'autorizzazione esplicita del proprietario;
+> - **M4 in corso** (autorizzata dal proprietario il 2026-12-01): architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md). M5 non iniziata: serve l’autorizzazione esplicita del proprietario;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
