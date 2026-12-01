@@ -515,3 +515,7 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 ### D-53 — Estensioni dello shim StreamElements (M5, C8)
 - **Choice:** `widget-button` (solo campi dichiarati `button`, solo al livello che li dichiara), `event:skip` («Salta alert in OBS»), `bot:counter` (in sola lettura, dai contatori di StreamForge). `delete-message(s)` e `alertService:toggleSound` restano non supportati e la revisione lo segnala.
 
+
+### D-54 — Stato ai widget personalizzati e fotogrammi separati da ingresso/permanenza (M5)
+- **Correzione (bug dalla 0.2.0):** lo stato aggiornato non arrivava ai widget personalizzati già caricati: `StreamForge.on('state')` e `onSessionUpdate` (shim StreamElements) ricevevano solo lo stato del caricamento, contro quanto dichiarato in `OVERLAY_STUDIO.md`. Trovato dal test Playwright di `bot:counter` sui runner amd64 e arm64; ora `setState` lo inoltra a tutti i frame. Effetto atteso: un widget che ascolta lo stato riceve un messaggio in più per ogni aggiornamento.
+- **Scostamento dall'architettura (rischio K2):** l'architettura proponeva di comporre fotogrammi chiave e ingresso/permanenza sulla stessa proprietà (`composite: 'add'`) con un avviso nell'editor. Implementazione: i fotogrammi animano l'elemento esterno del livello, ingresso e permanenza il contenuto interno; i due non si sovrappongono mai, quindi l'avviso non serve. Verificato nel browser (test «fotogrammi chiave»).
