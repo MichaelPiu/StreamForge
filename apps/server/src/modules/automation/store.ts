@@ -8,7 +8,9 @@ import {
   type RunStatus,
   type ScheduleDef,
   type TimerDef,
+  type TraceEntry,
   type TriggerDef,
+  DEFAULT_ACTION_PRIORITY,
 } from '@streamforge/shared';
 import type { Database } from '../../core/db/database.ts';
 import type { Migration } from '../../core/db/migrate.ts';
@@ -140,9 +142,20 @@ export const AUTOMATION_MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    // M2: priorità nelle code e traccia dei passi eseguiti (debugger).
+    id: 'automation/0003_priority_trace',
+    sql: `
+      ALTER TABLE automation_runs ADD COLUMN priority INTEGER NOT NULL DEFAULT 50;
+      ALTER TABLE automation_runs ADD COLUMN trace TEXT;
+      DROP INDEX automation_runs_queue;
+      CREATE INDEX automation_runs_queue ON automation_runs(queue_id, status, priority DESC, not_before, id);
+    `,
+  },
 ];
 
 const now = () => Date.now();
+export const clampPriority = (p: unknown): number => (typeof p === 'number' && Number.isFinite(p) ? Math.min(Math.max(Math.round(p), 0), 100) : DEFAULT_ACTION_PRIORITY);
 const iso = () => new Date().toISOString();
 
 export class AutomationStore {
@@ -269,9 +282,9 @@ export class AutomationStore {
 
   // --- Esecuzioni -----------------------------------------------------------
   /** Ritorna null se un'esecuzione con la stessa origine "event:..." esiste già. */
-  createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; attempt?: number; notBefore?: number; status?: RunStatus }): string | null {
+  createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; attempt?: number; notBefore?: number; status?: RunStatus; priority?: number }): string | null {
     const id = ulid();
-    const res = this.db.run('INSERT OR IGNORE INTO automation_runs (id, action_id, action_name, queue_id, status, attempt, source, args, queued_at, not_before) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+    const res = this.db.run('INSERT OR IGNORE INTO automation_runs (id, action_id, action_name, queue_id, status, attempt, source, args, queued_at, not_before, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
       id,
       r.actionId,
       r.actionName,
@@ -282,31 +295,34 @@ export class AutomationStore {
       JSON.stringify(r.args),
       now(),
       r.notBefore ?? 0,
+      clampPriority(r.priority),
     ]);
     return res.changes ? id : null;
   }
   /** Prossima esecuzione pronta per una coda. */
   nextQueued(queueId: string, at: number): { id: string; action_id: string; args: string; attempt: number; source: string } | undefined {
-    return this.db.get("SELECT id, action_id, args, attempt, source FROM automation_runs WHERE queue_id = ? AND status = 'queued' AND not_before <= ? ORDER BY not_before, id LIMIT 1", [queueId, at]);
+    return this.db.get("SELECT id, action_id, args, attempt, source FROM automation_runs WHERE queue_id = ? AND status = 'queued' AND not_before <= ? ORDER BY priority DESC, not_before, id LIMIT 1", [queueId, at]);
   }
   queuedAlwaysRun(queueId: string, at: number, alwaysRunIds: string[]): { id: string; action_id: string; args: string; attempt: number; source: string } | undefined {
     if (!alwaysRunIds.length) return undefined;
-    return this.db.get(`SELECT id, action_id, args, attempt, source FROM automation_runs WHERE queue_id = ? AND status = 'queued' AND not_before <= ? AND action_id IN (${alwaysRunIds.map(() => '?').join(',')}) ORDER BY not_before, id LIMIT 1`, [queueId, at, ...alwaysRunIds]);
+    return this.db.get(`SELECT id, action_id, args, attempt, source FROM automation_runs WHERE queue_id = ? AND status = 'queued' AND not_before <= ? AND action_id IN (${alwaysRunIds.map(() => '?').join(',')}) ORDER BY priority DESC, not_before, id LIMIT 1`, [queueId, at, ...alwaysRunIds]);
   }
-  nextDue(): number | null {
-    return this.db.get<{ t: number | null }>("SELECT MIN(not_before) AS t FROM automation_runs WHERE status = 'queued'")?.t ?? null;
+  /** Prossima scadenza futura (retry, not_before). Le esecuzioni già pronte non contano: partono con il pump. */
+  nextDue(after = now()): number | null {
+    return this.db.get<{ t: number | null }>("SELECT MIN(not_before) AS t FROM automation_runs WHERE status = 'queued' AND not_before > ?", [after])?.t ?? null;
   }
   markRunning(id: string): void {
     this.db.run("UPDATE automation_runs SET status = 'running', started_at = ? WHERE id = ?", [now(), id]);
   }
-  finishRun(id: string, status: RunStatus, info: { error?: string | null; steps: number; log: string[]; args?: Record<string, unknown> }): void {
-    this.db.run('UPDATE automation_runs SET status = ?, finished_at = ?, error = ?, steps = ?, log = ?, args = COALESCE(?, args) WHERE id = ?', [
+  finishRun(id: string, status: RunStatus, info: { error?: string | null; steps: number; log: string[]; args?: Record<string, unknown>; trace?: TraceEntry[] }): void {
+    this.db.run('UPDATE automation_runs SET status = ?, finished_at = ?, error = ?, steps = ?, log = ?, args = COALESCE(?, args), trace = COALESCE(?, trace) WHERE id = ?', [
       status,
       now(),
       info.error?.slice(0, 1000) ?? null,
       info.steps,
       JSON.stringify(info.log.slice(-200)),
       info.args ? JSON.stringify(info.args) : null,
+      info.trace ? JSON.stringify(info.trace) : null,
       id,
     ]);
   }
@@ -335,17 +351,18 @@ export class AutomationStore {
     }
     p.push(Math.min(Math.max(opts.limit ?? 100, 1), 500));
     return this.db
-      .all<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string }>(
+      .all<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null }>(
         `SELECT * FROM automation_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`,
         p,
       )
-      .map((r) => this.runDto(r));
+      // L'elenco non porta la traccia (fino a 500 passi per esecuzione): si legge con run(id).
+      .map((r) => ({ ...this.runDto(r), trace: undefined }));
   }
   run(id: string): ActionRunDto | null {
-    const r = this.db.get<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string }>('SELECT * FROM automation_runs WHERE id = ?', [id]);
+    const r = this.db.get<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null }>('SELECT * FROM automation_runs WHERE id = ?', [id]);
     return r ? this.runDto(r) : null;
   }
-  private runDto(r: { id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string }): ActionRunDto {
+  private runDto(r: { id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null }): ActionRunDto {
     return {
       id: r.id,
       actionId: r.action_id,
@@ -359,8 +376,10 @@ export class AutomationStore {
       finishedAt: r.finished_at,
       error: r.error,
       steps: r.steps,
+      priority: r.priority,
       args: JSON.parse(r.args) as Record<string, unknown>,
       log: JSON.parse(r.log) as string[],
+      trace: r.trace ? (JSON.parse(r.trace) as TraceEntry[]) : [],
     };
   }
   pruneRuns(olderThanMs: number): number {

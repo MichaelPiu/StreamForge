@@ -1,7 +1,5 @@
 import { Type } from 'typebox';
 import {
-  SUBACTION_CATALOG,
-  TRIGGER_CATALOG,
   type ActionDef,
   type AutomationBundle,
   type StreamEvent,
@@ -16,7 +14,7 @@ import { AutomationEngine } from './engine.ts';
 import { filesDirOf, registerCoreSubActions } from './core-subactions.ts';
 import { decide, matchCommand, userRoles } from './commands.ts';
 import { Scheduler } from './scheduler.ts';
-import { cleanAction, cleanCommand, cleanSchedule, cleanTimer, cleanTrigger } from './validate.ts';
+import { cleanAction, cleanCommand, cleanSchedule, cleanTimer, cleanTrigger, setKnownTypes } from './validate.ts';
 import { substitute } from './vars.ts';
 
 export const AUTOMATION_SUBSCRIBER = 'automation.engine';
@@ -31,7 +29,8 @@ export interface AutomationModule extends AppModule {
 
 export function automationModule(ctx: AppContext): AutomationModule {
   const store = new AutomationStore(ctx.db);
-  const engine = new AutomationEngine({ store, bus: ctx.bus, log: ctx.log, queues: ctx.queues, onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined } }) });
+  const engine = new AutomationEngine({ store, bus: ctx.bus, log: ctx.log, queues: ctx.queues, tasks: ctx.scheduler, onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined, trace: undefined } }) });
+  setKnownTypes({ sub: (t) => engine.isKnownSubAction(t), trigger: (t) => engine.isKnownTrigger(t) });
   let wsBroadcast: (name: string, data: unknown) => void = () => {};
   let sessionStart = Date.now();
   const bootId = ulid();
@@ -45,6 +44,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       if (t) store.saveTimer({ ...t, enabled: false });
     },
     log: ctx.log,
+    tasks: ctx.scheduler,
   });
   engine.onTimersChanged = () => scheduler.reload();
 
@@ -139,7 +139,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       const IdParams = { params: Type.Object({ id: Type.String({ maxLength: 80 }) }) };
       const queueIds = () => store.queues().map((q) => q.id);
 
-      app.get('/api/v1/automation/catalog', { preHandler: guards.auth }, async () => ({ triggers: TRIGGER_CATALOG, subActions: SUBACTION_CATALOG, available: engine.registeredTypes() }));
+      app.get('/api/v1/automation/catalog', { preHandler: guards.auth }, async () => engine.catalog());
 
       // --- Azioni ---------------------------------------------------------------
       app.get('/api/v1/automation/actions', { preHandler: guards.auth }, async () => {
@@ -154,7 +154,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       app.put('/api/v1/automation/actions/:id', { preHandler: guards.mutate, schema: { ...IdParams, body: Any } }, async (req) => {
         const body = req.body as Record<string, unknown>;
         const a = cleanAction({ ...body, id: (req.params as { id: string }).id }, queueIds());
-        const triggers: TriggerDef[] = Array.isArray(body.triggers) ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id)) : store.triggers(a.id);
+        const triggers: TriggerDef[] = Array.isArray(body.triggers) && a.kind !== 'macro' ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id)) : a.kind === 'macro' ? [] : store.triggers(a.id);
         ctx.db.transaction(() => {
           store.saveAction(a);
           store.replaceTriggers(a.id, triggers);
@@ -165,7 +165,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       app.post('/api/v1/automation/actions', { preHandler: guards.mutate, schema: { body: Any } }, async (req, reply) => {
         const body = req.body as Record<string, unknown>;
         const a = cleanAction({ ...body, id: ulid() }, queueIds());
-        const triggers = Array.isArray(body.triggers) ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id)) : [];
+        const triggers = Array.isArray(body.triggers) && a.kind !== 'macro' ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id)) : [];
         ctx.db.transaction(() => {
           store.saveAction(a);
           store.replaceTriggers(a.id, triggers);
@@ -179,10 +179,11 @@ export function automationModule(ctx: AppContext): AutomationModule {
         audit(req, 'automation.action_deleted', id);
         return { ok: true };
       });
-      app.post('/api/v1/automation/actions/:id/run', { preHandler: guards.mutate, schema: { ...IdParams, body: Type.Optional(Type.Object({ args: Type.Optional(Type.Record(Type.String({ maxLength: 60 }), Type.Union([Type.String({ maxLength: 2000 }), Type.Number(), Type.Boolean()]))) }, { additionalProperties: false })) } }, async (req, reply) => {
+      app.post('/api/v1/automation/actions/:id/run', { preHandler: guards.mutate, schema: { ...IdParams, body: Type.Optional(Type.Object({ args: Type.Optional(Type.Record(Type.String({ maxLength: 60 }), Type.Union([Type.String({ maxLength: 2000 }), Type.Number(), Type.Boolean()]))), priority: Type.Optional(Type.Integer({ minimum: 0, maximum: 100 })) }, { additionalProperties: false })) } }, async (req, reply) => {
         const { id } = req.params as { id: string };
-        const args = (req.body as { args?: Record<string, unknown> } | undefined)?.args ?? {};
-        const runId = engine.enqueue(id, { user: req.session!.user.username, userLogin: req.session!.user.username, platform: 'system', isTest: true, ...args }, `manual:${req.session!.user.username}`);
+        const body = req.body as { args?: Record<string, unknown>; priority?: number } | undefined;
+        const args = body?.args ?? {};
+        const runId = engine.enqueue(id, { user: req.session!.user.username, userLogin: req.session!.user.username, platform: 'system', isTest: true, ...args }, `manual:${req.session!.user.username}`, body?.priority);
         if (!runId) throw new HttpError(404, 'not_found', 'Azione non trovata');
         return reply.code(202).send({ runId });
       });

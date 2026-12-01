@@ -227,7 +227,7 @@ export interface Diagnostics {
   /** Compiti periodici attivi nello Scheduler unico. */
   tasks?: { owner: string; name: string; everyMs: number | null; dueInMs: number; runs: number }[];
   /** Code del Queue Manager comune. */
-  queues?: { name: string; queued: number; running: number; capacity: number; paused: boolean; started: number; completed: number; rejected: number; displaced: number; maxQueued: number }[];
+  queues?: { name: string; queued: number; running: number; capacity: number; paused: boolean; started: number; completed: number; rejected: number; displaced: number; skipped?: number; maxQueued: number }[];
   /** Richieste HTTP in uscita. */
   outbound?: { requests: number; blocked: number; errors: number };
 }

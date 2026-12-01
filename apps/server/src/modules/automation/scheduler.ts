@@ -1,5 +1,6 @@
 import type { ScheduleDef, TimerDef } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
+import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 
 /**
  * Timer (intervallo fisso o casuale, con requisito di messaggi in chat) e pianificazioni cron.
@@ -55,12 +56,14 @@ export interface SchedulerDeps {
   fire: (kind: 'timer' | 'schedule', id: string, name: string, at: number) => void;
   disableTimer: (id: string) => void;
   log: Logger;
+  /** Scheduler unico del server: ogni timer e il controllo del cron sono suoi compiti singoli. */
+  tasks: TaskScheduler;
 }
 
 export class Scheduler {
   private readonly deps: SchedulerDeps;
-  private readonly timers = new Map<string, { handle: NodeJS.Timeout | null; due: boolean; lines: number }>();
-  private cronTimer: NodeJS.Timeout | null = null;
+  private readonly timers = new Map<string, { handle: TaskHandle | null; due: boolean; lines: number }>();
+  private cronTimer: TaskHandle | null = null;
   private lastCronMinute = -1;
   private running = false;
 
@@ -75,9 +78,9 @@ export class Scheduler {
 
   stop(): void {
     this.running = false;
-    for (const t of this.timers.values()) if (t.handle) clearTimeout(t.handle);
+    for (const t of this.timers.values()) t.handle?.cancel();
     this.timers.clear();
-    if (this.cronTimer) clearTimeout(this.cronTimer);
+    this.cronTimer?.cancel();
     this.cronTimer = null;
   }
 
@@ -87,7 +90,7 @@ export class Scheduler {
     const defs = this.deps.timers();
     for (const [id, t] of this.timers) {
       if (!defs.some((d) => d.id === id && d.enabled)) {
-        if (t.handle) clearTimeout(t.handle);
+        t.handle?.cancel();
         this.timers.delete(id);
       }
     }
@@ -100,18 +103,17 @@ export class Scheduler {
     const any = this.deps.schedules().some((s) => s.enabled);
     if (any && !this.cronTimer) this.armCron();
     else if (!any && this.cronTimer) {
-      clearTimeout(this.cronTimer);
+      this.cronTimer.cancel();
       this.cronTimer = null;
     }
   }
 
   private armCron(): void {
     const now = Date.now();
-    this.cronTimer = setTimeout(() => {
+    this.cronTimer = this.deps.tasks.after('automation', 'cron', 60_000 - (now % 60_000) + 50, () => {
       this.cronTimer = null;
       this.tickCron();
-    }, 60_000 - (now % 60_000) + 50);
-    this.cronTimer.unref();
+    });
   }
 
   /** True se il controllo del cron è armato (test). */
@@ -122,7 +124,7 @@ export class Scheduler {
   private arm(d: TimerDef): void {
     const st = this.timers.get(d.id) ?? { handle: null, due: false, lines: 0 };
     this.timers.set(d.id, st);
-    if (st.handle) clearTimeout(st.handle);
+    st.handle?.cancel();
     const min = Math.max(1, d.intervalSec);
     const max = d.randomMaxSec > min ? d.randomMaxSec : min;
     const sec = min + Math.random() * (max - min);
@@ -131,12 +133,11 @@ export class Scheduler {
       st.due = true;
       return;
     }
-    st.handle = setTimeout(() => {
+    st.handle = this.deps.tasks.after('automation', `timer:${d.name}`, sec * 1000, () => {
       st.handle = null;
       st.due = true;
       this.tryFire(d.id);
-    }, sec * 1000);
-    st.handle.unref();
+    });
   }
 
   private tryFire(id: string): void {

@@ -1,0 +1,235 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ActionRunDto } from '@streamforge/shared';
+import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
+
+// M2 — Automation Center, incremento 1: priorità, cooldown, Prova/Errore, macro, registro dei
+// tipi esposti dai moduli, timer sullo Scheduler unico, traccia delle esecuzioni.
+
+let s: TestServer;
+let sess: Session;
+let dir: string;
+
+let seq = 0;
+const node = (type: string, params: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({ id: `n${++seq}x`, type, enabled: true, params, ...extra });
+const setArg = (name: string, value: string) => node('core.set_argument', { name, value });
+
+async function action(body: Record<string, unknown>) {
+  const r = await call<{ id: string; triggers: unknown[] }>(s.base, sess, 'POST', '/api/v1/automation/actions', { queueId: 'default', ...body });
+  expect(r.status, JSON.stringify(r.body)).toBe(201);
+  return r.body;
+}
+async function runs(actionId: string): Promise<ActionRunDto[]> {
+  return (await call<ActionRunDto[]>(s.base, sess, 'GET', `/api/v1/automation/runs?actionId=${actionId}&limit=50`)).body;
+}
+async function finished(actionId: string, n = 1, timeoutMs = 5000): Promise<ActionRunDto[]> {
+  await waitUntil(async () => (await runs(actionId)).filter((r) => !['queued', 'running'].includes(r.status)).length >= n, timeoutMs);
+  const list = (await runs(actionId)).filter((r) => !['queued', 'running'].includes(r.status));
+  return Promise.all(list.map(async (r) => (await call<ActionRunDto>(s.base, sess, 'GET', `/api/v1/automation/runs/${r.id}`)).body));
+}
+const runNow = async (id: string, body: Record<string, unknown> = {}) => {
+  const r = await call<{ runId: string }>(s.base, sess, 'POST', `/api/v1/automation/actions/${id}/run`, body);
+  expect(r.status, JSON.stringify(r.body)).toBe(202);
+  return r.body.runId;
+};
+const follow = (login: string) => s.sf.ctx.bus.publish({ platform: 'twitch', type: 'follow', sourceId: `f-${login}-${Math.random()}`, user: { id: login, login, displayName: login }, data: {} });
+
+beforeAll(async () => {
+  dir = tempDir();
+  s = await startServer({ dataDir: dir });
+  sess = await login(s.base);
+});
+afterAll(async () => {
+  await s.close();
+  cleanup(dir);
+});
+
+describe('priorità nelle code delle azioni', () => {
+  it('coda in pausa: alla ripresa parte prima la priorità più alta, a parità l’ordine di arrivo; sopravvive al riavvio', async () => {
+    const q = await call<{ id: string }>(s.base, sess, 'PUT', '/api/v1/automation/queues/new', { name: 'prio', blocking: true, paused: true });
+    // Un breve ritardo per azione: gli avvii hanno istanti distinti e l'ordine si legge da started_at.
+    const wait = () => [node('core.delay', { ms: '15' })];
+    const low = await action({ name: 'bassa', queueId: q.body.id, priority: 10, subActions: wait() });
+    const high = await action({ name: 'alta', queueId: q.body.id, priority: 90, subActions: wait() });
+    const mid = await action({ name: 'media', queueId: q.body.id, subActions: wait() });
+    expect((await call<{ priority: number }>(s.base, sess, 'GET', `/api/v1/automation/actions/${mid.id}`)).body.priority).toBe(50);
+    await runNow(low.id);
+    await runNow(high.id);
+    await runNow(mid.id);
+    await runNow(low.id, { priority: 95 }); // priorità della singola esecuzione (manuale o API)
+    await runNow(high.id);
+    // Nessun timer di ripresa mentre la coda è in pausa (la 0.2.0 riarmava un timer da 50 ms).
+    expect(s.sf.ctx.scheduler.list().some((t) => t.owner === 'automation' && t.name === 'due-runs')).toBe(false);
+
+    // Riavvio con le esecuzioni in coda: ordine e priorità restano nel database.
+    await s.close();
+    s = await startServer({ dataDir: dir });
+    sess = await login(s.base);
+    await call(s.base, sess, 'PUT', `/api/v1/automation/queues/${q.body.id}`, { name: 'prio', blocking: true, paused: false });
+    await waitUntil(() => s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM automation_runs WHERE queue_id = ? AND status = 'done'", [q.body.id])!.n === 5, 5000);
+    const order = s.sf.ctx.db.all<{ action_name: string; priority: number }>('SELECT action_name, priority FROM automation_runs WHERE queue_id = ? ORDER BY started_at, rowid', [q.body.id]);
+    expect(order.map((r) => `${r.action_name}:${r.priority}`)).toEqual(['bassa:95', 'alta:90', 'alta:90', 'media:50', 'bassa:10']);
+  });
+});
+
+describe('cooldown delle azioni', () => {
+  it('globale: un solo avvio da trigger nel periodo, gli altri contati come saltati; il test manuale passa', async () => {
+    const a = await action({ name: 'cd globale', cooldownSec: 60, subActions: [], triggers: [{ type: 'event.follow', criteria: {} }] });
+    const before = s.sf.ctx.queues.stats().find((x) => x.name === 'automation:default')?.skipped ?? 0;
+    follow('uno');
+    follow('due');
+    follow('tre');
+    await finished(a.id, 1);
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await runs(a.id)).length).toBe(1);
+    expect(s.sf.ctx.queues.stats().find((x) => x.name === 'automation:default')!.skipped - before).toBe(2);
+    await runNow(a.id);
+    await finished(a.id, 2);
+  });
+
+  it('per utente: lo stesso utente è bloccato, un altro no', async () => {
+    const a = await action({ name: 'cd utente', userCooldownSec: 60, subActions: [], triggers: [{ type: 'event.follow', criteria: {} }] });
+    follow('anna');
+    follow('anna');
+    follow('bruno');
+    await finished(a.id, 2);
+    await new Promise((r) => setTimeout(r, 200));
+    const list = await runs(a.id);
+    expect(list.map((r) => r.args?.userLogin).sort()).toEqual(['anna', 'bruno']);
+  });
+});
+
+describe('Prova / In caso di errore', () => {
+  it('il primo errore interrompe il ramo "prova" e passa al ramo "errore" con %lastError%', async () => {
+    const tryNode = node('logic.try', {}, { children: [node('core.fail', { message: 'esploso' }), setArg('dopo', 'non eseguito')], elseChildren: [setArg('preso', '%lastError%|%lastErrorType%')] });
+    const a = await action({ name: 'try', subActions: [tryNode, setArg('fine', 'sì')] });
+    await runNow(a.id);
+    const [r] = await finished(a.id);
+    expect(r!.status).toBe('done');
+    expect(r!.args).toMatchObject({ preso: 'esploso|core.fail', fine: 'sì' });
+    expect(r!.args!.dopo).toBeUndefined();
+    const failed = r!.trace!.find((t) => t.type === 'core.fail')!;
+    expect(failed.outcome).toBe('caught');
+    expect(failed.error).toBe('esploso');
+    expect(r!.trace!.map((t) => t.type)).toEqual(['logic.try', 'core.fail', 'core.set_argument', 'core.set_argument']);
+  });
+
+  it('senza errori il ramo "errore" non gira; con onError=continue il blocco intercetta comunque', async () => {
+    const ok = await action({ name: 'try ok', subActions: [node('logic.try', {}, { children: [setArg('a', 'uno')], elseChildren: [setArg('preso', 'sì')] })] });
+    await runNow(ok.id);
+    const [r1] = await finished(ok.id);
+    expect(r1!.args).toMatchObject({ a: 'uno' });
+    expect(r1!.args!.preso).toBeUndefined();
+
+    const cont = await action({ name: 'try continue', onError: 'continue', subActions: [node('logic.try', {}, { children: [node('core.fail', { message: 'x' }), setArg('dopo', 'sì')], elseChildren: [setArg('preso', 'sì')] }), node('core.fail', { message: 'fuori' }), setArg('fine', 'sì')] });
+    await runNow(cont.id);
+    const [r2] = await finished(cont.id);
+    // Dentro il blocco l'errore va al ramo "errore"; fuori dal blocco onError=continue prosegue.
+    expect(r2!.status).toBe('done');
+    expect(r2!.args).toMatchObject({ preso: 'sì', fine: 'sì' });
+    expect(r2!.args!.dopo).toBeUndefined();
+    expect(r2!.trace!.filter((t) => t.outcome === 'error').map((t) => t.error)).toEqual(['fuori']);
+  });
+
+  it('il timeout dell’azione non viene intercettato', async () => {
+    const a = await action({ name: 'try timeout', timeoutMs: 1000, subActions: [node('logic.try', {}, { children: [node('core.delay', { ms: '3000' })], elseChildren: [setArg('preso', 'sì')] })] });
+    await runNow(a.id);
+    const [r] = await finished(a.id, 1, 6000);
+    expect(r!.status).toBe('failed');
+    expect(r!.error).toMatch(/Timeout/);
+  });
+});
+
+describe('macro', () => {
+  it('argomenti isolati: la macro vede solo i suoi ingressi, il chiamante riceve solo le uscite', async () => {
+    const m = await action({
+      name: 'maiuscolo',
+      kind: 'macro',
+      inputs: [{ name: 'testo', required: true }, { name: 'suffisso', default: '!' }],
+      outputs: ['risultato'],
+      subActions: [setArg('risultato', '$upper(%testo%)$%suffisso%'), setArg('visto', '%segreto%'), setArg('interno', 'x')],
+      triggers: [{ type: 'event.follow', criteria: {} }],
+    });
+    expect(m.triggers).toEqual([]); // una macro non ha trigger
+    const a = await action({ name: 'usa macro', subActions: [setArg('segreto', 'abc'), node('core.call_macro', { macroId: m.id, inputs: '{"testo": "%user%"}', prefix: 'm_' }), setArg('vistoDallaMacro', '%m_visto%')] });
+    await runNow(a.id, { args: { user: 'nova' } });
+    const [r] = await finished(a.id);
+    expect(r!.status, r!.error ?? '').toBe('done');
+    expect(r!.args).toMatchObject({ segreto: 'abc', m_risultato: 'NOVA!' });
+    expect(r!.args!.interno).toBeUndefined();
+    expect(r!.args!.m_interno).toBeUndefined();
+    // La macro non ha letto %segreto% del chiamante: il segnaposto resta letterale e comunque non esce.
+    expect(r!.args!.vistoDallaMacro).toBe('%m_visto%');
+    // La traccia segue anche i passi della macro, a profondità 1.
+    expect(r!.trace!.filter((t) => t.depth === 1).length).toBe(3);
+  });
+
+  it('ingresso obbligatorio mancante, ricorsione, "Esegui azione" su una macro: errori chiari', async () => {
+    const m = await action({ name: 'richiede', kind: 'macro', inputs: [{ name: 'x', required: true }], subActions: [] });
+    const a1 = await action({ name: 'manca ingresso', subActions: [node('core.call_macro', { macroId: m.id })] });
+    await runNow(a1.id);
+    expect((await finished(a1.id))[0]!.error).toMatch(/ingresso obbligatorio mancante «x»/);
+
+    const rec = await action({ name: 'ricorsiva', kind: 'macro', subActions: [] });
+    await call(s.base, sess, 'PUT', `/api/v1/automation/actions/${rec.id}`, { name: 'ricorsiva', kind: 'macro', subActions: [node('core.call_macro', { macroId: rec.id })] });
+    const a2 = await action({ name: 'chiama ricorsiva', subActions: [node('core.call_macro', { macroId: rec.id })] });
+    await runNow(a2.id);
+    expect((await finished(a2.id))[0]!.error).toMatch(/profondità massima/);
+
+    const a3 = await action({ name: 'esegui macro', subActions: [node('core.run_action', { actionId: m.id })] });
+    await runNow(a3.id);
+    expect((await finished(a3.id))[0]!.error).toMatch(/è una macro/);
+  });
+});
+
+describe('registro: le integrazioni espongono sub-action e trigger al motore', () => {
+  it('un tipo registrato da un modulo compare nel catalogo, si valida e si esegue', async () => {
+    const engine = s.sf.modules.automation.engine;
+    expect((await call(s.base, sess, 'POST', '/api/v1/automation/actions', { name: 'x', subActions: [node('prova.eco', { testo: 'a' })] })).status).toBe(400);
+    engine.register('prova.eco', (ctx, p) => void ctx.args.set('eco', ctx.sub(p.testo)), { category: 'Prova', label: 'Eco', params: [{ key: 'testo', label: 'Testo', kind: 'text' }] });
+    engine.registerTrigger({ type: 'prova.evento', category: 'Prova', label: 'Evento di prova', match: { platform: 'prova', type: 'ping' }, params: [], source: 'api' });
+    const cat = await call<{ subActions: { type: string }[]; triggers: { type: string }[]; available: string[] }>(s.base, sess, 'GET', '/api/v1/automation/catalog');
+    expect(cat.body.subActions.some((d) => d.type === 'prova.eco')).toBe(true);
+    expect(cat.body.triggers.some((d) => d.type === 'prova.evento')).toBe(true);
+    expect(cat.body.available).toContain('prova.eco');
+    expect(() => engine.register('prova.senza', () => {})).toThrow(/senza descrittore/);
+
+    const a = await action({ name: 'eco', subActions: [node('prova.eco', { testo: '%user%' })], triggers: [{ type: 'prova.evento', criteria: {} }] });
+    s.sf.ctx.bus.publish({ platform: 'prova', type: 'ping', sourceId: 'p1', user: { id: 'z', login: 'zeta', displayName: 'Zeta' }, data: {} });
+    const [r] = await finished(a.id);
+    expect(r!.args).toMatchObject({ eco: 'Zeta', triggerType: 'prova.evento' });
+  });
+});
+
+describe('timer dell’automazione sullo Scheduler unico', () => {
+  it('timer, cron e ripresa dei retry sono compiti dello Scheduler e spariscono quando non servono', async () => {
+    const sched = () => s.sf.ctx.scheduler.list().filter((t) => t.owner === 'automation').map((t) => t.name);
+    const t = await call<{ id: string }>(s.base, sess, 'PUT', '/api/v1/automation/timers/new', { name: 'promo', enabled: true, repeat: true, intervalSec: 600, randomMaxSec: 0, lines: 0 });
+    expect(t.status, JSON.stringify(t.body)).toBeLessThan(300);
+    expect(sched()).toContain('timer:promo');
+    await call(s.base, sess, 'DELETE', `/api/v1/automation/timers/${t.body.id}`);
+    expect(sched()).not.toContain('timer:promo');
+
+    // Retry ritardato: un solo compito "due-runs" finché c'è un'esecuzione futura.
+    const a = await action({ name: 'retry', maxAttempts: 2, retryDelayMs: 400, subActions: [node('core.fail', { message: 'no' })] });
+    await runNow(a.id);
+    await waitUntil(() => sched().includes('due-runs'));
+    await finished(a.id, 2, 5000);
+    await waitUntil(() => !sched().includes('due-runs'));
+  });
+});
+
+describe('traccia delle esecuzioni', () => {
+  it('un passo per nodo con esito e tempi; l’elenco delle esecuzioni non la include', async () => {
+    const a = await action({ name: 'traccia', subActions: [node('logic.if', { left: '1', op: 'eq', right: '1' }, { children: [node('core.delay', { ms: '30' })], elseChildren: [setArg('no', '1')] })] });
+    await runNow(a.id);
+    const [r] = await finished(a.id);
+    expect(r!.trace!.map((t) => [t.type, t.outcome, t.depth])).toEqual([
+      ['logic.if', 'ok', 0],
+      ['core.delay', 'ok', 0],
+    ]);
+    const delay = r!.trace![1]!;
+    expect(delay.ms).toBeGreaterThanOrEqual(25);
+    expect(r!.trace![0]!.ms).toBeGreaterThanOrEqual(delay.ms);
+    expect((await runs(a.id))[0]!.trace).toBeUndefined();
+  });
+});

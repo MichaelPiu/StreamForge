@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ACTION_PRIORITY,
   DEFAULT_QUEUE_ID,
   SUBACTION_CATALOG,
   TRIGGER_CATALOG,
@@ -44,6 +45,14 @@ function cleanParams(p: unknown): Record<string, unknown> {
   return out;
 }
 
+/** Tipi registrati dai moduli oltre ai cataloghi condivisi (impostati dal modulo Automation). */
+let extraKnown: { sub: (t: string) => boolean; trigger: (t: string) => boolean } = { sub: () => false, trigger: () => false };
+export function setKnownTypes(k: typeof extraKnown): void {
+  extraKnown = k;
+}
+const knownSub = (t: string) => KNOWN_SUB.has(t) || extraKnown.sub(t);
+const knownTrigger = (t: string) => KNOWN_TRIGGER.has(t) || extraKnown.trigger(t);
+
 export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }): SubActionNode[] {
   if (list === undefined) return [];
   if (!Array.isArray(list)) bad('Elenco di sub-action non valido');
@@ -52,7 +61,7 @@ export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }): SubAct
     if (++counter.n > MAX_NODES) bad(`Troppe sub-action (massimo ${MAX_NODES})`);
     const n = obj(raw, 'Sub-action');
     const type = str(n.type, '', 80);
-    if (!KNOWN_SUB.has(type)) bad(`Tipo di sub-action sconosciuto: ${type}`);
+    if (!knownSub(type)) bad(`Tipo di sub-action sconosciuto: ${type}`);
     const node: SubActionNode = { id: id(n.id), type, enabled: bool(n.enabled, true), params: cleanParams(n.params) };
     if (n.weight !== undefined) node.weight = num(n.weight, 1, 0, 1000);
     if (n.children !== undefined) node.children = cleanNodes(n.children, depth + 1, counter);
@@ -82,14 +91,46 @@ export function cleanAction(raw: unknown, queues: string[]): ActionDef {
     retryDelayMs: Math.trunc(num(a.retryDelayMs, 2000, 100, 300_000)),
     onError: a.onError === 'continue' ? 'continue' : 'stop',
     timeoutMs: Math.trunc(num(a.timeoutMs, 60_000, 1000, 3_600_000)),
+    priority: Math.round(num(a.priority, DEFAULT_ACTION_PRIORITY, 0, 100)),
+    cooldownSec: Math.trunc(num(a.cooldownSec, 0, 0, 86_400)),
+    userCooldownSec: Math.trunc(num(a.userCooldownSec, 0, 0, 86_400)),
+    ...cleanMacro(a),
+    ...(a.layout !== undefined ? { layout: cleanLayout(a.layout) } : {}),
     subActions: cleanNodes(a.subActions),
   };
+}
+
+const NAME_RE = /^[A-Za-z_][\w]{0,40}$/;
+/** Ingressi e uscite di una macro: nomi di argomento validi, al massimo 20 per lato. */
+function cleanMacro(a: Record<string, unknown>): Pick<ActionDef, 'kind' | 'inputs' | 'outputs'> {
+  if (a.kind !== 'macro') return {};
+  const inputs = Array.isArray(a.inputs)
+    ? a.inputs
+        .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && typeof (x as { name?: unknown }).name === 'string' && NAME_RE.test((x as { name: string }).name))
+        .slice(0, 20)
+        .map((x) => ({ name: x.name as string, ...(typeof x.default === 'string' ? { default: x.default.slice(0, 2000) } : {}), ...(x.required === true ? { required: true } : {}) }))
+    : [];
+  if (new Set(inputs.map((i) => i.name)).size !== inputs.length) bad('Ingressi della macro duplicati');
+  const outputs = Array.isArray(a.outputs) ? [...new Set(a.outputs.filter((x): x is string => typeof x === 'string' && NAME_RE.test(x)))].slice(0, 20) : [];
+  return { kind: 'macro', inputs, outputs };
+}
+
+/** Posizioni dell'editor: solo id validi e coordinate finite, al massimo una per nodo (+ start e trigger). */
+function cleanLayout(v: unknown): Record<string, { x: number; y: number }> {
+  const out: Record<string, { x: number; y: number }> = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const [k, p] of Object.entries(v as Record<string, unknown>).slice(0, MAX_NODES + 60)) {
+    if (!/^[A-Za-z0-9_:-]{1,60}$/.test(k) || !p || typeof p !== 'object') continue;
+    const { x, y } = p as { x?: unknown; y?: unknown };
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) out[k] = { x: Math.round(Math.min(Math.max(x, -1e6), 1e6)), y: Math.round(Math.min(Math.max(y, -1e6), 1e6)) };
+  }
+  return out;
 }
 
 export function cleanTrigger(raw: unknown, actionId: string): TriggerDef {
   const t = obj(raw, 'Trigger');
   const type = str(t.type, '', 80);
-  if (!KNOWN_TRIGGER.has(type)) bad(`Tipo di trigger sconosciuto: ${type}`);
+  if (!knownTrigger(type)) bad(`Tipo di trigger sconosciuto: ${type}`);
   return { id: id(t.id), actionId, type, enabled: bool(t.enabled, true), criteria: cleanParams(t.criteria) };
 }
 

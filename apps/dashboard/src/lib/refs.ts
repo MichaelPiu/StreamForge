@@ -20,7 +20,8 @@ export function useRefs(): RefLists {
   const overlays = useQuery({ queryKey: ['overlays'], queryFn: () => api.get<OverlayDto[]>('/api/v1/overlays') });
   const effects = useQuery({ queryKey: ['effects'], queryFn: () => api.get<{ effects: EffectDef[]; sounds: SoundDef[] }>('/api/v1/effects') });
   return {
-    action: actions.data?.map((a) => ({ value: a.id, label: a.name })),
+    action: actions.data?.filter((a) => a.kind !== 'macro').map((a) => ({ value: a.id, label: a.name })),
+    macro: actions.data?.filter((a) => a.kind === 'macro').map((a) => ({ value: a.id, label: a.name })),
     queue: queues.data?.map((q) => ({ value: q.id, label: q.name })),
     command: commands.data?.map((c) => ({ value: c.id, label: `${c.name} (${c.aliases[0] ?? ''})` })),
     timer: timers.data?.map((t) => ({ value: t.id, label: t.name })),

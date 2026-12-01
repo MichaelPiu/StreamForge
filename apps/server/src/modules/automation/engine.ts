@@ -1,8 +1,9 @@
-import { TRIGGER_CATALOG, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionNode, type TriggerDef } from '@streamforge/shared';
+import { SUBACTION_CATALOG, TRIGGER_CATALOG, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
 import type { AutomationStore } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
+import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
 
 /**
@@ -35,6 +36,14 @@ export interface RunCtx {
   bool(v: unknown): boolean;
   exec(nodes: SubActionNode[] | undefined): Promise<Flow>;
   engine: AutomationEngine;
+  /** Passi eseguiti (condivisa con "Esegui azione" in linea e con le macro). */
+  trace: TraceEntry[];
+  /** Inizio dell'esecuzione principale (per i tempi relativi della traccia). */
+  t0: number;
+  /** Debug: chiamata prima di ogni nodo (punti di interruzione, passo-passo). */
+  beforeNode?: (ctx: RunCtx, node: SubActionNode) => Promise<void>;
+  /** Blocchi "Prova" aperti: dentro un blocco gli errori risalgono al blocco anche con onError=continue. */
+  tryDepth: number;
 }
 
 export type SubActionHandler = (ctx: RunCtx, params: Record<string, unknown>, node: SubActionNode) => Promise<Flow> | Flow;
@@ -46,6 +55,10 @@ const MAX_DEPTH = 8;
 const MAX_CHAIN = 16;
 const PARALLEL_LIMIT = 16;
 const HISTORY_MS = 7 * 86_400_000;
+/** Passi conservati nella traccia di un'esecuzione (i successivi sono contati, non registrati). */
+export const MAX_TRACE = 500;
+/** Voci massime nella mappa dei cooldown prima di una pulizia. */
+const COOLDOWN_PRUNE_AT = 10_000;
 /** Backpressure: oltre questo numero di esecuzioni in attesa in una coda, le nuove vengono registrate come fallite (mai perse in silenzio). */
 export const MAX_QUEUED_PER_QUEUE = 10_000;
 
@@ -137,9 +150,17 @@ export interface EngineOptions {
   queues?: QueueManager;
   /** Backpressure per coda (predefinito MAX_QUEUED_PER_QUEUE). */
   maxQueued?: number;
+  /** Scheduler unico del server: la ripresa delle esecuzioni ritardate passa da qui. */
+  tasks?: TaskScheduler;
 }
 
 type RunRow = { id: string; action_id: string; args: string; attempt: number; source: string };
+
+/** Sub-action o trigger registrato da un modulo (oltre ai cataloghi condivisi). */
+export interface RegisteredDescriptors {
+  subActions: SubActionDescriptor[];
+  triggers: TriggerDescriptor[];
+}
 
 export class AutomationEngine {
   readonly store: AutomationStore;
@@ -154,8 +175,14 @@ export class AutomationEngine {
   private readonly rejectLog = new Map<string, { at: number; since: number }>();
   private readonly tempGlobals = new Map<string, unknown>();
   private readonly controllers = new Map<string, AbortController>();
-  private timer: NodeJS.Timeout | null = null;
+  private dueTask: TaskHandle | null = null;
+  private readonly tasks: TaskScheduler | null;
   private running = false;
+  /** Cooldown delle azioni: ultimo avvio da trigger (globale "id" e per utente "id\u0000utente"). */
+  private readonly cooldowns = new Map<string, number>();
+  /** Descrittori aggiunti dai moduli (integrazioni, plugin) oltre ai cataloghi condivisi. */
+  private readonly extraSub = new Map<string, SubActionDescriptor>();
+  private readonly extraTriggers = new Map<string, TriggerDescriptor>();
   private pumping = false;
   private inflight = new Set<Promise<void>>();
   onRun: ((run: ActionRunDto) => void) | null;
@@ -169,12 +196,35 @@ export class AutomationEngine {
     this.onRun = o.onRun ?? null;
     this.queueManager = o.queues ?? new QueueManager();
     this.maxQueued = o.maxQueued ?? MAX_QUEUED_PER_QUEUE;
+    this.tasks = o.tasks ?? null;
   }
 
   // --- Registro sub-action ------------------------------------------------
-  register(type: string, h: SubActionHandler): void {
+  /**
+   * Registra il gestore di una sub-action. I tipi dei cataloghi condivisi hanno già il loro
+   * descrittore; un modulo che espone un tipo nuovo passa anche `descriptor` (etichetta,
+   * categoria, parametri), così compare nel catalogo, nell'editor e nella validazione.
+   */
+  register(type: string, h: SubActionHandler, descriptor?: Omit<SubActionDescriptor, 'type'>): void {
     if (this.handlers.has(type)) throw new Error(`Sub-action già registrata: ${type}`);
+    if (!descriptor && !SUBACTION_CATALOG.some((d) => d.type === type)) throw new Error(`Sub-action ${type} senza descrittore`);
     this.handlers.set(type, h);
+    if (descriptor) this.extraSub.set(type, { ...descriptor, type });
+  }
+  /** Trigger nuovo esposto da un modulo: corrisponde agli eventi `match` del bus (criteri generici). */
+  registerTrigger(d: TriggerDescriptor): void {
+    if (TRIGGER_CATALOG.some((t) => t.type === d.type) || this.extraTriggers.has(d.type)) throw new Error(`Trigger già registrato: ${d.type}`);
+    this.extraTriggers.set(d.type, d);
+  }
+  /** Catalogo effettivo: cataloghi condivisi più i descrittori registrati dai moduli attivi. */
+  catalog(): { subActions: SubActionDescriptor[]; triggers: TriggerDescriptor[]; available: string[] } {
+    return { subActions: [...SUBACTION_CATALOG, ...this.extraSub.values()], triggers: [...TRIGGER_CATALOG, ...this.extraTriggers.values()], available: this.registeredTypes() };
+  }
+  isKnownSubAction(type: string): boolean {
+    return this.extraSub.has(type) || SUBACTION_CATALOG.some((d) => d.type === type);
+  }
+  isKnownTrigger(type: string): boolean {
+    return this.extraTriggers.has(type) || TRIGGER_CATALOG.some((d) => d.type === type);
   }
   has(type: string): boolean {
     return this.handlers.has(type);
@@ -223,14 +273,15 @@ export class AutomationEngine {
   /** Gestore del sottoscrittore durevole: idempotente (esecuzioni deduplicate per evento+trigger). */
   handleEvent(ev: StreamEvent, extra: Record<string, unknown> = {}): number {
     const e = Object.keys(extra).length ? { ...ev, data: { ...ev.data, ...extra } } : ev;
-    const types = triggerTypesFor(e);
+    const types = [...triggerTypesFor(e), ...this.extraTriggerTypesFor(e)];
     if (!types.length) return 0;
     let created = 0;
     for (const t of this.store.triggersOfTypes(types)) {
       if (!triggerMatches(t, e)) continue;
       const a = this.store.action(t.actionId);
-      if (!a || !a.enabled) continue;
-      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type } });
+      if (!a || !a.enabled || a.kind === 'macro') continue;
+      if (!this.passCooldown(a, e.user?.login ?? '')) continue;
+      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type }, priority: a.priority });
       if (id) created++;
     }
     if (created) this.pump();
@@ -238,16 +289,46 @@ export class AutomationEngine {
   }
 
   /** Esecuzione manuale o da API (Do Action). */
-  enqueue(actionId: string, args: Record<string, unknown>, source: string): string | null {
+  enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number): string | null {
     const a = this.store.action(actionId);
     if (!a) return null;
-    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args });
+    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args, priority: priority ?? a.priority });
     this.pump();
     return id;
   }
 
+  /** Tipi di trigger registrati dai moduli che corrispondono all'evento. */
+  private extraTriggerTypesFor(e: StreamEvent): string[] {
+    if (!this.extraTriggers.size) return [];
+    return [...this.extraTriggers.values()].filter((d) => d.match && (d.match.platform === '*' || d.match.platform === e.platform) && (d.match.type === '*' || d.match.type === e.type)).map((d) => d.type);
+  }
+
+  /**
+   * Cooldown dell'azione (solo esecuzioni da trigger; i test manuali passano sempre).
+   * Un'esecuzione saltata non è una perdita: è il comportamento configurato. Si conta nella lane
+   * della coda (`skipped`, diagnostica) e non si scrive nella cronologia, che altrimenti un cooldown riempirebbe.
+   */
+  private passCooldown(a: ActionDef, user: string): boolean {
+    const g = a.cooldownSec ?? 0;
+    const u = a.userCooldownSec ?? 0;
+    if (g <= 0 && (u <= 0 || !user)) return true;
+    const t = Date.now();
+    const uk = `${a.id}\u0000${user.toLowerCase()}`;
+    if ((g > 0 && t - (this.cooldowns.get(a.id) ?? -Infinity) < g * 1000) || (u > 0 && user && t - (this.cooldowns.get(uk) ?? -Infinity) < u * 1000)) {
+      this.laneFor(a.queueId).counters.skipped++;
+      return false;
+    }
+    if (this.cooldowns.size >= COOLDOWN_PRUNE_AT) {
+      // Pulizia: restano solo le voci che possono ancora bloccare (cooldown massimo 24 h).
+      for (const [k, at] of this.cooldowns) if (t - at > 86_400_000) this.cooldowns.delete(k);
+    }
+    if (g > 0) this.cooldowns.set(a.id, t);
+    if (u > 0 && user) this.cooldowns.set(uk, t);
+    return true;
+  }
+
   /** Crea un'esecuzione in coda con backpressure: coda piena → esecuzione registrata come fallita. */
-  private createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown> }): string | null {
+  private createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; priority?: number }): string | null {
     if (this.store.pendingCount(r.queueId) >= this.maxQueued) {
       const id = this.store.createRun({ ...r, status: 'failed' });
       if (id) {
@@ -277,7 +358,7 @@ export class AutomationEngine {
       const a = this.store.action(r.action_id);
       // Un'azione interrotta a metà viene ripetuta solo se prevede nuovi tentativi (azioni idempotenti).
       if (a && r.attempt < a.maxAttempts) {
-        this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args: JSON.parse(r.args) as Record<string, unknown>, attempt: r.attempt + 1 });
+        this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args: JSON.parse(r.args) as Record<string, unknown>, attempt: r.attempt + 1, priority: a.priority });
       }
     }
     this.store.pruneRuns(HISTORY_MS);
@@ -286,7 +367,8 @@ export class AutomationEngine {
 
   async stop(graceMs = 5000): Promise<void> {
     this.running = false;
-    if (this.timer) clearTimeout(this.timer);
+    this.dueTask?.cancel();
+    this.dueTask = null;
     for (const id of this.lanes.keys()) this.queueManager.remove(`automation:${id}`);
     this.lanes.clear();
     for (const c of this.controllers.values()) c.abort(new Error('Arresto del server'));
@@ -358,13 +440,22 @@ export class AutomationEngine {
     }
   }
 
+  /** Ripresa delle esecuzioni ritardate (retry, not_before): un compito singolo dello Scheduler, solo se serve. */
   private schedule(): void {
-    if (this.timer) clearTimeout(this.timer);
+    this.dueTask?.cancel();
+    this.dueTask = null;
+    // Solo scadenze future: le esecuzioni già pronte ma ferme (coda occupata o in pausa) le
+    // riprende la fine di un'esecuzione o la ripresa della coda. Nella 0.2.0 qui si riarmava
+    // un timer da 50 ms finché la coda restava in pausa con esecuzioni in attesa.
     const next = this.store.nextDue();
-    if (next === null) return;
+    if (next === null || !this.running) return;
     const delay = Math.max(50, Math.min(next - Date.now(), 60_000));
-    this.timer = setTimeout(() => this.pump(), delay);
-    this.timer.unref();
+    if (this.tasks) this.dueTask = this.tasks.after('automation', 'due-runs', delay, () => this.pump());
+    else {
+      const t = setTimeout(() => this.pump(), delay);
+      t.unref();
+      this.dueTask = { id: -1, cancel: () => clearTimeout(t) };
+    }
   }
 
   cancel(runId: string): boolean {
@@ -412,12 +503,12 @@ export class AutomationEngine {
     }
     const plainArgs: Record<string, unknown> = {};
     for (const [k, v] of args) if (k !== 'data' || typeof v !== 'object') plainArgs[k] = v;
-    this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs });
+    this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
       if (attempt < action.maxAttempts) {
         const delay = Math.min(action.retryDelayMs * 2 ** (attempt - 1), 300_000);
-        this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: rawArgs, attempt: attempt + 1, notBefore: Date.now() + delay });
+        this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: rawArgs, attempt: attempt + 1, notBefore: Date.now() + delay, priority: action.priority });
       }
     }
     const dto = this.store.run(runId);
@@ -429,8 +520,10 @@ export class AutomationEngine {
     if (parent.depth + 1 > MAX_DEPTH) throw new Error(`Esegui azione: profondità massima (${MAX_DEPTH}) superata, possibile ricorsione`);
     const a = this.store.action(actionId) ?? this.store.actionByName(actionId);
     if (!a) throw new Error(`Azione non trovata: ${actionId}`);
+    if (a.kind === 'macro') throw new Error(`«${a.name}» è una macro: usa "Chiama macro"`);
     if (!a.enabled) return;
     const ctx = this.makeCtx(parent.runId, a, parent.args, parent.depth + 1, parent.signal, parent);
+    ctx.tryDepth = parent.tryDepth;
     try {
       await this.runTopLevel(ctx);
     } catch (e) {
@@ -440,16 +533,47 @@ export class AutomationEngine {
     }
   }
 
+  /**
+   * Chiama una macro con argomenti isolati: la macro vede solo i propri ingressi (più le globali)
+   * e restituisce al chiamante solo le uscite dichiarate, con un prefisso facoltativo.
+   */
+  async runMacro(parent: RunCtx, macroId: string, inputs: Record<string, unknown>, prefix: string): Promise<void> {
+    if (parent.depth + 1 > MAX_DEPTH) throw new Error(`Chiama macro: profondità massima (${MAX_DEPTH}) superata, possibile ricorsione`);
+    const m = this.store.action(macroId) ?? this.store.actionByName(macroId);
+    if (!m || m.kind !== 'macro') throw new Error(`Macro non trovata: ${macroId}`);
+    if (!m.enabled) throw new Error(`Macro disattivata: ${m.name}`);
+    const args: Args = new Map();
+    for (const i of m.inputs ?? []) {
+      if (inputs[i.name] !== undefined) args.set(i.name, inputs[i.name]);
+      else if (i.default !== undefined) args.set(i.name, parent.sub(i.default));
+      else if (i.required) throw new Error(`Macro ${m.name}: ingresso obbligatorio mancante «${i.name}»`);
+    }
+    args.set('runId', parent.runId);
+    args.set('macroName', m.name);
+    args.set('callerActionId', parent.action.id);
+    const ctx = this.makeCtx(parent.runId, m, args, parent.depth + 1, parent.signal, parent);
+    ctx.tryDepth = parent.tryDepth;
+    try {
+      await this.runTopLevel(ctx);
+    } catch (e) {
+      if (!(e instanceof BreakSignal)) throw e;
+    } finally {
+      parent.steps = ctx.steps;
+    }
+    for (const o of m.outputs ?? []) if (args.has(o)) parent.args.set(`${prefix}${o}`, args.get(o));
+  }
+
   /** Accoda un'altra azione (Esegui azione senza attesa), con protezione dalle catene infinite. */
   enqueueChained(parent: RunCtx, actionId: string): void {
     const chain = Number(parent.args.get('__chain') ?? 0) + 1;
     if (chain > MAX_CHAIN) throw new Error(`Catena di azioni troppo lunga (${MAX_CHAIN}): possibile ricorsione`);
     const a = this.store.action(actionId) ?? this.store.actionByName(actionId);
     if (!a) throw new Error(`Azione non trovata: ${actionId}`);
+    if (a.kind === 'macro') throw new Error(`«${a.name}» è una macro: usa "Chiama macro"`);
     const args: Record<string, unknown> = {};
     for (const [k, v] of parent.args) args[k] = v;
     args.__chain = chain;
-    this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args });
+    this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
   }
 
@@ -463,6 +587,10 @@ export class AutomationEngine {
       depth,
       steps: parent?.steps ?? 0,
       log: parent?.log ?? [],
+      trace: parent?.trace ?? [],
+      t0: parent?.t0 ?? Date.now(),
+      beforeNode: parent?.beforeNode,
+      tryDepth: 0,
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),
@@ -502,19 +630,35 @@ export class AutomationEngine {
   async execNode(ctx: RunCtx, node: SubActionNode): Promise<Flow> {
     if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
     if (++ctx.steps > MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
+    if (ctx.beforeNode) await ctx.beforeNode(ctx, node);
     const h = this.handlers.get(node.type);
-    if (!h) {
-      const off = this.unavailable.find((u) => node.type.startsWith(u.prefix));
-      throw new Error(off ? `${off.reason} (sub-action ${node.type})` : `Sub-action sconosciuta o integrazione non disponibile: ${node.type}`);
-    }
+    const start = Date.now();
+    // Traccia: un elemento per nodo, completato all'uscita (i contenitori durano quanto i figli).
+    const entry: TraceEntry | null = ctx.trace.length < MAX_TRACE ? { nodeId: node.id, type: node.type, at: start - ctx.t0, ms: 0, outcome: 'ok', depth: ctx.depth } : null;
+    if (entry) ctx.trace.push(entry);
     try {
-      return await h(ctx, node.params ?? {}, node);
+      if (!h) {
+        const off = this.unavailable.find((u) => node.type.startsWith(u.prefix));
+        throw new Error(off ? `${off.reason} (sub-action ${node.type})` : `Sub-action sconosciuta o integrazione non disponibile: ${node.type}`);
+      }
+      const flow = await h(ctx, node.params ?? {}, node);
+      if (entry && flow) entry.outcome = 'flow';
+      return flow;
     } catch (e) {
-      if (e instanceof BreakSignal) throw e;
+      if (e instanceof BreakSignal) {
+        if (entry) entry.outcome = 'flow';
+        throw e;
+      }
       const msg = e instanceof Error ? e.message : String(e);
+      if (entry) {
+        entry.outcome = 'error';
+        entry.error = msg.slice(0, 300);
+      }
       ctx.log.push(`✗ ${node.type}: ${msg}`);
-      if (ctx.action.onError === 'continue' && !ctx.signal.aborted) return;
-      throw e;
+      if (ctx.action.onError === 'continue' && ctx.tryDepth === 0 && !ctx.signal.aborted) return;
+      throw e instanceof Error ? e : new Error(msg);
+    } finally {
+      if (entry) entry.ms = Date.now() - start;
     }
   }
 

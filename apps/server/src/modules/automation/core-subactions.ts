@@ -52,6 +52,45 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
 
   // --- Logica -----------------------------------------------------------------
   r('logic.if', async (ctx, p, node) => (engine.evalCondition(ctx, p) ? ctx.exec(node.children) : ctx.exec(node.elseChildren)));
+  // Prova / In caso di errore: il primo errore nel ramo "prova" ne interrompe il resto e passa al
+  // ramo "errore" con %lastError% e %lastErrorType%. Annullamento e timeout non si intercettano.
+  r('core.call_macro', async (ctx, p) => {
+    let raw: unknown = {};
+    const text = typeof p.inputs === 'string' ? p.inputs.trim() : '';
+    if (text) {
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        throw new Error('Chiama macro: gli ingressi devono essere un oggetto JSON');
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Chiama macro: gli ingressi devono essere un oggetto JSON');
+    }
+    // Sostituzione dopo il parse: un valore con virgolette non rompe il JSON.
+    const inputs: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) inputs[k] = typeof v === 'string' ? ctx.sub(v) : v;
+    await engine.runMacro(ctx, ctx.sub(p.macroId), inputs, typeof p.prefix === 'string' ? p.prefix : '');
+  });
+  r('logic.try', async (ctx, _p, node) => {
+    const mark = ctx.trace.length;
+    ctx.tryDepth++;
+    let failed: unknown;
+    try {
+      return await ctx.exec(node.children);
+    } catch (e) {
+      if (e instanceof BreakSignal || ctx.signal.aborted) throw e;
+      failed = e;
+    } finally {
+      ctx.tryDepth--;
+    }
+    const inside = ctx.trace.slice(mark).filter((t) => t.outcome === 'error');
+    // Il nodo che ha fallito è l'ultimo registrato; i contenitori intorno risultano anch'essi intercettati.
+    const errEntry = inside.at(-1);
+    for (const t of inside) t.outcome = 'caught';
+    ctx.args.set('lastError', failed instanceof Error ? failed.message : String(failed));
+    ctx.args.set('lastErrorType', errEntry?.type ?? '');
+    ctx.log.push(`↪ errore intercettato: ${failed instanceof Error ? failed.message : String(failed)}`);
+    return ctx.exec(node.elseChildren);
+  });
   r('logic.while', async (ctx, p, node) => {
     const max = Math.min(Math.max(Number(p.maxIterations ?? 100), 1), MAX_LOOP);
     for (let i = 0; i < max && engine.evalCondition(ctx, p); i++) {

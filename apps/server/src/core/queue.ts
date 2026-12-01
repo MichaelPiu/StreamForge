@@ -47,6 +47,7 @@ export interface LaneStats {
   completed: number;
   rejected: number;
   displaced: number;
+  skipped: number;
   maxQueued: number;
 }
 
@@ -57,7 +58,8 @@ export class Lane<T> {
   private pumping = false;
   private again = false;
   private disposed = false;
-  readonly counters = { started: 0, completed: 0, rejected: 0, displaced: 0, maxQueued: 0 };
+  /** `skipped`: elementi non accodati per scelta configurata (es. cooldown di un'azione), non perdite. */
+  readonly counters = { started: 0, completed: 0, rejected: 0, displaced: 0, skipped: 0, maxQueued: 0 };
 
   constructor(name: string, o: LaneOptions<T>) {
     this.name = name;

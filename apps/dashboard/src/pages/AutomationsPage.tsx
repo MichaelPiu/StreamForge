@@ -1,13 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, History, Play, Plus, Save, Trash2, Workflow, X } from 'lucide-react';
-import type { ActionDef, ActionRunDto, QueueDef, SubActionDescriptor, SubActionNode, TriggerDef, TriggerDescriptor } from '@streamforge/shared';
+import type { ActionDef, ActionRunDto, MacroInput, QueueDef, SubActionDescriptor, SubActionNode, TriggerDef, TriggerDescriptor } from '@streamforge/shared';
 import { api } from '../lib/api.ts';
 import { newId, useCatalog, useRefs, type ActionWithTriggers } from '../lib/refs.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, cx } from '../components/ui.tsx';
-import { ParamForm, Tabs, Toggle, useRun, type RefLists } from '../components/forms.tsx';
+import { ParamForm, Tabs, Textarea, Toggle, useRun, type RefLists } from '../components/forms.tsx';
 
 const blankAction = (): ActionWithTriggers => ({ id: '', name: 'Nuova azione', group: '', queueId: 'default', enabled: true, random: false, concurrent: false, alwaysRun: false, maxAttempts: 1, retryDelayMs: 2000, onError: 'stop', timeoutMs: 60_000, subActions: [], triggers: [] });
+
+/** "nome", "nome=predefinito", "nome*" (obbligatorio), una riga per ingresso. */
+function parseInputs(text: string): MacroInput[] {
+  return text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const eq = l.indexOf('=');
+      const head = (eq >= 0 ? l.slice(0, eq) : l).trim();
+      const required = head.endsWith('*');
+      const name = head.replace(/\*$/, '').trim();
+      return { name, ...(required ? { required } : {}), ...(eq >= 0 ? { default: l.slice(eq + 1) } : {}) };
+    })
+    .filter((i) => /^[A-Za-z_]\w{0,40}$/.test(i.name));
+}
 
 const STATUS_TONE: Record<string, 'ok' | 'bad' | 'warn' | 'neutral' | 'violet'> = { done: 'ok', failed: 'bad', cancelled: 'neutral', interrupted: 'warn', running: 'violet', queued: 'neutral' };
 
@@ -393,18 +409,49 @@ export function AutomationsPage() {
                   <Field label="Timeout (ms)">
                     <Input type="number" min={1000} value={draft.timeoutMs} onChange={(e) => setDraft({ ...draft, timeoutMs: Number(e.target.value) })} />
                   </Field>
+                  <Field label="Priorità nella coda (0–100)" hint="Più alta = parte prima; a parità, ordine di arrivo">
+                    <Input type="number" min={0} max={100} value={draft.priority ?? 50} onChange={(e) => setDraft({ ...draft, priority: Number(e.target.value) })} />
+                  </Field>
+                  {draft.kind !== 'macro' && (
+                    <>
+                      <Field label="Cooldown globale (s)" hint="Solo per gli avvii da trigger; il test manuale passa sempre">
+                        <Input type="number" min={0} max={86400} value={draft.cooldownSec ?? 0} onChange={(e) => setDraft({ ...draft, cooldownSec: Number(e.target.value) })} />
+                      </Field>
+                      <Field label="Cooldown per utente (s)">
+                        <Input type="number" min={0} max={86400} value={draft.userCooldownSec ?? 0} onChange={(e) => setDraft({ ...draft, userCooldownSec: Number(e.target.value) })} />
+                      </Field>
+                    </>
+                  )}
                 </div>
+                {draft.kind === 'macro' && (
+                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                    <Field label="Ingressi" hint="Uno per riga: nome, nome=predefinito, oppure nome* se obbligatorio. La macro vede solo questi argomenti.">
+                      <Textarea
+                        rows={3}
+                        className="font-mono text-[12.5px]"
+                        defaultValue={(draft.inputs ?? []).map((i) => `${i.name}${i.required ? '*' : ''}${i.default !== undefined ? `=${i.default}` : ''}`).join('\n')}
+                        onBlur={(e) => setDraft({ ...draft, inputs: parseInputs(e.target.value) })}
+                      />
+                    </Field>
+                    <Field label="Uscite" hint="Argomenti restituiti al chiamante, separati da virgola.">
+                      <Input defaultValue={(draft.outputs ?? []).join(', ')} onBlur={(e) => setDraft({ ...draft, outputs: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} />
+                    </Field>
+                  </div>
+                )}
                 <div className="mt-4 flex flex-wrap gap-5">
                   <Toggle checked={draft.enabled} onChange={(v) => setDraft({ ...draft, enabled: v })} label="Abilitata" />
                   <Toggle checked={draft.random} onChange={(v) => setDraft({ ...draft, random: v })} label="Casuale" hint="Una sola sub-action, scelta col peso" />
                   <Toggle checked={draft.concurrent} onChange={(v) => setDraft({ ...draft, concurrent: v })} label="In parallelo" />
                   <Toggle checked={draft.alwaysRun} onChange={(v) => setDraft({ ...draft, alwaysRun: v })} label="Sempre eseguita" hint="Anche con la coda in pausa" />
                   <Toggle checked={draft.onError === 'continue'} onChange={(v) => setDraft({ ...draft, onError: v ? 'continue' : 'stop' })} label="Continua dopo un errore" />
+                  <Toggle checked={draft.kind === 'macro'} onChange={(v) => setDraft(v ? { ...draft, kind: 'macro', inputs: draft.inputs ?? [], outputs: draft.outputs ?? [], triggers: [] } : { ...draft, kind: 'action' })} label="Macro" hint="Riutilizzabile con “Chiama macro”, senza trigger" />
                 </div>
               </Card>
-              <Card title="Trigger" description="Quando parte l’azione. Più trigger = basta che uno corrisponda.">
-                <TriggerEditor triggers={draft.triggers} onChange={(triggers) => setDraft({ ...draft, triggers })} catalog={catalog.data.triggers} refs={refs} />
-              </Card>
+              {draft.kind !== 'macro' && (
+                <Card title="Trigger" description="Quando parte l’azione. Più trigger = basta che uno corrisponda.">
+                  <TriggerEditor triggers={draft.triggers} onChange={(triggers) => setDraft({ ...draft, triggers })} catalog={catalog.data.triggers} refs={refs} />
+                </Card>
+              )}
               <Card title="Sub-action" description="Eseguite in ordine. Variabili: %user%, %message%, %amount%, %rawInput%, %input0%… · globali ~nome~ · funzioni $math(…)$, $random(1,6)$, $pick(a|b)$.">
                 <NodeList nodes={draft.subActions} onChange={(subActions) => setDraft({ ...draft, subActions })} catalog={catalog.data.subActions} available={available} refs={refs} depth={0} />
               </Card>

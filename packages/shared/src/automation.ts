@@ -2,7 +2,7 @@
 // I cataloghi descrivono trigger e sub-action (etichette, parametri): la dashboard
 // genera i moduli di modifica da qui, il server li usa per validare e per eseguire.
 
-export type ParamKind = 'text' | 'textarea' | 'number' | 'bool' | 'select' | 'action' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command' | 'json';
+export type ParamKind = 'text' | 'textarea' | 'number' | 'bool' | 'select' | 'action' | 'macro' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command' | 'json';
 
 export interface ParamDef {
   key: string;
@@ -45,10 +45,30 @@ export interface ActionDef {
   onError: 'stop' | 'continue';
   /** Timeout complessivo di un'esecuzione. */
   timeoutMs: number;
+  /** Priorità nella coda (0–100, predefinita 50): a parità, ordine di arrivo. */
+  priority?: number;
+  /** Cooldown globale e per utente (secondi) per le esecuzioni avviate dai trigger. */
+  cooldownSec?: number;
+  userCooldownSec?: number;
+  /** "macro": azione riutilizzabile con ingressi e uscite, senza trigger, chiamata da core.call_macro. */
+  kind?: 'action' | 'macro';
+  inputs?: MacroInput[];
+  outputs?: string[];
+  /** Posizioni dei nodi nell'editor visuale (solo presentazione, ignorate dal motore). */
+  layout?: Record<string, { x: number; y: number }>;
   subActions: SubActionNode[];
   createdAt?: string;
   updatedAt?: string;
 }
+
+export interface MacroInput {
+  name: string;
+  /** Valore predefinito se il chiamante non lo passa (supporta %variabili% del chiamante). */
+  default?: string;
+  required?: boolean;
+}
+
+export const DEFAULT_ACTION_PRIORITY = 50;
 
 export interface TriggerDef {
   id: string;
@@ -128,8 +148,23 @@ export interface ActionRunDto {
   finishedAt: number | null;
   error: string | null;
   steps: number;
+  priority?: number;
   args?: Record<string, unknown>;
   log?: string[];
+  trace?: TraceEntry[];
+}
+
+/** Un passo eseguito: nodo, esito, tempi relativi all'inizio dell'esecuzione. */
+export interface TraceEntry {
+  nodeId: string;
+  type: string;
+  /** Millisecondi dall'inizio dell'esecuzione. */
+  at: number;
+  ms: number;
+  outcome: 'ok' | 'error' | 'caught' | 'flow';
+  error?: string;
+  /** Profondità di "Esegui azione"/macro (0 = azione principale). */
+  depth: number;
 }
 
 export interface GlobalVarDto {
@@ -291,6 +326,7 @@ export const SUBACTION_CATALOG: SubActionDescriptor[] = [
   { type: 'logic.group', category: 'Logica', label: 'Gruppo', container: 'children', params: [{ key: 'random', label: 'Esegui un solo figlio a caso (pesato)', kind: 'bool', default: false }, { key: 'concurrent', label: 'Esegui i figli in parallelo', kind: 'bool', default: false }] },
   { type: 'logic.switch', category: 'Logica', label: 'Scegli per valore', container: 'children', params: [{ key: 'value', label: 'Valore', kind: 'text', required: true, hint: 'Ogni figlio deve essere un "Caso"' }] },
   { type: 'logic.case', category: 'Logica', label: 'Caso', container: 'children', params: [{ key: 'match', label: 'Uguale a (vuoto = predefinito)', kind: 'text' }] },
+  { type: 'logic.try', category: 'Logica', label: 'Prova / In caso di errore', container: 'if', params: [] },
   { type: 'logic.break', category: 'Logica', label: 'Interrompi azione', params: [] },
   { type: 'logic.loop_break', category: 'Logica', label: 'Esci dal ciclo', params: [] },
   { type: 'logic.loop_continue', category: 'Logica', label: 'Prossima iterazione', params: [] },
@@ -308,6 +344,7 @@ export const SUBACTION_CATALOG: SubActionDescriptor[] = [
   { type: 'core.clear_temp_globals', category: 'Variabili', label: 'Cancella globali non persistenti', params: [] },
   // Azioni e code
   { type: 'core.run_action', category: 'Azioni', label: 'Esegui azione', params: [{ key: 'actionId', label: 'Azione', kind: 'action', required: true }, { key: 'wait', label: 'Attendi la fine (subito, con gli stessi argomenti)', kind: 'bool', default: true }] },
+  { type: 'core.call_macro', category: 'Azioni', label: 'Chiama macro', params: [{ key: 'macroId', label: 'Macro', kind: 'macro', required: true }, { key: 'inputs', label: 'Ingressi (JSON, con %variabili%)', kind: 'textarea', hint: 'Es. {"testo": "%user%"}' }, { key: 'prefix', label: 'Prefisso delle uscite', kind: 'text', default: '', hint: 'Le uscite della macro diventano argomenti con questo prefisso' }] },
   { type: 'core.set_action_state', category: 'Azioni', label: 'Abilita/disabilita azione', params: [{ key: 'actionId', label: 'Azione', kind: 'action', required: true }, { key: 'enabled', label: 'Abilitata', kind: 'bool', default: true }] },
   { type: 'core.set_trigger_state', category: 'Azioni', label: 'Abilita/disabilita trigger', params: [{ key: 'triggerId', label: 'Id trigger', kind: 'text', required: true }, { key: 'enabled', label: 'Abilitato', kind: 'bool', default: true }] },
   { type: 'core.set_command_state', category: 'Azioni', label: 'Abilita/disabilita comando', params: [{ key: 'commandId', label: 'Comando', kind: 'command', required: true }, { key: 'enabled', label: 'Abilitato', kind: 'bool', default: true }] },

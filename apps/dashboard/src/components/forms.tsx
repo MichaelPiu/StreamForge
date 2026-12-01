@@ -48,7 +48,7 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: 
   );
 }
 
-export type RefLists = Partial<Record<'action' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command', { value: string; label: string }[]>>;
+export type RefLists = Partial<Record<'action' | 'macro' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command', { value: string; label: string }[]>>;
 
 /** Modulo generato dalla descrizione dei parametri (cataloghi condivisi con il server). */
 export function ParamForm({ params, value, onChange, refs = {} }: { params: ParamDef[]; value: Record<string, unknown>; onChange: (v: Record<string, unknown>) => void; refs?: RefLists }) {
