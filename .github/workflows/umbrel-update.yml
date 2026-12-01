@@ -113,7 +113,14 @@ jobs:
           # Script di verifica delle automazioni nella cartella dati dell'app: c'è anche nelle immagini
           # che non lo includono (la versione dello store) e sopravvive alla sostituzione del container.
           put_check() { docker exec -i umbrelos-test sh -c "cat > '$DATA/upgrade-check.mjs' && chown 1000:1000 '$DATA/upgrade-check.mjs'" < scripts/upgrade-check.mjs; }
-          db_sum() { S "sha256sum '$DATA/streamforge.db' | cut -d' ' -f1"; }
+          # Impronta logica del database (schema e righe), letta su una copia nel runner: il checkpoint
+          # del WAL cambia i byte del file ma non i dati.
+          db_sum() {
+            rm -rf "$RUNNER_TEMP/dbd" && mkdir -p "$RUNNER_TEMP/dbd"
+            S "ls -la '$DATA'/streamforge.db*" >&2
+            docker exec umbrelos-test sh -c "cd '$DATA' && tar -cf - streamforge.db \$(ls streamforge.db-wal 2>/dev/null)" | tar -xf - -C "$RUNNER_TEMP/dbd"
+            node scripts/db-digest.mjs "$RUNNER_TEMP/dbd/streamforge.db"
+          }
           EOF
 
       - name: Avvio di umbrelOS ${{ inputs.umbrelos }}
@@ -214,7 +221,7 @@ jobs:
           if D logs "$C" 2>&1 | grep -q 'versione più recente'; then
             echo "la ${{ inputs.from_version }} si rifiuta di partire sul database migrato (atteso, ADR-033)" | tee -a "$GITHUB_STEP_SUMMARY"
             [ "$(db_sum)" = "$DB_SUM" ] || { echo "::error::la ${{ inputs.from_version }} ha modificato il database migrato"; exit 1; }
-            echo "database migrato intatto (sha256)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "dati del database migrato intatti (impronta logica: $DB_SUM)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             D logs --tail 30 "$C" 2>&1 || true
             echo "::error::la ${{ inputs.from_version }} non ha segnalato il database più recente"; exit 1
