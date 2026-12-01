@@ -6,6 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./doc": "./src/doc.ts",
+    "./render": "./src/render.ts",
+    "./effects-player": "./src/effects-player.ts",
     "./templates": "./src/templates/index.ts",
     "./custom-frame": "./src/custom-frame.ts",
     "./style.css": "./src/style.css",

@@ -1,5 +1,7 @@
 import { isCommandPayload, type OverlayEventPayload, type OverlayMode, type OverlayPayload, type OverlayServerMessage } from '@streamforge/shared';
-import { EffectsPlayer, StudioRenderer } from '@streamforge/overlay-runtime';
+// Import diretti (non dall'indice del pacchetto): la Browser Source non contiene la libreria dei template.
+import { StudioRenderer } from '@streamforge/overlay-runtime/render';
+import { EffectsPlayer } from '@streamforge/overlay-runtime/effects-player';
 import '@streamforge/overlay-runtime/fonts';
 import '@streamforge/overlay-runtime/style.css';
 import { OverlayConnection, type ConnectionState } from './connection.ts';

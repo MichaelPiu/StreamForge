@@ -61,9 +61,16 @@ rispetto di “riduci movimento”.
 - Entrata/uscita (22): fade, slide (4 direzioni), zoom, spring-pop (molla fisica), elastic,
   drop-bounce, flip-3d, tilt-3d, glitch, rgb-split, chromatic, blur-in, liquid, morph,
   reveal-cinematic, reveal-wipe, light-sweep, typewriter.
-- Permanenza (14): float, pulse, breathe, neon-pulse, glitch, chromatic, scanline, shimmer,
-  holo, light-sweep, rgb-cycle, wobble, spin, liquid.
-- Widget: contatori animati e barre di avanzamento.
+- Permanenza (15): float, pulse, breathe, neon-pulse, glitch, chromatic, scanline, shimmer,
+  holo, light-sweep, glass-reflection (M5, riflesso vetro), rgb-cycle, wobble, spin, liquid.
+- Widget: numeri animati (obiettivo dalla 0.2.0; dalla M5 anche contatore e top supporter,
+  disattivabili per widget) e barre di avanzamento.
+- **Fotogrammi chiave (M5):** fino a 32 per livello, con X/Y, scala, rotazione e opacità relativi al
+  livello e andamento verso il fotogramma successivo; in loop facoltativo. Si applicano all'elemento
+  del livello (insieme alla sua rotazione), quindi si combinano con entrata e permanenza.
+- **Timeline (M5):** sotto la tela, una traccia per livello: barra d'entrata (trascina = ritardo,
+  bordo destro = durata), permanenza tratteggiata, uscita alla fine dell'alert, rombi dei fotogrammi
+  chiave trascinabili; «Riproduci dall'inizio» riavvia l'anteprima live con la testina.
 
 Tecnica: Web Animations API e animazioni CSS su `transform`, `opacity`, `filter`, `clip-path`
 (niente ricalcolo del layout); compatibile con il CEF di OBS (Chromium ≥ 103). Particelle su
@@ -72,10 +79,12 @@ canvas, massimo 150 per livello, fermate quando il livello non è visibile. Con
 
 ## Widget
 
-Obiettivo (follower, abbonati, donazioni, bits, variabile), ultimi eventi, feed, miglior
-donatore, classifica punti, chat, countdown, orologio, now playing (variabile globale), contatore,
-ticker, rotazione dei social. I dati arrivano dal server (`state`), calcolati dall'event log; gli
-eventi di test non entrano nei totali.
+Obiettivo (follower, abbonati, donazioni, bits, variabile, oppure un obiettivo del Goal Studio con le
+tacche dei traguardi), ultimi eventi, feed, miglior donatore, classifica punti, chat, countdown,
+orologio, now playing (con il modulo Creator: titolo, artista, copertina e avanzamento; senza, la
+variabile globale), contatore, ticker, rotazione dei social, **top supporter** e **link social**
+(M5, modulo Creator: senza il modulo mostrano «—»). I dati arrivano dal server (`state`), calcolati
+dall'event log; gli eventi di test non entrano nei totali.
 
 ## Prova
 
@@ -83,6 +92,7 @@ eventi di test non entrano nei totali.
   Super Chat, raid, punti canale, chat, evento personalizzato; audio dell'anteprima solo dopo un
   clic (limite dei browser).
 - **Invia a OBS:** l'alert arriva solo a quell'overlay, senza scrivere nell'elenco eventi.
+- **Salta alert in OBS (M5):** chiude l'alert in corso nelle Browser Source di quell'overlay.
 - **Copia URL OBS**, formati di anteprima (100%, 66%, 40%).
 
 ## Automazioni

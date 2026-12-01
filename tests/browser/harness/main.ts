@@ -1,7 +1,7 @@
 // Banco di prova del runtime degli overlay nel browser (M5, decisione C6): solo per i test in CI,
 // mai nell'immagine. Usa lo stesso StudioRenderer della Browser Source, con i caratteri inclusi.
 import type { OverlayDoc, OverlayEventPayload, OverlayState } from '@streamforge/shared';
-import { SAMPLE_EVENTS, SAMPLE_STATE, StudioRenderer, TEMPLATES } from '@streamforge/overlay-runtime';
+import { SAMPLE_EVENTS, PREVIEW_STATE, StudioRenderer, TEMPLATES } from '@streamforge/overlay-runtime';
 import { buildFrameHtml } from '@streamforge/overlay-runtime/custom-frame';
 import '@streamforge/overlay-runtime/fonts';
 import '@streamforge/overlay-runtime/style.css';
@@ -29,7 +29,7 @@ function mount(doc: OverlayDoc, o: { static: boolean; state?: OverlayState; even
     previewEvent: o.event === undefined ? (SAMPLE_EVENTS.follow ?? null) : o.event,
     audio: () => false,
   });
-  r.setState(o.state ?? SAMPLE_STATE);
+  r.setState(o.state ?? PREVIEW_STATE);
   r.setDoc(doc);
   current = r;
   return r;
@@ -40,7 +40,7 @@ const api = {
   frameMessages,
   templates: () => TEMPLATES.map((t) => t.meta),
   build: (id: string) => TEMPLATES.find((t) => t.meta.id === id)!.build(),
-  sampleState: () => JSON.parse(JSON.stringify(SAMPLE_STATE)) as OverlayState,
+  sampleState: () => JSON.parse(JSON.stringify(PREVIEW_STATE)) as OverlayState,
   render(doc: OverlayDoc, o: { static: boolean; state?: OverlayState; event?: OverlayEventPayload | null; customHtml?: string } = { static: true }) {
     mount(doc, o);
     return stage.querySelectorAll('.sf-layer').length;

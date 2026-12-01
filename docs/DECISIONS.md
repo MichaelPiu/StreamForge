@@ -481,3 +481,37 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 - **Q5:** quiz e trivia, sfide, battaglie di squadra, audio ducking e pacchetti audio originali aggiuntivi restano nel backlog. Non sono implementati, non vanno dichiarati tali, e M4 non si amplia.
 - **Deviazioni accettate:** Community p99 2–14 ms sui runner CI (obiettivo < 0,1 ms); RAM +4,7 MB sul Mac con entrambi i moduli (obiettivo < 2 MB per modulo). Gli obiettivi restano quelli originali e risultano non raggiunti.
 - **Soundboard web:** resta disattivata per impostazione predefinita. Prima di esporla tramite tunnel o reverse proxy vanno verificati i punti S1–S5 della roadmap § 9 (proxy fidati espliciti, identificazione dei client, limite per spettatore, spoofing di `X-Forwarded-For`, separazione dalle API amministrative). Non ci si fida indiscriminatamente di `X-Forwarded-For`.
+
+### D-46 — Modulo Creator facoltativo e spento (M5, C1)
+- **Choice:** Goal Studio, top supporter, Now Playing e profilo nel modulo `creator`, `defaultEnabled: false`, nessuna dipendenza. Spento: nessuna rotta, nessun sottoscrittore, nessun compito dello Scheduler, nessun aggancio al registro punti. Il widget «goal» della 0.2.0 funziona anche senza.
+- **Riuso:** Event Bus (sottoscrittore durevole), Scheduler (conservazione dei supporter), registro trigger e sotto-azioni di M2, capability/RBAC di M1, chiavi dell'API esterna, stato degli overlay dello Studio. Nessuna coda, scheduler o motore nuovo.
+
+### D-47 — Obiettivi incrementali e idempotenti (M5)
+- **Choice:** ogni obiettivo tiene il suo valore e si aggiorna evento per evento; il valore completo si ricalcola dalla cronologia solo alla creazione, al cambio di periodo/metrica/valuta o con «Ricalcola».
+- **Idempotenza:** `creator_seen` (id dell'evento o del movimento del registro) nella stessa transazione dell'aggiornamento; linea di base per id ULID (`baseline_event`, `baseline_ledger`), non per orario: un evento ricevuto nello stesso millisecondo del ricalcolo non si perde e non si conta due volte.
+- **Traguardi:** una volta per epoca (`sourceId` `goal:<id>:<epoca>:…`, deduplicato dal bus); l'azzeramento apre un'epoca nuova. Un ricalcolo segna i traguardi già superati senza ricompense arretrate.
+- **Ricorsione:** gli eventi Creator portano `__chain`; le sotto-azioni che modificano obiettivi si fermano a 16 passaggi.
+- **Donazioni:** un obiettivo conta una sola valuta; nessuna conversione.
+
+### D-48 — Supporter: dati personali con conservazione (M5)
+- **Choice:** righe per utente e ora (UTC); conservazione predefinita 90 giorni, cancellazione automatica (Scheduler, ogni 6 ore) e manuale (per utente o totale, registrata nell'audit). Esclusi dalle esportazioni degli overlay; inclusi nel backup cifrato.
+- **Classifica:** quella della live corrente in memoria, aggiornata per evento; quelle a 7 giorni, 30 giorni e totale calcolate da SQLite al massimo una volta al minuto per gli overlay. Il periodo «live» parte dall'ora d'inizio della live (granularità di un'ora).
+
+### D-49 — Fotogrammi chiave nel formato e compatibilità esplicita con la 0.2.0 (M5, C2)
+- **Choice:** `Layer.keyframes` (x, y, scala, rotazione, opacità; andamenti da elenco chiuso) e `keyframesLoop`, compilati per la Web Animations API sull'elemento del livello (con la rotazione di base); spenti con «movimento ridotto». `formatVersion` resta 1.
+- **Nessuna perdita silenziosa:** `v020Losses()` elenca le funzioni che la 0.2.0 scarterebbe; l'esportazione le mostra e richiede la conferma; il manifest le dichiara.
+
+### D-50 — Now Playing senza servizi musicali (M5, C3) e niente pagina mance (C4)
+- **Choice:** Now Playing dalla dashboard, da una sotto-azione M2 (anche da webhook in entrata) o dall'API esterna con il permesso `creator:now_playing`. Nessun OAuth musicale. Copertina e avatar solo da file caricati (`asset:<id>`), mai immagini esterne.
+- **Mance:** escluse dalla 0.3.0.
+
+### D-51 — Contest rinviato (M5, C5)
+- **Choice:** il proprietario ha approvato il contest solo come riuso di sondaggi e giveaway M4, da rinviare se serve un motore nuovo. Un contest con iscrizioni (testo o opera dello spettatore) e voto tra le iscrizioni richiede uno stato che giveaway e sondaggi non hanno (l'elenco delle iscrizioni con contenuto, la loro moderazione, il passaggio iscrizioni → sondaggio). Rinviato al backlog; nessun codice.
+
+### D-52 — Test nel browser con Playwright solo in CI (M5, C6)
+- **Choice:** `@playwright/test` come dipendenza di sviluppo; Chromium scaricato solo sul runner CI (amd64 e arm64), mai nell'immagine né sul Mac del proprietario. Immagini di riferimento per sistema e architettura, rigenerate solo con `update_snapshots`.
+- **Limite:** è Chromium, non OBS (CEF): versioni, compositore e GPU diversi.
+
+### D-53 — Estensioni dello shim StreamElements (M5, C8)
+- **Choice:** `widget-button` (solo campi dichiarati `button`, solo al livello che li dichiara), `event:skip` («Salta alert in OBS»), `bot:counter` (in sola lettura, dai contatori di StreamForge). `delete-message(s)` e `alertService:toggleSound` restano non supportati e la revisione lo segnala.
+

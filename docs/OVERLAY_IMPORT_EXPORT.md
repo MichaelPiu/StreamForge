@@ -42,7 +42,10 @@ un'implementazione originale delle interfacce documentate; nessun codice di Stre
 | `{{campo}}` / `{campo}` in HTML/CSS/JS | sostituiti con i valori dei FIELDS (neutralizzati per contesto) |
 | `onWidgetLoad` (`fieldData`, `session.data`, `recents`, `currency`) | sì, con i totali calcolati da StreamForge; `channel.apiToken` vuoto |
 | `onEventReceived`: `follower-latest`, `subscriber-latest` (anche regali), `tip-latest`, `cheer-latest`, `raid-latest`, `superchat-latest`, `sponsor-latest`, `message`, `kvstore:update` | sì |
-| `onEventReceived`: `delete-message(s)`, `bot:counter`, `event:skip`, `alertService:toggleSound`, `widget-button` | no |
+| `onEventReceived`: `widget-button` (M5) | sì: i campi di tipo `button` diventano pulsanti nel pannello del livello dello Studio; il clic arriva alle Browser Source aperte di quell'overlay. Solo i campi dichiarati `button`, solo a quel livello |
+| `onEventReceived`: `event:skip` (M5) | sì: arriva quando premi «Salta alert in OBS» per l'overlay (l'alert in corso si chiude) |
+| `onEventReceived`: `bot:counter` (M5) | sì, in sola lettura: arriva quando cambia un contatore di StreamForge (`counter.<nome>`), non un contatore del bot di StreamElements |
+| `onEventReceived`: `delete-message(s)`, `alertService:toggleSound` | no (la revisione lo segnala se il widget li usa) |
 | `onSessionUpdate` | sì (totali StreamForge) |
 | `SE_API.store.get/set` | sì, salvato nella Browser Source (non condiviso tra installazioni) |
 | `SE_API.counters.get` | sì, legge i contatori di StreamForge |
@@ -70,3 +73,24 @@ StreamForge e i dati in tempo reale del server.
 
 Si importano come sopra se la licenza lo consente. Nessun DRM e nessun aggiramento di
 protezioni: StreamForge conserva e mostra autore, licenza, fonte, versione e attribuzione.
+
+## Compatibilità con la 0.2.0 (M5, decisione C2)
+
+Il formato resta `formatVersion: 1`: la 0.2.0 importa i pacchetti della 0.3.0. I campi che non conosce
+però li scarta (il suo validatore ricostruisce ogni campo) e i preset sconosciuti diventano `none`.
+Per non perdere nulla in silenzio, prima di esportare StreamForge controlla gli overlay scelti:
+
+| Funzione della 0.3.0 | Nella 0.2.0 |
+|---|---|
+| Fotogrammi chiave (timeline) | il livello resta fermo |
+| Effetto «Riflesso vetro» (`glass-reflection`) | nessun effetto di permanenza |
+| Widget «Top supporter», «Link social» | il livello resta vuoto |
+| Obiettivo del Goal Studio (`goalId`) | il widget conta dall'inizio della live, come nella 0.2.0 |
+| Numero senza animazione (`animate: none`) | il numero torna a contare |
+
+Se un overlay usa una di queste funzioni, l'esportazione mostra l'elenco (funzione e livelli) e
+scarica il pacchetto solo dopo la conferma (`409 compat_losses` dall'API senza `acknowledgeLosses`).
+Il manifest riporta `compatibility.fullFidelityFrom: "0.3.0"` e l'elenco delle perdite (la 0.2.0
+ignora questo campo). Verificato con il validatore reale della 0.2.0 (test) e importando un pacchetto
+della M5 in una build 0.2.0 dopo un rollback (`upgrade-check.mjs`).
+

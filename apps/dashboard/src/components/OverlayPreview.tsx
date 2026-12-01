@@ -1,6 +1,6 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import type { OverlayDoc, OverlayEventPayload, OverlayState } from '@streamforge/shared';
-import { SAMPLE_EVENTS, SAMPLE_STATE, StudioRenderer } from '@streamforge/overlay-runtime';
+import { SAMPLE_EVENTS, PREVIEW_STATE, StudioRenderer } from '@streamforge/overlay-runtime';
 
 /** URL delle risorse per l'anteprima nella dashboard (sessione) o con un token di anteprima. */
 export function dashboardMediaUrl(previewToken?: string | null) {
@@ -33,7 +33,7 @@ export function OverlayPreview({ doc, mode = 'static', event, state, previewToke
       cropToContent: crop,
     });
     r.current = renderer;
-    renderer.setState(state ?? SAMPLE_STATE);
+    renderer.setState(state ?? PREVIEW_STATE);
     renderer.setDoc(doc);
     onReady?.({ play: (e) => renderer.playAlert(e), renderer });
     return () => {
