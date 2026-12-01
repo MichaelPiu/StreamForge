@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, ShieldCheck, Sparkles, Usb, Users, Boxes, Variable, Workflow, Zap } from 'lucide-react';
+import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, ShieldAlert, ShieldCheck, Sparkles, Usb, Users, Boxes, Variable, Workflow, Zap } from 'lucide-react';
 import { MODULE_ROUTES, ROUTE_CAPABILITY, type AdminServerMessage, type AuthStatus, type DeliveryStats, type StreamEvent } from '@streamforge/shared';
 import { LiveCtx } from './lib/live-context.ts';
 import { api, onUnauthorized, setCsrf } from './lib/api.ts';
@@ -21,6 +21,7 @@ const AutomationsPage = page(() => import('./pages/AutomationsPage.tsx'), 'Autom
 const CommandsPage = page(() => import('./pages/CommandsPage.tsx'), 'CommandsPage');
 const VariablesPage = page(() => import('./pages/VariablesPage.tsx'), 'VariablesPage');
 const ChatPage = page(() => import('./pages/ChatPage.tsx'), 'ChatPage');
+const ModerationPage = page(() => import('./pages/ModerationPage.tsx'), 'ModerationPage');
 const LibraryPage = page(() => import('./pages/LibraryPage.tsx'), 'LibraryPage');
 const EffectsPage = page(() => import('./pages/EffectsPage.tsx'), 'EffectsPage');
 const ImportExportPage = page(() => import('./pages/ImportExportPage.tsx'), 'ImportExportPage');
@@ -47,6 +48,7 @@ const ROUTES = [
   { path: '/commands', label: 'Comandi e timer', icon: MessagesSquare, page: CommandsPage, section: 'Automazioni' },
   { path: '/variables', label: 'Variabili e dati', icon: Variable, page: VariablesPage, section: 'Automazioni' },
   { path: '/chat', label: 'Chat', icon: MessageCircle, page: ChatPage, section: 'Live' },
+  { path: '/moderation', label: 'Moderazione', icon: ShieldAlert, page: ModerationPage, section: 'Live' },
   { path: '/events', label: 'Eventi', icon: Activity, page: EventsPage, section: 'Live' },
   { path: '/integrations', label: 'Integrazioni', icon: Plug, page: IntegrationsPage, section: 'Sistema' },
   { path: '/plugins', label: 'Plugin e API', icon: Blocks, page: PluginsPage, section: 'Sistema' },
@@ -96,6 +98,10 @@ function Shell({ status }: { status: AuthStatus }) {
       else if (m.type === 'bridge') window.dispatchEvent(new CustomEvent('sf:bridge', { detail: m.command }));
       else if (m.type === 'automation_debug') window.dispatchEvent(new CustomEvent('sf:automation-debug', { detail: m.session }));
       else if (m.type === 'integration') void qc.invalidateQueries({ queryKey: ['integrations'] });
+      else if (m.type === 'moderation') {
+        void qc.invalidateQueries({ queryKey: ['moderation', m.settings ? 'overview' : 'log'] });
+        if (m.entry) window.dispatchEvent(new CustomEvent('sf:moderation', { detail: m.entry }));
+      }
     },
     [qc],
   );
