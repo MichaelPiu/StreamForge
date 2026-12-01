@@ -786,6 +786,56 @@ describe('moderazione nel server (Twitch simulato)', () => {
   });
 });
 
+describe('limite delle regole dall’API (MOD_LIMITS.maxRules = 200)', () => {
+  let s: TestServer;
+  let sess: Session;
+  beforeAll(async () => {
+    s = await startServer();
+    sess = await login(s.base);
+  });
+  afterAll(async () => {
+    await s.close();
+    cleanup(s.dataDir);
+  });
+
+  it('200 regole accettate; la 201ª rifiutata con HTTP 400 (POST e PUT con id nuovo) senza scritture parziali né modifiche', async () => {
+    const rule = (i: number) => ({ name: `r${i}`, filter: 'words', params: { terms: [`parola${i}`] }, steps: [{ kind: 'delete' }], mode: i % 2 ? 'enforce' : 'observe' });
+    for (let i = 0; i < 200; i++) {
+      const r = await call<ModRule>(s.base, sess, 'POST', '/api/v1/moderation/rules', rule(i));
+      expect(r.status).toBe(200);
+    }
+    const db = s.sf.ctx.db;
+    const snapshot = () => ({
+      rows: db.all<{ id: string; data: string; updated_at: string }>('SELECT id, data, updated_at FROM mod_rules ORDER BY id'),
+      audit: db.all<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action LIKE 'moderation.%'")[0]!.n,
+    });
+    const before = snapshot();
+    expect(before.rows).toHaveLength(200);
+    const overview = async () => (await call<{ rules: ModRule[] }>(s.base, sess, 'GET', '/api/v1/moderation')).body.rules;
+    const listBefore = await overview();
+    expect(listBefore).toHaveLength(200);
+
+    const post = await call<{ error: string; message: string }>(s.base, sess, 'POST', '/api/v1/moderation/rules', rule(200));
+    expect(post.status).toBe(400);
+    expect(post.body).toMatchObject({ error: 'invalid_input', message: 'Massimo 200 regole' });
+    const put = await call<{ error: string; message: string }>(s.base, sess, 'PUT', '/api/v1/moderation/rules/nuova-201', rule(201));
+    expect(put.status).toBe(400);
+    expect(put.body).toMatchObject({ error: 'invalid_input', message: 'Massimo 200 regole' });
+
+    // Nessuna scrittura: stesse righe (contenuto e data di modifica), nessuna voce di audit, stessa lista servita.
+    expect(snapshot()).toEqual(before);
+    expect(await overview()).toEqual(listBefore);
+    expect(db.all('SELECT id FROM mod_rules WHERE id = ?', ['nuova-201'])).toEqual([]);
+
+    // Al limite si può ancora modificare una regola esistente; eliminandone una se ne può creare un'altra.
+    const id = before.rows[0]!.id;
+    expect((await call(s.base, sess, 'PUT', `/api/v1/moderation/rules/${id}`, { ...rule(0), name: 'modificata' })).status).toBe(200);
+    expect((await call(s.base, sess, 'DELETE', `/api/v1/moderation/rules/${id}`)).status).toBe(200);
+    expect((await call(s.base, sess, 'POST', '/api/v1/moderation/rules', rule(202))).status).toBe(200);
+    expect((await overview()).length).toBe(200);
+  });
+});
+
 describe('modulo spento', () => {
   it('moderazione e YouTube spenti: nessuna rotta, lane, politica della chat, timer o connessione; i sub-action dicono perché', async () => {
     process.env.STREAMFORGE_DISABLED_MODULES = 'moderation,youtube';
