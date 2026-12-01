@@ -312,11 +312,11 @@ describe('versioni, ripristino, bozze, duplicazione', () => {
     expect(r!.status).toBe('done'); // gira la versione attiva, non la bozza
     const full = (await call<ActionDef>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}`)).body;
     await call(s.base, sess, 'PUT', `/api/v1/automation/actions/${a.id}`, full);
-    expect((await call(s.base, sess, 'GET', `/api/v1/automation/drafts/${a.id}`)).status).toBe(404);
+    expect((await call(s.base, sess, 'GET', `/api/v1/automation/drafts/${a.id}`)).body).toBeNull();
     // Bozza di un'azione nuova: chiave libera, cancellata alla creazione.
     await call(s.base, sess, 'PUT', '/api/v1/automation/drafts/new-abc123', { def: { name: 'nuova' } });
     await action({ name: 'nuova', subActions: [], draftKey: 'new-abc123' });
-    expect((await call(s.base, sess, 'GET', '/api/v1/automation/drafts/new-abc123')).status).toBe(404);
+    expect((await call(s.base, sess, 'GET', '/api/v1/automation/drafts/new-abc123')).body).toBeNull();
   });
 
   it('duplicazione: copia con trigger disattivati', async () => {
@@ -388,9 +388,11 @@ describe('debugger passo-passo', () => {
     expect(p.args).toMatchObject({ primo: 'A', extra: 'x' });
     expect(p.args.secondo).toBeUndefined();
     expect(p.trace.map((t) => t.nodeId)).toEqual([n1.id]);
+    await new Promise((r) => setTimeout(r, 400)); // tempo in pausa: non deve finire nella traccia
     await cmd(st.body.runId, 'continue');
     const end = await ended(st.body.runId);
     expect(end.status).toBe('done');
+    expect(end.trace.every((t) => t.ms < 300)).toBe(true);
     expect(end.args).toMatchObject({ secondo: 'AB', terzo: 'C' });
     // Nella cronologia come le altre esecuzioni, con la traccia.
     const run = (await call<ActionRunDto>(s.base, sess, 'GET', `/api/v1/automation/runs/${st.body.runId}`)).body;

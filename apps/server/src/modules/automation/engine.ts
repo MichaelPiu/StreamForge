@@ -42,6 +42,8 @@ export interface RunCtx {
   t0: number;
   /** Debug: chiamata prima di ogni nodo (punti di interruzione, passo-passo). */
   beforeNode?: (ctx: RunCtx, node: SubActionNode) => Promise<void>;
+  /** Tempo trascorso in pausa nel debugger (condiviso): non conta nei tempi della traccia. */
+  clock: { paused: number };
   /** Blocchi "Prova" aperti: dentro un blocco gli errori risalgono al blocco anche con onError=continue. */
   tryDepth: number;
 }
@@ -611,6 +613,7 @@ export class AutomationEngine {
       trace: parent?.trace ?? [],
       t0: parent?.t0 ?? Date.now(),
       beforeNode: parent?.beforeNode,
+      clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
       signal,
       engine,
@@ -652,14 +655,18 @@ export class AutomationEngine {
     if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
     if (++ctx.steps > MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
     if (ctx.beforeNode) {
+      const p0 = Date.now();
       await ctx.beforeNode(ctx, node);
+      ctx.clock.paused += Date.now() - p0;
       // "Ferma" durante una pausa del debugger: il nodo non deve partire.
       if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
     }
     const h = this.handlers.get(node.type);
     const start = Date.now();
+    const pausedAtStart = ctx.clock.paused;
     // Traccia: un elemento per nodo, completato all'uscita (i contenitori durano quanto i figli).
-    const entry: TraceEntry | null = ctx.trace.length < MAX_TRACE ? { nodeId: node.id, type: node.type, at: start - ctx.t0, ms: 0, outcome: 'ok', depth: ctx.depth } : null;
+    // Tempi al netto delle pause del debugger.
+    const entry: TraceEntry | null = ctx.trace.length < MAX_TRACE ? { nodeId: node.id, type: node.type, at: start - ctx.t0 - pausedAtStart, ms: 0, outcome: 'ok', depth: ctx.depth } : null;
     if (entry) ctx.trace.push(entry);
     try {
       if (!h) {
@@ -683,7 +690,7 @@ export class AutomationEngine {
       if (ctx.action.onError === 'continue' && ctx.tryDepth === 0 && !ctx.signal.aborted) return;
       throw e instanceof Error ? e : new Error(msg);
     } finally {
-      if (entry) entry.ms = Date.now() - start;
+      if (entry) entry.ms = Date.now() - start - (ctx.clock.paused - pausedAtStart);
     }
   }
 

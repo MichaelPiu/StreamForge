@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, History, Play, Plus, Save, Trash2, Workflow, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, History, LayoutTemplate, Play, Plus, Save, Trash2, Workflow, X } from 'lucide-react';
+import { useLiveData } from '../lib/live-context.ts';
 import type { ActionDef, ActionRunDto, MacroInput, QueueDef, SubActionDescriptor, SubActionNode, TriggerDef, TriggerDescriptor } from '@streamforge/shared';
 import { api } from '../lib/api.ts';
 import { newId, useCatalog, useRefs, type ActionWithTriggers } from '../lib/refs.ts';
@@ -286,16 +287,95 @@ function QueuesPanel() {
   );
 }
 
+type TemplateList = { builtin: { id: string; name: string; category: string; description: string; requires: string[]; actions: number }[]; user: { id: string; name: string; category: string; description: string; author: string | null }[] };
+
+/** Template originali e dell'utente: applicarne uno crea copie nuove (mai sovrascritture). */
+function TemplatesModal({ onClose, onApplied }: { onClose: () => void; onApplied: (actionId: string) => void }) {
+  const qc = useQueryClient();
+  const { run, busy } = useRun();
+  const list = useQuery({ queryKey: ['automation', 'templates'], queryFn: () => api.get<TemplateList>('/api/v1/automation/templates') });
+  const apply = (id: string) =>
+    void run(id, async () => {
+      const r = await api.post<{ actionIds: string[] }>(`/api/v1/automation/templates/${id}/apply`);
+      await qc.invalidateQueries({ queryKey: ['automation'] });
+      onClose();
+      // Si apre l'ultima azione creata: nei template con una macro è l'azione che la usa.
+      if (r.actionIds.length) onApplied(r.actionIds[r.actionIds.length - 1]!);
+    }, 'Template applicato');
+  const rows = [...(list.data?.builtin ?? []).map((t) => ({ ...t, user: false })), ...(list.data?.user ?? []).map((t) => ({ ...t, requires: [] as string[], actions: 0, user: true }))];
+  return (
+    <Modal title="Nuova automazione da template" onClose={onClose}>
+      <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
+        {rows.map((t) => (
+          <div key={t.id} className="rounded-lg border border-line px-3 py-2">
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-sm font-medium">{t.name}</span>
+              <Badge tone={t.user ? 'cyan' : 'violet'}>{t.category}</Badge>
+              <Button loading={busy === t.id} onClick={() => apply(t.id)}>
+                Usa
+              </Button>
+              {t.user && (
+                <button className="text-faint hover:text-bad" aria-label={`Elimina il template ${t.name}`} onClick={() => void run(`d${t.id}`, async () => { await api.del(`/api/v1/automation/templates/${t.id}`); await list.refetch(); }, 'Template eliminato')}>
+                  <Trash2 className="size-4" />
+                </button>
+              )}
+            </div>
+            <p className="mt-1 text-[12px] text-muted">{t.description}</p>
+            {t.requires.length > 0 && <p className="mt-0.5 text-[11px] text-faint">Richiede: {t.requires.join(', ')}</p>}
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+/** Azioni eliminate negli ultimi 30 giorni: si ripristina l'ultima versione salvata. */
+function DeletedPanel({ onRestored }: { onRestored: (id: string) => void }) {
+  const qc = useQueryClient();
+  const { run, busy } = useRun();
+  const list = useQuery({ queryKey: ['automation', 'deleted'], queryFn: () => api.get<{ actionId: string; n: number; name: string; createdAt: number }[]>('/api/v1/automation/deleted') });
+  return (
+    <Card title="Azioni eliminate" description="Restano ripristinabili per 30 giorni dall’eliminazione, con i loro trigger.">
+      {!list.data?.length ? (
+        <p className="text-[13px] text-muted">Nessuna azione eliminata di recente.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {list.data.map((d) => (
+            <div key={d.actionId} className="flex items-center gap-3 rounded-lg border border-line px-3 py-2 text-sm">
+              <span className="flex-1">{d.name}</span>
+              <span className="text-xs text-faint">{new Date(d.createdAt).toLocaleString()}</span>
+              <Button
+                loading={busy === d.actionId}
+                onClick={() =>
+                  void run(d.actionId, async () => {
+                    await api.post(`/api/v1/automation/actions/${d.actionId}/versions/${d.n}/restore`);
+                    await qc.invalidateQueries({ queryKey: ['automation'] });
+                    onRestored(d.actionId);
+                  }, 'Azione ripristinata')
+                }
+              >
+                Ripristina
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export function AutomationsPage() {
   const qc = useQueryClient();
   const catalog = useCatalog();
   const refs = useRefs();
   const actions = useQuery({ queryKey: ['automation', 'actions'], queryFn: () => api.get<ActionWithTriggers[]>('/api/v1/automation/actions') });
   const queues = useQuery({ queryKey: ['automation', 'queues'], queryFn: () => api.get<QueueDef[]>('/api/v1/automation/queues') });
-  const [tab, setTab] = useState<'actions' | 'history' | 'queues'>('actions');
+  const [tab, setTab] = useState<'actions' | 'history' | 'queues' | 'deleted'>('actions');
   const [sel, setSel] = useState<string | null>(null);
   const [draft, setDraft] = useState<ActionWithTriggers | null>(null);
   const [filter, setFilter] = useState('');
+  const [templates, setTemplates] = useState(false);
+  const { navigate } = useLiveData();
   const { run, busy } = useRun();
 
   useEffect(() => {
@@ -327,19 +407,29 @@ export function AutomationsPage() {
         title="Automazioni"
         description="Azioni, trigger e sub-action: dall’evento all’esecuzione, con code, variabili, condizioni, cicli e nuovi tentativi."
         action={
-          <Button
-            variant="primary"
-            onClick={() => {
-              setSel(null);
-              setDraft(blankAction());
-              setTab('actions');
-            }}
-          >
-            <Plus className="size-4" /> Nuova azione
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => setTemplates(true)}>
+              <LayoutTemplate className="size-4" /> Da template
+            </Button>
+            <Button onClick={() => navigate('/automations/flow/new')}>
+              <Workflow className="size-4" /> Nuova nell’editor visuale
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setSel(null);
+                setDraft(blankAction());
+                setTab('actions');
+              }}
+            >
+              <Plus className="size-4" /> Nuova azione
+            </Button>
+          </div>
         }
       />
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'actions', label: 'Azioni' }, { id: 'history', label: 'Cronologia' }, { id: 'queues', label: 'Code' }]} />
+      {templates && <TemplatesModal onClose={() => setTemplates(false)} onApplied={(id) => navigate(`/automations/flow/${id}`)} />}
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'actions', label: 'Azioni' }, { id: 'history', label: 'Cronologia' }, { id: 'queues', label: 'Code' }, { id: 'deleted', label: 'Eliminate' }]} />
+      {tab === 'deleted' && <DeletedPanel onRestored={(id) => { setTab('actions'); setSel(id); }} />}
       {tab === 'history' && (
         <Card title="Cronologia delle esecuzioni" description="Ultimi 7 giorni. Clic su una riga per argomenti e log.">
           <RunsList />
@@ -373,9 +463,27 @@ export function AutomationsPage() {
                 action={
                   <div className="flex gap-2">
                     {draft.id && (
-                      <Button onClick={() => void run('run', () => api.post(`/api/v1/automation/actions/${draft.id}/run`, {}), 'Azione accodata (test)')}>
-                        <Play className="size-4" /> Prova
-                      </Button>
+                      <>
+                        <Button onClick={() => navigate(`/automations/flow/${draft.id}`)} title="Apri nell’editor visuale a nodi">
+                          <Workflow className="size-4" /> Editor visuale
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          title="Duplica (i trigger della copia nascono disattivati)"
+                          onClick={() =>
+                            void run('dup', async () => {
+                              const c = await api.post<ActionWithTriggers>(`/api/v1/automation/actions/${draft.id}/duplicate`);
+                              await qc.invalidateQueries({ queryKey: ['automation'] });
+                              setSel(c.id);
+                            }, 'Copia creata, con i trigger disattivati')
+                          }
+                        >
+                          <Copy className="size-4" />
+                        </Button>
+                        <Button onClick={() => void run('run', () => api.post(`/api/v1/automation/actions/${draft.id}/run`, {}), 'Azione accodata (test)')}>
+                          <Play className="size-4" /> Prova
+                        </Button>
+                      </>
                     )}
                     <Button variant="primary" loading={busy === 'save'} onClick={() => void save()}>
                       <Save className="size-4" /> Salva

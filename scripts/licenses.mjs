@@ -45,7 +45,15 @@ SOFTWARE.`;
  * con l'autore dichiarato in package.json (indirizzo email escluso), ed è marcato come tale.
  */
 function reconstructMit(license, manifest) {
-  if (license !== 'MIT' || !manifest.author) return null;
+  if (license !== 'MIT') return null;
+  // Pacchetti del monorepo facebook/react senza LICENSE proprio (es. react-compiler-runtime):
+  // vale il file LICENSE del repository, identico a quello distribuito con "react".
+  const repo = typeof manifest.repository === 'string' ? manifest.repository : (manifest.repository?.url ?? '');
+  if (!manifest.author && /github\.com\/facebook\/react(\.git)?$/.test(repo)) {
+    const reactLicense = join(root, 'node_modules', 'react', 'LICENSE');
+    if (existsSync(reactLicense)) return `${readFileSync(reactLicense, 'utf8').trim()}\n\n(LICENSE of the facebook/react repository: the package declares "MIT" in package.json and ships no LICENSE file of its own)`;
+  }
+  if (!manifest.author) return null;
   const author = (typeof manifest.author === 'string' ? manifest.author : manifest.author.name).replace(/\s*<[^>]*>/, '').replace(/\s*\([^)]*\)/, '').trim();
   return `MIT License (text reconstructed: the package declares "MIT" in package.json but ships no LICENSE file)\n\nCopyright (c) ${author}\n\n${MIT_BODY}`;
 }

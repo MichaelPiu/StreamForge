@@ -31,6 +31,7 @@ const SecurityPage = page(() => import('./pages/SecurityPage.tsx'), 'SecurityPag
 const SecurityBanner = lazy(() => import('./pages/SecurityPage.tsx').then((m) => ({ default: m.SecurityBanner })));
 const StudioPage = page(() => import('./pages/studio/StudioPage.tsx'), 'StudioPage');
 const StudioEditor = lazy(() => import('./pages/studio/StudioEditor.tsx').then((m) => ({ default: m.StudioEditor })));
+const AutomationFlow = lazy(() => import('./pages/automation/FlowEditor.tsx').then((m) => ({ default: m.FlowEditor })));
 const ModulesPage = page(() => import('./pages/ModulesPage.tsx'), 'ModulesPage');
 const UsersPage = page(() => import('./pages/UsersPage.tsx'), 'UsersPage');
 
@@ -93,6 +94,7 @@ function Shell({ status }: { status: AuthStatus }) {
         setOverlayClients((x) => ({ ...x, [m.overlayId]: m.clients }));
       } else if (m.type === 'delivery_stats') setStats(m.stats);
       else if (m.type === 'bridge') window.dispatchEvent(new CustomEvent('sf:bridge', { detail: m.command }));
+      else if (m.type === 'automation_debug') window.dispatchEvent(new CustomEvent('sf:automation-debug', { detail: m.session }));
       else if (m.type === 'integration') void qc.invalidateQueries({ queryKey: ['integrations'] });
     },
     [qc],
@@ -109,7 +111,8 @@ function Shell({ status }: { status: AuthStatus }) {
     return !cap || caps.has(cap);
   });
   const editorId = /^\/studio\/([0-9A-Z]{26})$/.exec(path)?.[1] ?? null;
-  const route = editorId ? ROUTES[1] : (visible.find((r) => r.path === path) ?? visible[0] ?? ROUTES[0]);
+  const flowId = /^\/automations\/flow\/([A-Za-z0-9_-]{1,40})$/.exec(path)?.[1] ?? null;
+  const route = editorId ? ROUTES[1] : flowId ? (visible.find((r) => r.path === '/automations') ?? ROUTES[0]) : (visible.find((r) => r.path === path) ?? visible[0] ?? ROUTES[0]);
   const Page = route.page;
 
   const logout = async () => {
@@ -187,13 +190,13 @@ function Shell({ status }: { status: AuthStatus }) {
               </button>
             ))}
           </div>
-          <main className={cx('mx-auto w-full px-5 py-8 md:px-8', editorId ? 'max-w-[1700px]' : 'max-w-6xl')}>
+          <main className={cx('mx-auto w-full px-5 md:px-8', flowId ? 'max-w-none py-4' : 'py-8', editorId ? 'max-w-[1700px]' : flowId ? '' : 'max-w-6xl')}>
             {route.path !== '/security' && caps.has('security:manage') && (
               <Suspense fallback={null}>
                 <SecurityBanner onOpen={() => go('/security')} />
               </Suspense>
             )}
-            <Suspense fallback={<div className="py-16 text-center text-sm text-faint">Caricamento…</div>}>{editorId ? <StudioEditor id={editorId} /> : <Page />}</Suspense>
+            <Suspense fallback={<div className="py-16 text-center text-sm text-faint">Caricamento…</div>}>{editorId ? <StudioEditor id={editorId} /> : flowId && route.path === '/automations' ? <AutomationFlow id={flowId} /> : <Page />}</Suspense>
           </main>
         </div>
       </div>

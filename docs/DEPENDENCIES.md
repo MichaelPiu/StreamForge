@@ -9,8 +9,8 @@ Runtime: Node.js >=26.0.0 (vedi `.node-version`). Il codice originale di StreamF
 
 | | Pacchetti | Licenze |
 |---|---|---|
-| Distribuite (immagine Docker, bundle di dashboard e overlay) | 102 | MIT 78, ISC 8, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 4 |
-| Solo sviluppo e build | 209 | MIT 167, Apache-2.0 15, MPL-2.0 12, BSD-2-Clause 6, ISC 5, BSD-3-Clause 2, BlueOak-1.0.0 1, 0BSD 1 |
+| Distribuite (immagine Docker, bundle di dashboard e overlay) | 123 | MIT 90, ISC 16, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 5 |
+| Solo sviluppo e build | 208 | MIT 166, Apache-2.0 15, MPL-2.0 12, BSD-2-Clause 6, ISC 5, BSD-3-Clause 2, BlueOak-1.0.0 1, 0BSD 1 |
 
 Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, OFL-1.1. Nessuna dipendenza distribuita è copyleft. Licenze MPL-2.0 solo tra gli strumenti di build, che non finiscono nell'immagine né nei bundle: lightningcss, lightningcss-android-arm64, lightningcss-darwin-arm64, lightningcss-darwin-x64, lightningcss-freebsd-x64, lightningcss-linux-arm-gnueabihf, lightningcss-linux-arm64-gnu, lightningcss-linux-arm64-musl, lightningcss-linux-x64-gnu, lightningcss-linux-x64-musl, lightningcss-win32-arm64-msvc, lightningcss-win32-x64-msvc.
 
@@ -52,7 +52,16 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @pinojs/redact | 0.4.0 | MIT | |
 | @tanstack/query-core | 5.108.4 | MIT | |
 | @tanstack/react-query | 5.108.4 | MIT | |
+| @types/d3-color | 3.1.3 | MIT | |
+| @types/d3-drag | 3.0.7 | MIT | |
+| @types/d3-interpolate | 3.0.4 | MIT | |
+| @types/d3-selection | 3.0.13 | MIT | |
+| @types/d3-transition | 3.0.9 | MIT | |
+| @types/d3-zoom | 3.0.9 | MIT | |
 | @types/react | 19.3.3 | MIT | facoltativa (binario per piattaforma) |
+| @types/react-dom | 19.3.0 | MIT | facoltativa (binario per piattaforma) |
+| @xyflow/react | 13.0.3 | MIT | |
+| @xyflow/system | 1.0.1 | MIT | |
 | abstract-logging | 2.0.1 | MIT | |
 | ajv | 8.20.0 | MIT | |
 | ajv-formats | 3.0.1 | MIT | |
@@ -60,9 +69,19 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | avvio | 9.3.1 | MIT | |
 | balanced-match | 4.0.4 | MIT | |
 | brace-expansion | 5.1.0 | MIT | |
+| classcat | 5.0.5 | MIT | |
 | content-disposition | 3.1.0 | MIT | |
 | cookie | 2.0.2 | MIT | |
 | csstype | 3.2.4 | MIT | facoltativa (binario per piattaforma) |
+| d3-color | 3.1.1 | ISC | |
+| d3-dispatch | 3.0.2 | ISC | |
+| d3-drag | 3.0.1 | ISC | |
+| d3-ease | 3.0.2 | BSD-3-Clause | |
+| d3-interpolate | 3.0.2 | ISC | |
+| d3-selection | 3.0.1 | ISC | |
+| d3-timer | 3.0.2 | ISC | |
+| d3-transition | 3.0.2 | ISC | |
+| d3-zoom | 3.0.1 | ISC | |
 | depd | 2.0.0 | MIT | |
 | dequal | 2.0.3 | MIT | |
 | duplexify | 4.1.3 | MIT | |
@@ -101,6 +120,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | process-warning | 5.1.1 | MIT | |
 | quick-format-unescaped | 4.0.4 | MIT | |
 | react | 19.3.1 | MIT | |
+| react-compiler-runtime | 1.0.0 | MIT | |
 | react-dom | 19.3.1 | MIT | |
 | readable-stream | 3.6.2 | MIT | |
 | real-require | 1.0.0 | MIT | |
@@ -128,6 +148,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | util-deprecate | 1.0.2 | MIT | |
 | wrappy | 1.0.2 | ISC | |
 | ws | 8.23.1 | MIT | |
+| zustand | 5.1.0 | MIT | |
 
 ## Dipendenze di sviluppo e build
 
@@ -225,7 +246,6 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @types/estree | 1.0.11 | MIT | |
 | @types/json-schema | 7.0.15 | MIT | |
 | @types/node | 26.6.11 | MIT | |
-| @types/react-dom | 19.3.0 | MIT | |
 | @types/ws | 8.18.2 | MIT | |
 | @typescript-eslint/eslint-plugin | 8.74.0 | MIT | |
 | @typescript-eslint/parser | 8.74.0 | MIT | |

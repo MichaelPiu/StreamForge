@@ -352,9 +352,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
       const DraftParams = { params: Type.Object({ key: Type.String({ pattern: '^[A-Za-z0-9_:-]{1,60}$' }) }) };
       app.get('/api/v1/automation/drafts', { preHandler: guards.auth }, async () => store.drafts());
       app.get('/api/v1/automation/drafts/:key', { preHandler: guards.auth, schema: DraftParams }, async (req) => {
-        const d = store.draft((req.params as { key: string }).key);
-        if (!d) throw new HttpError(404, 'not_found', 'Nessuna bozza');
-        return d;
+        // Nessuna bozza è un caso normale (null), non un errore.
+        return store.draft((req.params as { key: string }).key);
       });
       app.put('/api/v1/automation/drafts/:key', { preHandler: guards.mutate, bodyLimit: 1_048_576, schema: { ...DraftParams, body: Type.Object({ def: Type.Record(Type.String(), Type.Unknown()) }, { additionalProperties: false }) } }, async (req) => {
         const { key } = req.params as { key: string };
