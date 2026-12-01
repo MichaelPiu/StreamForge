@@ -151,6 +151,7 @@ export class AutomationEngine {
   readonly queueManager: QueueManager;
   /** Modificabile (test, o un'impostazione futura). */
   maxQueued: number;
+  private readonly rejectLog = new Map<string, { at: number; since: number }>();
   private readonly tempGlobals = new Map<string, unknown>();
   private readonly controllers = new Map<string, AbortController>();
   private timer: NodeJS.Timeout | null = null;
@@ -251,9 +252,18 @@ export class AutomationEngine {
       const id = this.store.createRun({ ...r, status: 'failed' });
       if (id) {
         this.store.finishRun(id, 'failed', { error: `Coda piena (${this.maxQueued} esecuzioni in attesa): esecuzione non accodata`, steps: 0, log: [] });
-        const lane = this.lanes.get(r.queueId);
-        if (lane) lane.counters.rejected++;
-        this.log.warn({ queue: r.queueId, action: r.actionName }, 'Coda delle azioni piena: esecuzione rifiutata');
+        // Contatore sempre presente (la lane si crea se serve) e log limitato: una riga subito,
+        // poi al massimo una al minuto per coda con il numero di rifiuti nel frattempo.
+        this.laneFor(r.queueId).counters.rejected++;
+        const now = Date.now();
+        const w = this.rejectLog.get(r.queueId) ?? { at: 0, since: 0 };
+        w.since++;
+        if (now - w.at >= 60_000) {
+          this.log.warn({ queue: r.queueId, action: r.actionName, limit: this.maxQueued, rejected: w.since }, 'Coda delle azioni piena: esecuzioni rifiutate e registrate come fallite');
+          w.at = now;
+          w.since = 0;
+        }
+        this.rejectLog.set(r.queueId, w);
       }
       return id;
     }

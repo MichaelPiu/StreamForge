@@ -57,6 +57,8 @@ jobs:
           SF_PASSWORD=ci-password-12345 node scripts/smoke.mjs
           kill -TERM $PID; wait $PID
           grep -q 'Arresto completato' "$RUNNER_TEMP/server.log"
+      - name: Server senza --expose-gc (la raccolta post-avvio è facoltativa)
+        run: node scripts/smoke-nogc.mjs
 
   # Versione minima dichiarata in package.json (engines): i test devono passare anche lì.
   node-min:

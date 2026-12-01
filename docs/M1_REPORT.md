@@ -122,3 +122,32 @@ The earlier runs (46306629334, and the same-runner comparison 46308162304/463092
 - **Twitch and OBS:** the connectors are not lazy chunks (see above).
 - **Bundle target:** the dashboard's first load is 293 KB, above the ≤ 250 KB I had set in the roadmap. Most of it is the React runtime (~190 KB).
 - **Docs to update:** the user guide pages (`UMBREL_INSTALL.md`, `INSTALL_MACPRO.md`) do not describe the Moduli and Utenti pages yet. They will be updated with the 0.3.0 release.
+
+## 7. Approval and checks after approval
+
+**M1 approved by the owner.**
+
+**RAM deviation formally accepted:**
+
+| | Value |
+|---|---|
+| Reference | 0.2.0 baseline |
+| M1 increase | +6 MB |
+| Internal target | +5 MB |
+| Absolute budget | 160 MB idle |
+
+The 1 MB deviation is accepted and stays documented here. It is not pursued further in M2.
+
+**Deferred optimisation:** lazy loading of Twitch, OBS and Desktop Bridge when they are disabled.
+- Not on M2's critical path.
+- It will be evaluated only with measurements showing a concrete benefit and with tests that rule out regressions.
+
+The owner asked to verify and document three points before M2:
+
+| Point | How it was verified | Result |
+|---|---|---|
+| **1. Post-startup GC is optional** | `settleMemory()` runs only if `globalThis.gc` exists, and any error from `gc()` is ignored. New script `scripts/smoke-nogc.mjs`, in CI in the "Lint, typecheck, test, build" job, starts `dist/main.js` **without** `--expose-gc` and checks: health after the 5 s window when the GC would run; two app rebuilds (module off and on again); data intact; clean shutdown with exit code 0; no errors in the logs. All 173 vitest tests already run without `--expose-gc`. | ✅ No operational dependency: the flag changes only idle RSS |
+| **2. Observable 10,000-run queue limit** | Every rejected run is written to the history as `failed` with the reason `Coda piena (N esecuzioni in attesa): esecuzione non accodata`. The history can be filtered by `status=failed` (7 days). The lane's `rejected` counter appears in diagnostics and on the Moduli page. Fixes: the counter is always incremented, creating the lane if it did not exist yet (before, it could be lost); the log is limited to one line per queue per minute, with the number of rejections in the meantime, so a flood cannot fill the log. Effects queue: every drop already had its reason (cooldown, duplicate, queue full, replaced, removed). | ✅ Test `backpressure` extended: diagnostic counter, filtered history and reason checked |
+| **3. Disabled modules stay inert, without data loss** | Existing tests (routes 404, integrations not registered, no periodic task besides `overlays/prune`, effects data intact after off/on). **New test:** OBS configured with a password against a fake OBS WebSocket server that counts connections. Disabling the module and rebuilding opens **no** connection (1.5 s observation) and creates no scheduler tasks; the configuration (`integration_config`) and the encrypted secret (`integration_secrets`) stay intact. When re-enabled, the same configuration connects again, which proves the test is not empty. | ✅ |
+
+Tests: 174 (the new OBS test). CI: see the first M2 run.

@@ -23,12 +23,19 @@ function exitAfterFlush(code: number): void {
  * Una sola raccolta completa della memoria qualche secondo dopo l'avvio (e dopo ogni
  * ricostruzione dell'app). A riposo il server non ha più timer periodici: senza attività V8
  * non esegue da solo una raccolta completa, e la memoria temporanea dell'avvio (migrazioni,
- * template, compilazione) resterebbe occupata. Attiva solo con --expose-gc (immagine Docker).
+ * template, compilazione) resterebbe occupata. Attiva solo con --expose-gc (immagine Docker); facoltativa: senza il flag non cambia nulla
+ * del funzionamento, solo la RSS a riposo (verificato in CI con scripts/smoke-nogc.mjs).
  */
 function settleMemory(): void {
   const gc = (globalThis as { gc?: () => void }).gc;
   if (typeof gc !== 'function') return;
-  const t = setTimeout(() => gc(), 5000);
+  const t = setTimeout(() => {
+    try {
+      gc();
+    } catch {
+      /* solo ottimizzazione: senza raccolta il server funziona identico */
+    }
+  }, 5000);
   t.unref();
 }
 

@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { OVERLAY_PROTOCOL_VERSION, type ActionRunDto, type ModuleStateDto, type OverlayDto } from '@streamforge/shared';
 import { Scheduler } from '../src/core/scheduler.ts';
 import { PriorityBacklog, QueueManager, type Lane } from '../src/core/queue.ts';
@@ -291,6 +291,45 @@ describe('Attivazione a caldo, persistenza dei dati del modulo, permessi', () =>
     expect(after.body.effects.length).toBe(nItems);
   });
 
+  it('OBS configurato e poi disattivato: nessuna connessione, configurazione e segreto conservati', async () => {
+    // Finto server OBS WebSocket: conta solo i tentativi di connessione.
+    const fake = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    let connections = 0;
+    fake.on('connection', (c) => {
+      connections++;
+      c.close();
+    });
+    await new Promise((r) => fake.once('listening', r));
+    const port = (fake.address() as { port: number }).port;
+    try {
+      const put = await call(s.base, sess, 'PUT', '/api/v1/integrations/obs', { host: '127.0.0.1', port, enabled: true, password: 'segreto-obs-123' });
+      expect(put.status, JSON.stringify(put.body)).toBe(200);
+      await waitUntil(() => connections > 0);
+      await call(s.base, sess, 'PUT', '/api/v1/system/modules/obs', { enabled: false });
+      await s.close();
+      const before = connections;
+      s = await startServer({ dataDir: dir });
+      sess = await login(s.base);
+      await sleep(1500);
+      expect(connections).toBe(before);
+      expect((await call(s.base, sess, 'GET', '/api/v1/integrations/obs')).status).toBe(404);
+      expect(s.sf.ctx.scheduler.list().some((t) => t.owner.includes('obs'))).toBe(false);
+      const cfg = s.sf.ctx.db.get<{ config: string }>("SELECT config FROM integration_config WHERE id = 'obs'");
+      expect(JSON.parse(cfg!.config)).toMatchObject({ host: '127.0.0.1', port, enabled: true });
+      expect(s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM integration_secrets WHERE id = 'obs:password'")!.n).toBe(1);
+      // Riattivato: la stessa configurazione torna a collegarsi (la prova sopra non è vuota).
+      await call(s.base, sess, 'PUT', '/api/v1/system/modules/obs', { enabled: true });
+      await s.close();
+      s = await startServer({ dataDir: dir });
+      sess = await login(s.base);
+      await waitUntil(() => connections > before);
+      const got = await call<{ hasPassword: boolean; host: string }>(s.base, sess, 'GET', '/api/v1/integrations/obs');
+      expect(got.body).toMatchObject({ host: '127.0.0.1', hasPassword: true });
+    } finally {
+      fake.close();
+    }
+  });
+
   it('modulo core non disattivabile; modulo sconosciuto 404', async () => {
     expect((await call(s.base, sess, 'PUT', '/api/v1/system/modules/automation', { enabled: false })).status).toBe(409);
     expect((await call(s.base, sess, 'PUT', '/api/v1/system/modules/nope', { enabled: false })).status).toBe(404);
@@ -461,5 +500,13 @@ describe('Carico: Event Bus e Queue Manager', () => {
     expect(rows.length).toBe(8);
     expect(rows.filter((r) => r.status === 'queued').length).toBe(5);
     expect(rows.filter((r) => r.status === 'failed' && /Coda piena/.test(r.error ?? '')).length).toBe(3);
+    // Osservabile: contatore della lane nella diagnostica e cronologia filtrabile con il motivo.
+    const diag = await call<{ queues: { name: string; rejected: number; queued: number }[] }>(s.base, sess, 'GET', '/api/v1/system/diagnostics');
+    const lane = diag.body.queues.find((x) => x.name === `automation:${q.body.id}`)!;
+    expect(lane.rejected).toBe(3);
+    expect(lane.queued).toBe(5);
+    const failed = await call<{ actionId: string; status: string; error: string | null }[]>(s.base, sess, 'GET', `/api/v1/automation/runs?actionId=${a.body.id}&status=failed`);
+    expect(failed.body.length).toBe(3);
+    for (const r of failed.body) expect(r.error).toMatch(/Coda piena \(5 esecuzioni in attesa\)/);
   });
 });
