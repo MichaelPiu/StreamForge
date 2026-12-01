@@ -144,6 +144,9 @@ export class StudioRenderer {
       }
     };
     each(this.nodes);
+    // I widget personalizzati ricevono ogni aggiornamento (StreamForge.on('state'), onSessionUpdate e
+    // bot:counter dello shim). Fino a M5 lo stato arrivava solo al caricamento del frame (bug dalla 0.2.0).
+    this.postToFrames({ type: 'streamforge:state', state: s });
   }
 
   /** Comando da automazione: mostra/nasconde un livello o ne cambia il testo (per nome). */
