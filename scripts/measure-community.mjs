@@ -141,14 +141,16 @@ async function idle(modulesOn) {
   const stop = (p) => new Promise((r) => (p.once('exit', r), p.kill('SIGTERM')));
   let p = start();
   await ready();
+  // Stessa procedura nei due casi (primo avvio con le migrazioni, arresto, secondo avvio misurato):
+  // cambia solo lo stato dei due moduli nel database.
+  await stop(p);
   if (modulesOn) {
-    await stop(p);
     const db = new Database(join(dataDir, 'streamforge.db'));
     for (const m of ['community', 'soundboard']) db.run("INSERT INTO module_settings (id, enabled, updated_at) VALUES (?, 1, '')", [m]);
     db.close();
-    p = start();
-    await ready();
   }
+  p = start();
+  await ready();
   const cpu = () => {
     try {
       const f = readFileSync(`/proc/${p.pid}/stat`, 'utf8').split(') ')[1].split(' ');
