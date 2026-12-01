@@ -25,6 +25,8 @@ export const TWITCH_SCOPES = [
   'moderator:manage:shoutouts',
   'moderator:manage:banned_users',
   'moderator:manage:chat_messages',
+  // M3: avvisi formali. I token autorizzati prima non l'hanno: solo chat.warn fallisce, con un messaggio chiaro.
+  'moderator:manage:warnings',
   'channel:manage:broadcast',
   'clips:edit',
   'channel:read:hype_train',
@@ -112,8 +114,10 @@ export function mapNotification(type: string, e: Ev, messageId: string, selfId: 
         if (b.set_id === 'subscriber' || b.set_id === 'founder') roles.add('subscriber');
       }
       if (str(e.chatter_user_id) === selfId) roles.add('broadcaster');
-      const text = (e.message as { text?: string } | undefined)?.text ?? '';
-      return { ...base, type: 'chat_message', user: user('chatter_user'), message: text.slice(0, 2000), data: { messageId: str(e.message_id), roles: [...roles], color: str(e.color), replyTo: (e.reply as { parent_message_id?: string } | null)?.parent_message_id ?? null } };
+      const m = (e.message ?? {}) as { text?: string; fragments?: { type?: string }[] };
+      const text = m.text ?? '';
+      const emotes = Array.isArray(m.fragments) ? m.fragments.filter((f) => f?.type === 'emote').length : 0;
+      return { ...base, type: 'chat_message', user: user('chatter_user'), message: text.slice(0, 2000), data: { messageId: str(e.message_id), roles: [...roles], color: str(e.color), emotes, replyTo: (e.reply as { parent_message_id?: string } | null)?.parent_message_id ?? null } };
     }
     case 'stream.online':
       return { ...base, type: 'stream_online', user: user('broadcaster_user'), occurredAt: str(e.started_at) || undefined, data: { streamType: str(e.type) } };
@@ -156,7 +160,7 @@ export class TwitchConnector implements Connector {
       'events:raid',
       'events:channel_points',
       'events:chat_message',
-      ...['chat.send', 'chat.announce', 'chat.shoutout', 'chat.timeout', 'chat.ban', 'chat.delete_message', 'twitch.set_title', 'twitch.set_game', 'twitch.marker', 'twitch.clip', 'twitch.redemption_status', 'twitch.reward_state', 'twitch.rewards', 'twitch.create_reward'].map((a) => `actions:${a}`),
+      ...['chat.send', 'chat.announce', 'chat.shoutout', 'chat.timeout', 'chat.ban', 'chat.unban', 'chat.warn', 'chat.delete_message', 'twitch.set_title', 'twitch.set_game', 'twitch.marker', 'twitch.clip', 'twitch.redemption_status', 'twitch.reward_state', 'twitch.rewards', 'twitch.create_reward'].map((a) => `actions:${a}`),
     ],
   };
   private readonly cfg: IntegrationConfigStore;
@@ -421,6 +425,14 @@ export class TwitchConnector implements Connector {
       case 'chat.timeout':
       case 'chat.ban':
         return this.helix('POST', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: await userId(String(p.user)), ...(action === 'chat.timeout' ? { duration: Math.min(Math.max(Number(p.seconds ?? 60), 1), 1_209_600) } : {}), ...(p.reason ? { reason: String(p.reason).slice(0, 500) } : {}) } });
+      case 'chat.unban':
+        return this.helix('DELETE', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid, user_id: await userId(String(p.user)) })}`);
+      case 'chat.warn': {
+        const reason = String(p.reason ?? '').trim().slice(0, 500);
+        if (!reason) throw new TwitchError(400, 'L’avviso richiede un motivo');
+        if (!this.config().scopes.includes('moderator:manage:warnings')) throw new TwitchError(403, 'Per gli avvisi serve una nuova autorizzazione: ricollega Twitch in Integrazioni');
+        return this.helix('POST', `/moderation/warnings?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: await userId(String(p.user)), reason } });
+      }
       case 'chat.delete_message':
         return this.helix('DELETE', `/moderation/chat?${q({ broadcaster_id: uid, moderator_id: uid, message_id: String(p.messageId) })}`);
       case 'twitch.set_title':

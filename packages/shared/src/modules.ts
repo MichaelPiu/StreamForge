@@ -23,7 +23,9 @@ export const MODULES: readonly ModuleInfo[] = [
   { id: 'chat', title: 'Chat ed eventi', description: 'Eventi in tempo reale, chat e cronologia.', kind: 'core', defaultEnabled: true, dependsOn: [] },
   { id: 'effects', title: 'Effetti interattivi', description: 'GIF e suoni attivati da chat, punti canale e automazioni (GIPHY, Tenor, libreria locale).', kind: 'optional', defaultEnabled: true, dependsOn: [] },
   { id: 'extapi', title: 'Plugin e API esterna', description: 'API con chiavi per Stream Deck, Touch Portal e programmi esterni; webhook in entrata.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
+  { id: 'moderation', title: 'Moderazione', description: 'Filtri della chat, livelli di fiducia, registro e azioni di moderazione. Parte in modalità osservazione.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
   { id: 'twitch', title: 'Twitch', description: 'Collegamento all’account Twitch (EventSub, chat, punti canale).', kind: 'optional', defaultEnabled: true, dependsOn: [] },
+  { id: 'youtube', title: 'YouTube', description: 'Chat e moderazione delle live YouTube (progetto Google Cloud dell’utente, quota giornaliera).', kind: 'optional', defaultEnabled: false, dependsOn: [] },
   { id: 'obs', title: 'OBS Studio', description: 'Controllo di OBS tramite OBS WebSocket v5.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
   { id: 'bridge', title: 'Desktop Bridge', description: 'Pagina sul PC di streaming: MIDI, scorciatoie, voce, notifiche.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
 ];
@@ -41,6 +43,7 @@ export const MODULE_ROUTES: Record<string, string> = {
   '/effects': 'effects',
   '/plugins': 'extapi',
   '/bridge': 'bridge',
+  '/moderation': 'moderation',
 };
 
 // --- Permessi -------------------------------------------------------------
@@ -51,6 +54,7 @@ export const CAPABILITIES = [
   'events:write',
   'chat:read',
   'chat:moderate',
+  'moderation:write',
   'automation:read',
   'automation:run',
   'automation:write',
@@ -106,6 +110,7 @@ export const ROUTE_CAPABILITY: Record<string, Capability> = {
   '/commands': 'automation:read',
   '/variables': 'automation:read',
   '/chat': 'chat:read',
+  '/moderation': 'chat:read',
   '/events': 'events:read',
   '/integrations': 'integrations:read',
   '/plugins': 'extapi:manage',

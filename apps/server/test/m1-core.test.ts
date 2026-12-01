@@ -15,7 +15,7 @@ import { RawOverlayClient, type Session, type TestServer, call, cleanup, login, 
 import { join } from 'node:path';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const ALL_OPTIONAL_OFF = { STREAMFORGE_DISABLED_MODULES: 'effects,extapi,twitch,obs,bridge' };
+const ALL_OPTIONAL_OFF = { STREAMFORGE_DISABLED_MODULES: 'effects,extapi,moderation,twitch,youtube,obs,bridge' };
 
 async function withEnv<T>(env: Record<string, string>, fn: () => Promise<T>): Promise<T> {
   const prev: Record<string, string | undefined> = {};

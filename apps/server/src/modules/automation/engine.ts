@@ -131,6 +131,7 @@ function triggerMatches(t: TriggerDef, e: StreamEvent): boolean {
   if (!eq('rewardId', 'rewardId') || !eq('rewardTitle', 'rewardTitle') || !eq('tier', 'tier') || !eq('commandId', 'commandId') || !eq('timerId', 'timerId') || !eq('scheduleId', 'scheduleId')) return false;
   if (!eq('scene', 'scene') || !eq('state', 'state') || !eq('effectId', 'effectId') || !eq('hookId', 'hookId') || !eq('group', 'group') || !eq('path', 'path')) return false;
   if (t.type === 'global_changed' && !eq('name', 'name')) return false;
+  if (t.type === 'moderation_match' && (!eq('ruleId', 'ruleId') || !eq('modAction', 'modAction') || !eq('mode', 'mode'))) return false;
   if (t.type === 'event.custom' && !eq('name', 'name')) return false;
   const minMonths = num('minMonths');
   if (minMonths !== null && Number(e.data.months ?? 0) < minMonths) return false;

@@ -209,9 +209,15 @@ export function registerIntegrationSubActions(engine: AutomationEngine, ctx: App
   });
   tw('chat.announce', (c, p) => ({ message: c.sub(p.message), color: p.color }));
   tw('chat.shoutout', (c, p) => ({ user: c.sub(p.user) }));
-  tw('chat.timeout', (c, p) => ({ user: c.sub(p.user), seconds: c.num(p.seconds, 60), reason: c.sub(p.reason) }));
-  tw('chat.ban', (c, p) => ({ user: c.sub(p.user), reason: c.sub(p.reason) }));
-  tw('chat.delete_message', (c, p) => ({ messageId: c.sub(p.messageId) }));
+  // Moderazione: sulla piattaforma dell'evento (o scelta), tramite l'adapter che dichiara l'azione.
+  const chat = (type: string, map: (c: RunCtx, p: Record<string, unknown>) => Record<string, unknown>) => engine.register(type, async (c, p) => {
+    await inv(platformOf(c, p), type, map(c, p));
+  });
+  chat('chat.timeout', (c, p) => ({ user: c.sub(p.user), seconds: c.num(p.seconds, 60), reason: c.sub(p.reason) }));
+  chat('chat.ban', (c, p) => ({ user: c.sub(p.user), reason: c.sub(p.reason) }));
+  chat('chat.unban', (c, p) => ({ user: c.sub(p.user) }));
+  chat('chat.warn', (c, p) => ({ user: c.sub(p.user), reason: c.sub(p.reason) }));
+  chat('chat.delete_message', (c, p) => ({ messageId: c.sub(p.messageId) }));
   tw('twitch.set_title', (c, p) => ({ title: c.sub(p.title) }));
   tw('twitch.set_game', (c, p) => ({ game: c.sub(p.game) }));
   tw('twitch.marker', (c, p) => ({ description: c.sub(p.description) }));

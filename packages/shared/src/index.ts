@@ -10,9 +10,11 @@ export * from './automation-graph.ts';
 export * from './overlay-doc.ts';
 export * from './effects.ts';
 export * from './modules.ts';
+export * from './moderation.ts';
 import type { OverlayDoc, OverlayState } from './overlay-doc.ts';
 import type { EffectCommand, EffectJob } from './effects.ts';
 import type { ActionRunDto } from './automation.ts';
+import type { ModLogEntry, ModSettings } from './moderation.ts';
 
 /** Piattaforme note. Le integrazioni aggiunte dai plugin usano il prefisso `plugin:`. */
 export type Platform =
@@ -180,6 +182,8 @@ export type AdminServerMessage =
   | { type: 'automation_debug'; session: DebugSessionDto }
   | { type: 'effect_job'; job: EffectJob }
   | { type: 'integration'; integration: IntegrationDto }
+  /** Moderation (M3): a new or updated log entry, or changed settings (breaker, mode). */
+  | { type: 'moderation'; entry?: ModLogEntry; settings?: ModSettings }
   /** Comando per la pagina Desktop Bridge aperta su un PC (notifiche, MIDI in uscita, sintesi vocale). */
   | { type: 'bridge'; command: { op: 'notify' | 'midi_out' | 'speak'; params: Record<string, string | number> } }
   | { type: 'ping'; t: number };

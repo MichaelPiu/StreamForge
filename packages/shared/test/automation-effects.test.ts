@@ -7,7 +7,14 @@ describe('effetti delle sub-action', () => {
   const EXTERNAL = ['Chat', 'Moderazione', 'Twitch', 'OBS Studio', 'Overlay', 'Effetti interattivi', 'Rete', 'Desktop Bridge'];
 
   it('ogni nodo di chat, Twitch, OBS, overlay, effetti, rete e Desktop Bridge è esterno', () => {
-    for (const d of SUBACTION_CATALOG.filter((x) => EXTERNAL.includes(x.category))) expect(subActionEffect(d.type), d.type).toBe('external');
+    for (const d of SUBACTION_CATALOG.filter((x) => EXTERNAL.includes(x.category) && !x.type.startsWith('moderation.'))) expect(subActionEffect(d.type), d.type).toBe('external');
+  });
+
+  it('M3: le azioni di moderazione sulla piattaforma sono esterne; fiducia, permessi e infrazioni sono stato di StreamForge', () => {
+    for (const t of ['chat.timeout', 'chat.ban', 'chat.unban', 'chat.warn', 'chat.delete_message']) expect(subActionEffect(t), t).toBe('external');
+    const mod = SUBACTION_CATALOG.filter((d) => d.type.startsWith('moderation.')).map((d) => d.type);
+    expect(mod.sort()).toEqual(['moderation.permit_link', 'moderation.reset_strikes', 'moderation.set_trust']);
+    for (const t of mod) expect(subActionEffect(t), t).toBe('state');
   });
 
   it('solo logica, argomenti, letture locali, attese e commenti sono senza effetti', () => {

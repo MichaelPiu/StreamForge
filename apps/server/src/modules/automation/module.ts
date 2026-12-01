@@ -77,6 +77,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
     if (!e.test || e.data.simulateChat === true) scheduler.chatLine();
     const text = e.message ?? '';
     if (!text) return extra;
+    // Utenti bloccati dalla Moderazione (blacklist): nessun comando.
+    if (login && ctx.chatPolicy?.blocksCommands(e.platform, login)) return extra;
     for (const c of store.commands()) {
       if (!c.enabled) continue;
       if (c.platforms.length && !c.platforms.includes(e.platform)) continue;

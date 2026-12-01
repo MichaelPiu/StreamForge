@@ -35,6 +35,11 @@ export interface AppContext {
   modules: ModuleRegistry;
   /** Richieste HTTP in uscita con protezione SSRF, timeout e limiti. */
   outbound: OutboundHttp;
+  /**
+   * Politica della chat fornita dal modulo Moderazione quando è attivo (M3): il modulo core delle
+   * automazioni la consulta senza importare il modulo opzionale.
+   */
+  chatPolicy?: { blocksCommands(platform: string, login: string): boolean };
   /** Riavvio ordinato del server nello stesso processo (es. dopo aver preparato un ripristino). */
   requestRestart(reason: string): void;
 }
