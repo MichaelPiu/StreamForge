@@ -18,6 +18,7 @@ import type { AutomationModule } from '../automation/module.ts';
 import type { RunCtx } from '../automation/engine.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
+import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
 
 /**
  * Modulo Community (M4, docs/M4_ARCHITECTURE.md §3.4). Opzionale e spento per impostazione
@@ -416,6 +417,23 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           });
         },
       );
+
+      // Comandi di chat predefiniti: normali comandi M2, creati disattivati.
+      app.post('/api/v1/community/commands/install', { preHandler: guards.mutate }, async (req) => {
+        const prof = node('community.get_profile', { user: '%userLogin%', into: 'profile' });
+        const r = installCommands(deps.automation.store, 'Community', [
+          { name: 'points', alias: '!points', description: 'Saldo, livello e XP', nodes: [prof, reply('@%user% %profilePoints% %profileCurrency% · livello %profileLevel% (%profileXp% XP)')] },
+          { name: 'level', alias: '!level', description: 'Livello e XP mancanti', nodes: [prof, reply('@%user% livello %profileLevel%: mancano %profileXpToNext% XP al prossimo %profileBadges%')] },
+          { name: 'top', alias: '!top', description: 'Classifica dei punti', globalCooldownSec: 30, nodes: [node('community.leaderboard', { by: 'points', limit: 5, into: 'top' }), reply('🏆 %topText%')] },
+          { name: 'buy', alias: '!buy', description: 'Riscatta un premio: !buy <nome>', nodes: [node('community.buy', { user: '%userLogin%', item: '%rawInput%' }), ifFlag('buyOk', [reply('@%user% ha riscattato «%itemName%» (%itemCost%)')], [reply('@%user% %buyError%')])] },
+          { name: 'join', alias: '!join', description: 'Partecipa al giveaway aperto', userCooldownSec: 5, nodes: [node('community.giveaway_enter', { user: '%userLogin%' }), ifFlag('giveawayOk', [], [reply('@%user% %giveawayError%')])] },
+          { name: 'vote', alias: '!vote', description: 'Vota nel sondaggio aperto: !vote <numero>', userCooldownSec: 2, nodes: [node('community.poll_vote', { user: '%userLogin%', option: '%input0%' }), ifFlag('voteOk', [], [reply('@%user% %voteError%')])] },
+          { name: 'dice', alias: '!dice', description: 'Dadi con punti virtuali: !dice <puntata> <1-6>', nodes: [node('community.game', { user: '%userLogin%', game: 'dice', bet: '%input0%', choice: '%input1%' }), ifFlag('gameOk', [ifFlag('gameWin', [reply('🎲 @%user% esce %gameOutcome%: vinci %gamePayout% (saldo %points%)')], [reply('🎲 @%user% esce %gameOutcome%: niente da fare (saldo %points%)')])], [reply('@%user% %gameError%')])] },
+          { name: 'roulette', alias: '!roulette', description: 'Roulette con punti virtuali: !roulette <puntata> <rosso|nero|pari|dispari|0-36>', nodes: [node('community.game', { user: '%userLogin%', game: 'roulette', bet: '%input0%', choice: '%input1%' }), ifFlag('gameOk', [ifFlag('gameWin', [reply('🎡 @%user% esce %gameOutcome%: vinci %gamePayout% (saldo %points%)')], [reply('🎡 @%user% esce %gameOutcome%: perso (saldo %points%)')])], [reply('@%user% %gameError%')])] },
+        ]);
+        audit(req, 'community.commands_installed', null, r);
+        return r;
+      });
 
       // Sondaggi
       app.get('/api/v1/community/polls', { preHandler: guards.auth }, async () => store.polls().map((p) => service.pollDto(p)));

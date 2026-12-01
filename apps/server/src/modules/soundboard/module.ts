@@ -15,6 +15,8 @@ import { AssetQuotaError } from '../overlays/studio-store.ts';
 import { AudioError, probeAudio } from './audio.ts';
 import { SoundboardEngine, defaultRule } from './engine.ts';
 import { SoundboardStore, hashToken } from './store.ts';
+import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
+import { DEFAULT_QUEUE_ID } from '@streamforge/shared';
 import { REMOTE_CSS, REMOTE_HTML, REMOTE_JS } from './remote-page.ts';
 
 /**
@@ -151,7 +153,7 @@ export function soundboardModule(ctx: AppContext, deps: { automation: Automation
       const auto = deps.automation.engine;
       auto.register('soundboard.play', (c, p) => {
         const checks = p.checks !== false;
-        report(c, engine.play({ ref: c.sub(p.sound).split(/\s+/)[0] ?? '', user: userOf(c), source: `action:${c.action.id}`, checks }));
+        report(c, engine.play({ ref: c.sub(p.sound).split(/\s+/)[0] ?? '', user: userOf(c), source: `action:${c.action.id}`, checks, charge: p.charge !== false }));
       });
       auto.register('soundboard.play_pack', (c, p) => {
         const pack = c.sub(p.pack).trim().toLowerCase();
@@ -317,6 +319,37 @@ export function soundboardModule(ctx: AppContext, deps: { automation: Automation
         const safe = pack.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 40) || 'pack';
         return reply.header('Content-Type', 'application/zip').header('Content-Disposition', `attachment; filename="${safe}.soundpack.zip"`).send(writeZip(files));
       });
+
+      // Comandi di chat predefiniti (disattivati) e collegamento a una ricompensa Twitch.
+      app.post('/api/v1/soundboard/commands/install', { preHandler: guards.mutate }, async (req) => {
+        const r = installCommands(deps.automation.store, 'Soundboard', [
+          { name: 'sound', alias: '!sound', description: 'Riproduce un suono: !sound <nome>', userCooldownSec: 0, nodes: [node('soundboard.play', { sound: '%input0%', checks: true }), ifFlag('soundQueued', [], [reply('@%user% %soundError%')])] },
+          { name: 'soundpack', alias: '!soundpack', description: 'Suono casuale da un pacchetto: !soundpack <pacchetto>', userCooldownSec: 0, nodes: [node('soundboard.play_pack', { pack: '%rawInput%', checks: true }), ifFlag('soundQueued', [], [reply('@%user% %soundError%')])] },
+        ]);
+        audit(req, 'soundboard.commands_installed', null, r);
+        return r;
+      });
+      app.post(
+        '/api/v1/soundboard/rewards',
+        { preHandler: guards.mutate, schema: { body: Type.Object({ soundId: Type.String({ minLength: 1, maxLength: 60 }), rewardId: Type.Optional(Type.String({ maxLength: 80 })), rewardTitle: Type.Optional(Type.String({ maxLength: 80 })), manageRedemption: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } },
+        async (req, reply_) => {
+          const b = req.body as { soundId: string; rewardId?: string; rewardTitle?: string; manageRedemption?: boolean };
+          const snd = engine.sounds().find((s) => s.soundId === b.soundId);
+          if (!snd) throw new HttpError(404, 'not_found', 'Suono non trovato');
+          if (!b.rewardId && !b.rewardTitle) throw new HttpError(400, 'invalid_input', 'Indica la ricompensa (id o titolo)');
+          const actionId = ulid();
+          // Il costo è già pagato con i punti canale di Twitch: nessun addebito di punti virtuali.
+          const nodes = [node('soundboard.play', { sound: snd.soundId, checks: true, charge: false })];
+          // Solo per ricompense create da StreamForge: completata se il suono entra in coda, altrimenti rimborsata da Twitch.
+          if (b.manageRedemption) nodes.push(ifFlag('soundQueued', [node('twitch.redemption_status', { status: 'FULFILLED' })], [node('twitch.redemption_status', { status: 'CANCELED' })]));
+          ctx.db.transaction(() => {
+            deps.automation.store.saveAction({ id: actionId, name: `Soundboard · ${snd.name} (ricompensa)`, group: 'Soundboard', queueId: DEFAULT_QUEUE_ID, enabled: true, random: false, concurrent: false, alwaysRun: false, maxAttempts: 1, retryDelayMs: 1000, onError: 'continue', timeoutMs: 30_000, subActions: nodes });
+            deps.automation.store.saveTrigger({ id: ulid(), actionId, type: 'event.channel_points', enabled: true, criteria: { platform: 'twitch', ...(b.rewardId ? { rewardId: b.rewardId } : { rewardTitle: b.rewardTitle }) } });
+          });
+          audit(req, 'soundboard.reward_bound', snd.soundId, { rewardId: b.rewardId ?? null, rewardTitle: b.rewardTitle ?? null, actionId });
+          return reply_.code(201).send({ actionId });
+        },
+      );
 
       // --- Soundboard web: token (dashboard) ------------------------------------------------
       app.get('/api/v1/soundboard/remote/tokens', { preHandler: guards.auth }, async () => store.tokens());

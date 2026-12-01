@@ -37,6 +37,8 @@ export interface PlayRequest {
   /** Limita la scelta ai suoni con questi id (token della soundboard web). */
   allowed?: string[] | null;
   remote?: boolean;
+  /** false = nessun costo in punti virtuali (es. ricompensa Twitch già pagata con i punti canale); i cooldown restano. */
+  charge?: boolean;
 }
 
 export type PlayResult = { ok: true; play: SoundboardPlayDto } | { ok: false; reason: string; play?: SoundboardPlayDto };
@@ -162,7 +164,7 @@ export class SoundboardEngine {
       return { ok: false, reason: 'Coda piena' };
     }
     const id = ulid(now);
-    const cost = r.checks && !broadcaster && user ? snd.cost : 0;
+    const cost = r.checks && r.charge !== false && !broadcaster && user ? snd.cost : 0;
     if (cost > 0) {
       const debit = this.p.ledger.post({ user: user!.key, displayName: user!.name, delta: -cost, kind: 'spend', requireBalance: true, idemKey: `sb:${id}`, ref: snd.soundId, reason: `Suono: ${snd.name}` });
       if (!debit.ok) return { ok: false, reason: `Punti insufficienti (servono ${cost})` };
