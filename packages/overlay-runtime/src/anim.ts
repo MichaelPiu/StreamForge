@@ -128,6 +128,7 @@ export function loopFrames(p: LoopPreset, k: number): KF {
     case 'shimmer':
     case 'holo':
     case 'light-sweep':
+    case 'glass-reflection':
       return [];
     case 'float':
       return [{ transform: 'translateY(0)' }, { transform: `translateY(${-10 * k}px)` }, { transform: 'translateY(0)' }];
@@ -177,7 +178,7 @@ export function loopFrames(p: LoopPreset, k: number): KF {
 }
 
 /** Effetti di permanenza realizzati con un elemento sovrapposto (gradiente animato). */
-export const OVERLAY_LOOPS = new Set<LoopPreset>(['scanline', 'shimmer', 'holo', 'light-sweep']);
+export const OVERLAY_LOOPS = new Set<LoopPreset>(['scanline', 'shimmer', 'holo', 'light-sweep', 'glass-reflection']);
 
 export function scale(step: AnimStep, prefs: MotionPrefs): { duration: number; delay: number; k: number } {
   const speed = prefs.speed > 0 ? prefs.speed : 1;

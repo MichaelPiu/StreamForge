@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Type } from 'typebox';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { Layer, OverlayDoc, OverlayMode, OverlayServerMessage, OverlayState } from '@streamforge/shared';
+import { v020Losses, type Layer, type OverlayDoc, type OverlayMode, type OverlayServerMessage, type OverlayState } from '@streamforge/shared';
 import { buildTemplate, templateList } from '@streamforge/overlay-runtime/templates';
 import { buildFrameHtml, frameCsp } from '@streamforge/overlay-runtime/custom-frame';
 import type { AppContext } from '../../app-context.ts';
@@ -338,6 +338,24 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
       const copy = createOverlay(`${o.name} (copia)`.slice(0, 80), info?.mode ?? 'events', info?.doc ?? null, info?.templateId ?? null, info?.packageId ?? null);
       return reply.code(201).send({ id: copy.id });
     });
+    /** M5: controlli dal vivo di un overlay (salta l'alert in corso; pulsanti dei widget StreamElements). */
+    app.post('/api/v1/studio/overlays/:id/control', { preHandler: guards.mutate, config: { rateLimit: { max: 60, timeWindow: '1 minute' } }, schema: { params: Id, body: Type.Object({ op: Type.Union([Type.Literal('skip'), Type.Literal('widget-button')]), layerId: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9_-]{1,40}$' })), field: Type.Optional(Type.String({ pattern: '^[A-Za-z_][\\w-]{0,63}$' })) }, { additionalProperties: false }) } }, async (req) => {
+      const { id } = req.params as { id: string };
+      if (!service.get(id)) throw new HttpError(404, 'not_found', 'Overlay non trovato');
+      const b = req.body as { op: 'skip' | 'widget-button'; layerId?: string; field?: string };
+      let control: { op: 'skip' } | { op: 'widget-button'; layerId: string; field: string } = { op: 'skip' };
+      if (b.op === 'widget-button') {
+        const l = findLayer(store.docInfo(id)?.doc ?? null, b.layerId ?? '');
+        const f = l?.custom?.fields?.[b.field ?? ''];
+        // Solo i campi "button" dichiarati dal widget: nessun messaggio arbitrario verso il codice importato.
+        if (!l || !f || f.type !== 'button') throw new HttpError(404, 'not_found', 'Pulsante del widget non trovato');
+        control = { op: 'widget-button', layerId: l.id, field: b.field! };
+      }
+      const eventId = `ctl-${randomToken(9)}`;
+      const payload = { eventId, type: 'sf.control' as const, control };
+      const { seq } = service.enqueue(id, payload);
+      return { delivered: gateway.push(id, seq, payload) };
+    });
     /** Test di un singolo overlay: l'alert arriva solo a questo overlay, senza scrivere nell'event log. */
     app.post('/api/v1/studio/overlays/:id/test', { preHandler: guards.mutate, config: { rateLimit: { max: 60, timeWindow: '1 minute' } }, schema: { params: Id, body: Type.Object({ type: Type.String({ pattern: '^[a-z_]{1,30}$' }), displayName: Type.Optional(Type.String({ maxLength: 64 })), amount: Type.Optional(Type.Number({ minimum: 0, maximum: 1_000_000 })), currency: Type.Optional(Type.String({ pattern: '^[A-Z]{3}$' })), message: Type.Optional(Type.String({ maxLength: 500 })), extra: Type.Optional(Type.Record(Type.String({ maxLength: 30 }), Type.Union([Type.String({ maxLength: 120 }), Type.Number(), Type.Boolean()]))) }, { additionalProperties: false }) } }, async (req) => {
       const { id } = req.params as { id: string };
@@ -464,17 +482,27 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
     });
 
     // --- Esportazione ---------------------------------------------------------------
-    app.post('/api/v1/studio/export', { preHandler: guards.mutate, schema: { body: Type.Object({ overlayIds: Type.Array(Type.String({ maxLength: 40 }), { minItems: 1, maxItems: 200 }), name: Type.String({ minLength: 1, maxLength: 100 }), author: Type.String({ maxLength: 100 }), license: Type.String({ minLength: 1, maxLength: 100 }), version: Type.String({ pattern: '^\\d+\\.\\d+\\.\\d+$' }), description: Type.Optional(Type.String({ maxLength: 2000 })) }, { additionalProperties: false }) } }, async (req, reply) => {
-      const b = req.body as { overlayIds: string[]; name: string; author: string; license: string; version: string; description?: string };
-      const items = b.overlayIds.map((id) => {
+    const exportItems = (ids: string[]) =>
+      ids.map((id) => {
         const o = service.get(id);
         const info = store.docInfo(id);
         if (!o || !info?.doc) throw new HttpError(400, 'invalid_input', `Overlay senza documento esportabile: ${id}`);
         return { name: o.name, mode: info.mode, templateId: info.templateId, doc: info.doc };
       });
-      const zip = exportSf(store, items, { ...b, description: b.description ?? '', appVersion: ctx.config.version });
+    // M5 (C2): cosa perderebbe la 0.2.0 importando questi overlay. Nessuna perdita silenziosa.
+    app.post('/api/v1/studio/export/check', { preHandler: guards.mutate, schema: { body: Type.Object({ overlayIds: Type.Array(Type.String({ maxLength: 40 }), { minItems: 1, maxItems: 200 }) }, { additionalProperties: false }) } }, async (req) => {
+      const items = exportItems((req.body as { overlayIds: string[] }).overlayIds);
+      return { losses: v020Losses(items.map((i) => i.doc)) };
+    });
+    app.post('/api/v1/studio/export', { preHandler: guards.mutate, schema: { body: Type.Object({ overlayIds: Type.Array(Type.String({ maxLength: 40 }), { minItems: 1, maxItems: 200 }), name: Type.String({ minLength: 1, maxLength: 100 }), author: Type.String({ maxLength: 100 }), license: Type.String({ minLength: 1, maxLength: 100 }), version: Type.String({ pattern: '^\\d+\\.\\d+\\.\\d+$' }), description: Type.Optional(Type.String({ maxLength: 2000 })), acknowledgeLosses: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req, reply) => {
+      const b = req.body as { overlayIds: string[]; name: string; author: string; license: string; version: string; description?: string; acknowledgeLosses?: boolean };
+      const items = exportItems(b.overlayIds);
+      const losses = v020Losses(items.map((i) => i.doc));
+      // Bloccante: con funzioni che la 0.2.0 perderebbe serve la conferma esplicita (elenco nella risposta).
+      if (losses.length && !b.acknowledgeLosses) return reply.code(409).send({ statusCode: 409, error: 'compat_losses', message: 'Questi overlay usano funzioni che la 0.2.0 non conosce: conferma per esportare', losses });
+      const zip = exportSf(store, items, { ...b, description: b.description ?? '', appVersion: ctx.config.version, losses });
       const file = `${b.name.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 60) || 'overlay'}.sf-overlay`;
-      audit(req, 'overlay.export', null, { overlays: items.length, bytes: zip.length });
+      audit(req, 'overlay.export', null, { overlays: items.length, bytes: zip.length, v020Losses: losses.map((l) => l.feature) });
       return reply.header('Content-Type', 'application/zip').header('Content-Disposition', `attachment; filename="${file}"`).header('Cache-Control', 'no-store').send(zip);
     });
     app.post('/api/v1/studio/overlays/:id/export-code/:layer', { preHandler: guards.mutate, schema: { params: Type.Object({ id: Type.String({ maxLength: 40 }), layer: Type.String({ maxLength: 40 }) }) } }, async (req, reply) => {

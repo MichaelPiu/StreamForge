@@ -38,8 +38,10 @@ function metricValue(s: OverlayState, metric: string | undefined, vars: Record<s
   }
 }
 
-export function createWidget(host: HTMLElement, layer: Layer, initial: OverlayState, opts: { animate: boolean }): WidgetInstance {
+export function createWidget(host: HTMLElement, layer: Layer, initial: OverlayState, opts: { animate: boolean; mediaUrl?: (src: string) => string | null }): WidgetInstance {
   const w = layer.widget!;
+  // M5: animate "none" spegne il conteggio; il movimento ridotto lo spegne sempre (opts.animate).
+  const animate = opts.animate && w.animate !== 'none';
   const st = layer.style;
   host.style.color = st.color ?? '#fff';
   const boxed = st.fill || st.gradient;
@@ -71,13 +73,38 @@ export function createWidget(host: HTMLElement, layer: Layer, initial: OverlaySt
       wrap.append(top, bar);
       panel.append(wrap);
       let last = 0;
+      const marks = el('div', 'sf-w-goal-marks');
+      bar.append(marks);
+      let markKey = '';
       render = () => {
-        const cur = metricValue(state, w.metric, {}, w.goalVar);
-        const target = Math.max(1, w.target ?? 100);
+        // M5: obiettivo del Goal Studio (modulo Creator); senza goalId, conteggio della 0.2.0.
+        const g = w.goalId ? (state.creator?.goals.find((x) => x.id === w.goalId) ?? null) : null;
+        if (w.goalId && !g) {
+          lab.textContent = w.label ?? '';
+          val.textContent = '—';
+          fill.style.width = '0%';
+          marks.replaceChildren();
+          return;
+        }
+        const cur = g ? g.value : metricValue(state, w.metric, {}, w.goalVar);
+        const target = Math.max(1, g ? g.target : (w.target ?? 100));
+        if (g && !w.label) lab.textContent = g.name;
         const pct = Math.min(100, (cur / target) * 100);
         fill.style.width = `${pct}%`;
-        const fmt = (n: number) => (w.metric === 'donations' ? `${Math.round(n)} / ${target}` : `${Math.round(n)} / ${target}`);
-        if (opts.animate && cur !== last) countTo(val, last, cur, 1200, fmt);
+        const key = g ? `${target}:${g.milestones.join(',')}:${g.milestonesHit.join(',')}` : '';
+        if (key !== markKey) {
+          markKey = key;
+          marks.replaceChildren(
+            ...(g?.milestones ?? []).map((m) => {
+              const t = el('i', g!.milestonesHit.includes(m) ? 'sf-w-goal-mark sf-hit' : 'sf-w-goal-mark');
+              t.style.left = `${Math.min(100, (m / target) * 100)}%`;
+              return t;
+            }),
+          );
+        }
+        const money = (g?.metric ?? w.metric) === 'donations';
+        const fmt = (n: number) => (money ? `${Math.round(n * 100) / 100} / ${target}` : `${Math.round(n)} / ${target}`);
+        if (animate && cur !== last) countTo(val, last, cur, 1200, fmt);
         else val.textContent = fmt(cur);
         last = cur;
       };
@@ -170,15 +197,105 @@ export function createWidget(host: HTMLElement, layer: Layer, initial: OverlaySt
       timers.push(setInterval(tick, 5000));
       break;
     }
-    case 'now-playing':
     case 'counter': {
       const c = el('div', 'sf-w-np');
       panel.append(c);
+      const v = el('span', 'sf-fade-swap');
+      if (w.label) c.append(el('small', '', w.label));
+      c.append(v);
+      let last: number | null = null;
       render = () => {
-        c.replaceChildren();
-        if (w.label) c.append(el('small', '', w.label));
-        const v = state.vars[w.variable ?? (w.type === 'counter' ? 'counter' : 'nowPlaying')] ?? '—';
-        c.append(el('span', 'sf-fade-swap', v));
+        const raw = state.vars[w.variable ?? 'counter'] ?? '—';
+        const num = /^-?\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw) : null;
+        // M5: i valori numerici contano fino al nuovo valore (animated counters).
+        if (num !== null && last !== null && animate && num !== last) countTo(v, last, num, 900, (x) => String(Math.round(x)));
+        else v.textContent = raw;
+        last = num;
+      };
+      break;
+    }
+    case 'now-playing': {
+      const c = el('div', 'sf-w-np sf-w-nowp');
+      panel.append(c);
+      const cover = el('img', 'sf-w-cover');
+      cover.alt = '';
+      const text = el('div', 'sf-w-np-text');
+      const lab = w.label ? el('small', '', w.label) : null;
+      const title = el('span', 'sf-fade-swap');
+      const artist = el('span', 'sf-w-meta');
+      const bar = el('div', 'sf-w-np-bar');
+      const prog = el('div', 'sf-w-np-prog');
+      bar.append(prog);
+      if (lab) text.append(lab);
+      text.append(title, artist, bar);
+      c.append(cover, text);
+      let key = '';
+      const tick = () => {
+        const np = state.creator?.nowPlaying;
+        if (!np || !np.durationSec) return;
+        const p = Math.min(1, Math.max(0, (Date.now() - Date.parse(np.startedAt)) / (np.durationSec * 1000)));
+        prog.style.width = `${p * 100}%`;
+      };
+      render = () => {
+        const np = state.creator?.nowPlaying ?? null;
+        // Senza modulo Creator: la variabile globale, come nella 0.2.0.
+        const k = np ? `${np.title}|${np.artist}|${np.cover}|${np.startedAt}` : `v:${state.vars[w.variable ?? 'nowPlaying'] ?? ''}`;
+        if (k === key) return;
+        key = k;
+        title.textContent = np ? np.title : (state.vars[w.variable ?? 'nowPlaying'] ?? '—');
+        artist.textContent = np?.artist ?? '';
+        artist.style.display = np?.artist ? '' : 'none';
+        const url = np?.cover && opts.mediaUrl ? opts.mediaUrl(np.cover) : null;
+        if (url) cover.src = url;
+        else cover.removeAttribute('src');
+        cover.style.display = url ? '' : 'none';
+        bar.style.display = np?.durationSec ? '' : 'none';
+        tick();
+      };
+      timers.push(setInterval(tick, 1000));
+      break;
+    }
+    case 'top-supporters': {
+      const list = el('div', 'sf-w-list');
+      panel.append(list);
+      let key = '';
+      render = () => {
+        const entry = state.creator?.supporters.find((x) => x.period === (w.period ?? 'stream'));
+        const top = (entry?.list ?? []).slice(0, max);
+        const k = JSON.stringify(top);
+        if (k === key) return;
+        key = k;
+        list.replaceChildren();
+        const t = title();
+        if (t) list.append(t);
+        if (!top.length) list.append(el('div', 'sf-w-row', '—'));
+        top.forEach((p, i) => {
+          const line = el('div', 'sf-w-row');
+          const score = el('span', 'sf-w-meta', String(p.score));
+          line.append(el('span', '', ['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`), el('span', 'sf-w-name', p.displayName), score);
+          list.append(line);
+        });
+      };
+      break;
+    }
+    case 'social-links': {
+      const list = el('div', 'sf-w-list sf-w-links');
+      panel.append(list);
+      let key = '';
+      render = () => {
+        const links = (state.creator?.profile.links ?? []).slice(0, max);
+        const k = JSON.stringify(links);
+        if (k === key) return;
+        key = k;
+        list.replaceChildren();
+        const t = title();
+        if (t) list.append(t);
+        // Solo testo: nessun link cliccabile dentro l'overlay.
+        for (const l of links) {
+          const row = el('div', 'sf-w-row');
+          row.append(el('span', 'sf-w-name', l.label), el('span', 'sf-w-meta', l.url.replace(/^https:\/\//, '').replace(/\/$/, '')));
+          list.append(row);
+        }
       };
       break;
     }

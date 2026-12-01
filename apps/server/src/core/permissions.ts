@@ -52,6 +52,7 @@ const RULES: Rule[] = [
   { prefix: '/api/v1/studio/export', read: 'content:transfer', write: 'content:transfer' },
   { prefix: '/api/v1/studio/overlays/', match: /\/export-code\//, read: 'content:transfer', write: 'content:transfer' },
   { prefix: '/api/v1/studio/overlays/', match: /\/test$/, read: 'overlays:read', write: 'events:write' },
+  { prefix: '/api/v1/studio/overlays/', match: /\/control$/, read: 'overlays:read', write: 'events:write' },
   { prefix: '/api/v1/studio/', read: 'overlays:read', write: 'overlays:write' },
   { prefix: '/api/v1/system/modules', read: 'dashboard:read', write: 'system:modules' },
   { prefix: '/api/v1/system/', read: 'system:read', write: 'system:modules' },

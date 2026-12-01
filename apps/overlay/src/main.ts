@@ -173,6 +173,10 @@ function handle(p: OverlayPayload): Promise<void> {
         return studio.playAlert(p.alert);
       }
       if (p.type === 'sf.layer' && p.layer) studio.setLayer(p.layer.name, p.layer);
+      if (p.type === 'sf.control' && p.control) {
+        if (p.control.op === 'skip') studio.skipAlert();
+        else studio.widgetButton(p.control.layerId, p.control.field);
+      }
       return Promise.resolve();
     }
     studio.feed(p);

@@ -44,7 +44,9 @@ window.StreamForge=SF;
 addEventListener('message',ev=>{const m=ev.data;if(!m||typeof m!=='object')return;
 if(m.type==='streamforge:event'){SF.emit('event',m.payload);window.__sfCompat&&window.__sfCompat.event(m.payload)}
 else if(m.type==='streamforge:state'){state=m.state;SF.state=state;SF.emit('state',state);window.__sfCompat&&window.__sfCompat.state(state)}
-else if(m.type==='streamforge:store'){window.__sfCompat&&window.__sfCompat.store(m.key,m.value)}});
+else if(m.type==='streamforge:store'){window.__sfCompat&&window.__sfCompat.store(m.key,m.value)}
+else if(m.type==='streamforge:skip'){SF.emit('skip',{});window.__sfCompat&&window.__sfCompat.skip()}
+else if(m.type==='streamforge:widget-button'&&typeof m.field==='string'){SF.emit('button',m.field);window.__sfCompat&&window.__sfCompat.button(m.field)}});
 })();`;
 
 const SE_SHIM = `(()=>{
@@ -66,7 +68,12 @@ d['follower-recent']=rec(['follow']);d['subscriber-recent']=rec(['sub','resub'],
 return d}
 function fire(name,detail){window.dispatchEvent(new CustomEvent(name,{detail}))}
 function load(){if(loaded)return;loaded=true;fire('onWidgetLoad',{fieldData,channel:{username:'streamforge',apiToken:'',id:''},session:{data:session(lastState),settings:{}},recents:lastState?lastState.recent.map(r=>({type:r.type==='follow'?'follower':r.type==='sub'||r.type==='resub'?'subscriber':r.type==='donation'?'tip':r.type==='bits'?'cheer':r.type,name:r.displayName||'',amount:r.amount?r.amount.value:0,createdAt:r.at})):[],currency:{code:'EUR',name:'Euro',symbol:'€'},overlay:{isEditorMode:false,muted:false}})}
-window.__sfCompat={state(s){lastState=s;if(!loaded)load();else fire('onSessionUpdate',{session:session(s)})},
+let counters=null;
+function counterDiff(s){const now={};for(const k in (s&&s.vars)||{})if(k.indexOf('counter.')===0)now[k.slice(8)]=Number(s.vars[k])||0;
+if(counters){for(const k in now)if(counters[k]!==now[k])fire('onEventReceived',{listener:'bot:counter',event:{counter:k,value:now[k]}})}counters=now}
+window.__sfCompat={state(s){lastState=s;counterDiff(s);if(!loaded)load();else fire('onSessionUpdate',{session:session(s)})},
+skip(){fire('onEventReceived',{listener:'event:skip',event:{}})},
+button(f){if(!fd[f]||fd[f].type!=='button')return;fire('onEventReceived',{listener:'widget-button',event:{field:f,value:fd[f].value===undefined?'':fd[f].value}})},
 store(k,v){store[k]=v;fire('onEventReceived',{listener:'kvstore:update',event:{data:{key:'customWidget.'+k,value:v}}})},
 event(p){const n=p.displayName||'';let l=null,e=null;switch(p.type){
 case 'follow':l='follower-latest';e={name:n,type:'follower'};break;

@@ -44,7 +44,8 @@ export type LoopPreset =
   | 'wobble'
   | 'spin'
   | 'liquid'
-  | 'chromatic';
+  | 'chromatic'
+  | 'glass-reflection';
 
 export interface AnimStep<P extends string = string> {
   preset: P;
@@ -135,7 +136,11 @@ export type WidgetType =
   | 'counter'
   | 'clock'
   | 'ticker'
-  | 'social-rotator';
+  | 'social-rotator'
+  /** M5, modulo Creator: classifica dei supporter. */
+  | 'top-supporters'
+  /** M5, modulo Creator: link del profilo del creator. */
+  | 'social-links';
 
 export interface WidgetConfig {
   type: WidgetType;
@@ -156,7 +161,32 @@ export interface WidgetConfig {
   intervalMs?: number;
   /** Etichette */
   label?: string;
+  /** M5: obiettivo del Goal Studio (modulo Creator). Senza, il widget conta dalla live come nella 0.2.0. */
+  goalId?: string;
+  /** M5: animazione del numero (goal, counter, top-supporters). Assente = count-up (comportamento 0.2.0 del goal). */
+  animate?: 'count-up' | 'none';
+  /** M5: periodo della classifica dei supporter. */
+  period?: 'stream' | 'week' | 'month' | 'all';
 }
+
+/**
+ * M5: fotogramma chiave di un livello. `at` è in millisecondi dalla comparsa del livello. I valori sono
+ * relativi alla posizione e alla rotazione del livello (x/y in pixel, rotazione in gradi, scala e
+ * opacità come moltiplicatori). Un valore assente si ricava dai fotogrammi vicini.
+ */
+export interface Keyframe {
+  at: number;
+  x?: number;
+  y?: number;
+  scale?: number;
+  rotation?: number;
+  opacity?: number;
+  /** Andamento verso il fotogramma successivo (linear, ease*, cubic-bezier(…), steps(n)). */
+  easing?: string;
+}
+
+export const KEYFRAME_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity'] as const;
+export const MAX_KEYFRAMES = 32;
 
 export interface CustomCode {
   html: string;
@@ -200,6 +230,10 @@ export interface Layer {
   muted?: boolean;
   children?: Layer[];
   widget?: WidgetConfig;
+  /** M5: animazione a fotogrammi chiave (timeline dell'editor). */
+  keyframes?: Keyframe[];
+  /** M5: ripete i fotogrammi chiave finché il livello è visibile. */
+  keyframesLoop?: boolean;
   custom?: CustomCode;
   particles?: { count: number; color: string; shape: 'dot' | 'spark' | 'square' | 'heart' | 'star'; speed: number; direction: 'up' | 'down' | 'burst' | 'drift'; size: number };
 }
@@ -344,7 +378,7 @@ export const CATEGORY_LABELS: Record<TemplateCategory, string> = {
 };
 
 export const ENTER_PRESETS: AnimPreset[] = ['none', 'fade', 'slide-up', 'slide-down', 'slide-left', 'slide-right', 'zoom', 'spring-pop', 'elastic', 'flip-3d', 'tilt-3d', 'glitch', 'rgb-split', 'chromatic', 'blur-in', 'liquid', 'reveal-cinematic', 'reveal-wipe', 'typewriter', 'morph', 'light-sweep', 'drop-bounce'];
-export const LOOP_PRESETS: LoopPreset[] = ['none', 'float', 'pulse', 'neon-pulse', 'glitch', 'scanline', 'shimmer', 'holo', 'light-sweep', 'rgb-cycle', 'breathe', 'wobble', 'spin', 'liquid', 'chromatic'];
+export const LOOP_PRESETS: LoopPreset[] = ['none', 'float', 'pulse', 'neon-pulse', 'glitch', 'scanline', 'shimmer', 'holo', 'light-sweep', 'rgb-cycle', 'breathe', 'wobble', 'spin', 'liquid', 'chromatic', 'glass-reflection'];
 
 /** Stato calcolato dal server e inviato agli overlay (obiettivi, ultimi eventi, classifiche, variabili). */
 export interface OverlayState {

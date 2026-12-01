@@ -1,4 +1,4 @@
-import { ENTER_PRESETS, LOOP_PRESETS, type Layer, type OverlayDoc } from '@streamforge/shared';
+import { ENTER_PRESETS, LOOP_PRESETS, MAX_KEYFRAMES, type Keyframe, type Layer, type OverlayDoc } from '@streamforge/shared';
 import { sanitizeSvg } from '../../core/content.ts';
 
 /**
@@ -11,7 +11,7 @@ export class DocError extends Error {}
 
 const MAX_LAYERS = 400;
 const KINDS = new Set(['text', 'image', 'video', 'audio', 'shape', 'svg', 'group', 'widget', 'custom', 'particles']);
-const WIDGETS = new Set(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator']);
+const WIDGETS = new Set(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links']);
 const SHAPES = new Set(['rect', 'ellipse', 'hexagon', 'diamond', 'parallelogram', 'chevron', 'blob']);
 const MASKS = new Set(['none', 'ellipse', 'hexagon', 'diamond', 'fade-x', 'fade-y', 'rounded']);
 const ENTER = new Set<string>(ENTER_PRESETS);
@@ -104,6 +104,28 @@ function strList(v: unknown, max: number, len: number): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max).map((x) => x.slice(0, len)) : [];
 }
 
+/** Andamenti ammessi per i fotogrammi chiave: elenco chiuso, nessun testo CSS libero. */
+const EASING_RE = /^(linear|ease|ease-in|ease-out|ease-in-out|step-start|step-end|cubic-bezier\((\s*-?\d*\.?\d+\s*,){3}\s*-?\d*\.?\d+\s*\)|steps\(\s*\d{1,3}\s*(,\s*(start|end|jump-none|jump-both|jump-start|jump-end))?\s*\))$/;
+
+/** Fotogrammi chiave (M5): numeri limitati, ordinati per tempo, al massimo MAX_KEYFRAMES. */
+export function keyframes(v: unknown[]): Keyframe[] {
+  const out: Keyframe[] = [];
+  for (const k of v.slice(0, MAX_KEYFRAMES)) {
+    if (!isObj(k) || typeof k.at !== 'number' || !Number.isFinite(k.at)) continue;
+    const f: Keyframe = { at: Math.round(n(k.at, 0, 0, 60_000)) };
+    if (typeof k.x === 'number') f.x = n(k.x, 0, -10_000, 10_000);
+    if (typeof k.y === 'number') f.y = n(k.y, 0, -10_000, 10_000);
+    if (typeof k.scale === 'number') f.scale = n(k.scale, 1, 0, 20);
+    if (typeof k.rotation === 'number') f.rotation = n(k.rotation, 0, -3600, 3600);
+    if (typeof k.opacity === 'number') f.opacity = n(k.opacity, 1, 0, 1);
+    if (typeof k.easing === 'string' && EASING_RE.test(k.easing.trim())) f.easing = k.easing.trim();
+    out.push(f);
+  }
+  out.sort((a, b) => a.at - b.at);
+  // Un solo fotogramma per istante.
+  return out.filter((f, i) => i === 0 || f.at !== out[i - 1]!.at);
+}
+
 function layer(v: unknown, count: { n: number }, depth: number): Layer | null {
   if (!isObj(v)) return null;
   if (++count.n > MAX_LAYERS) throw new DocError(`Troppi livelli (massimo ${MAX_LAYERS})`);
@@ -154,8 +176,13 @@ function layer(v: unknown, count: { n: number }, depth: number): Layer | null {
       ...(Array.isArray(w.items) ? { items: strList(w.items, 20, 200) } : {}),
       ...(typeof w.intervalMs === 'number' ? { intervalMs: n(w.intervalMs, 5000, 1000, 120_000) } : {}),
       ...(typeof w.label === 'string' ? { label: w.label.slice(0, 80) } : {}),
+      ...(typeof w.goalId === 'string' && /^[0-9A-Za-z_-]{1,40}$/.test(w.goalId) ? { goalId: w.goalId } : {}),
+      ...(w.animate === 'none' || w.animate === 'count-up' ? { animate: w.animate } : {}),
+      ...(typeof w.period === 'string' && ['stream', 'week', 'month', 'all'].includes(w.period) ? { period: w.period as 'stream' } : {}),
     };
   }
+  if (Array.isArray(v.keyframes) && v.keyframes.length) l.keyframes = keyframes(v.keyframes);
+  if (l.keyframes?.length && v.keyframesLoop === true) l.keyframesLoop = true;
   if (kind === 'particles' && isObj(v.particles)) {
     const p = v.particles;
     l.particles = {

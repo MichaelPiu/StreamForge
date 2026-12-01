@@ -8,6 +8,7 @@ import type { TraceEntry } from './automation.ts';
 export * from './automation-tools.ts';
 export * from './automation-graph.ts';
 export * from './overlay-doc.ts';
+export * from './overlay-compat.ts';
 export * from './effects.ts';
 export * from './modules.ts';
 export * from './moderation.ts';
@@ -109,7 +110,7 @@ export interface OverlayEventPayload {
  */
 export interface OverlayCommandPayload {
   eventId: string;
-  type: 'sf.effect' | 'sf.doc' | 'sf.layer' | 'sf.alert';
+  type: 'sf.effect' | 'sf.doc' | 'sf.layer' | 'sf.alert' | 'sf.control';
   effect?: EffectCommand;
   /** sf.doc: documento aggiornato dall'editor (l'overlay si ridisegna senza ricaricare). */
   doc?: OverlayDoc;
@@ -117,6 +118,8 @@ export interface OverlayCommandPayload {
   layer?: { name: string; visible?: boolean; text?: string };
   /** sf.alert: alert generato da un'automazione. */
   alert?: OverlayEventPayload;
+  /** sf.control (M5): salta l'alert in corso, o pulsante di un widget personalizzato (campo "button"). */
+  control?: { op: 'skip' } | { op: 'widget-button'; layerId: string; field: string };
   test?: boolean;
 }
 

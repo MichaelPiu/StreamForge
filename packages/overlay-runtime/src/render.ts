@@ -5,6 +5,7 @@ import { SAMPLE_STATE, fillText, layerMatches } from './doc.ts';
 import { startParticles, type ParticleHandle } from './particles.ts';
 import { applyStyle, applyTextGradient } from './style-utils.ts';
 import { createWidget, type WidgetInstance } from './widgets.ts';
+import { compileKeyframes } from './keyframes.ts';
 import { playSynth } from './synth.ts';
 
 /**
@@ -80,6 +81,7 @@ export class StudioRenderer {
   private nodes: Node[] = [];
   private state: OverlayState = SAMPLE_STATE;
   private queue: Promise<void> = Promise.resolve();
+  private skipCurrent: (() => void) | null = null;
   private destroyed = false;
   private resizeObs: ResizeObserver | null = null;
   private prefs: MotionPrefs = { reduced: false, effects: true, intensity: 1, speed: 1 };
@@ -184,6 +186,23 @@ export class StudioRenderer {
     this.postToFrames({ type: 'streamforge:event', payload: e });
   }
 
+  /** M5: salta l'alert in corso (i widget StreamElements ricevono "event:skip"). */
+  skipAlert(): void {
+    this.skipCurrent?.();
+    this.postToFrames({ type: 'streamforge:skip' });
+  }
+
+  /** M5: pulsante di un campo "button" di un widget personalizzato: solo all'iframe di quel livello. */
+  widgetButton(layerId: string, field: string): void {
+    const each = (ns: Node[]) => {
+      for (const n of ns) {
+        if (n.layer.id === layerId) n.frame?.contentWindow?.postMessage({ type: 'streamforge:widget-button', field }, '*');
+        each(n.children);
+      }
+    };
+    each(this.nodes);
+  }
+
   postToFrames(msg: unknown): void {
     const each = (ns: Node[]) => {
       for (const n of ns) {
@@ -208,7 +227,14 @@ export class StudioRenderer {
     this.o.onAlertStart?.(e);
     if (this.doc.alertSound && (this.o.audio?.() ?? true)) this.playSound(this.doc.alertSound, (this.doc.alertVolume ?? 80) / 100);
     for (const n of targets) this.show(n, e);
-    await new Promise((r) => setTimeout(r, Math.max(1000, this.doc!.alertDurationMs)));
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, Math.max(1000, this.doc!.alertDurationMs));
+      this.skipCurrent = () => {
+        clearTimeout(t);
+        r();
+      };
+    });
+    this.skipCurrent = null;
     await Promise.all(targets.map((n) => this.hide(n)));
   }
 
@@ -362,7 +388,7 @@ export class StudioRenderer {
   private prepare(n: Node, e: OverlayEventPayload | null): void {
     const l = n.layer;
     if (l.kind === 'text') this.fillTextNode(n, e);
-    if (l.kind === 'widget' && !n.widget && l.widget) n.widget = createWidget(n.content, l, this.state, { animate: !this.o.staticPreview });
+    if (l.kind === 'widget' && !n.widget && l.widget) n.widget = createWidget(n.content, l, this.state, { animate: !this.o.staticPreview && !this.prefs.reduced, mediaUrl: this.o.mediaUrl });
     if (l.kind === 'particles' && l.particles && !n.particles && !this.prefs.reduced && this.prefs.effects && !this.o.staticPreview) n.particles = startParticles(n.content, l.particles, l.w, l.h);
     if (l.kind === 'particles' && this.o.staticPreview && l.particles && !n.particles) {
       // Miniatura: un fotogramma statico di particelle.
@@ -427,7 +453,16 @@ export class StudioRenderer {
       if (frames.length) n.anims.push(target.animate(frames, { duration, delay, easing: enter.easing ?? EASE.out, fill: 'backwards' }));
     }
     this.startLoop(n, delay + duration);
+    this.startKeyframes(n);
     void e;
+  }
+
+  /** Fotogrammi chiave (M5) sull'elemento del livello; mai con movimento ridotto. */
+  private startKeyframes(n: Node): void {
+    if (this.prefs.reduced || !n.layer.keyframes?.length) return;
+    const c = compileKeyframes(n.layer, this.prefs.speed);
+    if (!c) return;
+    n.anims.push(n.el.animate(c.frames as Keyframe[], { duration: c.duration, iterations: c.iterations, fill: 'both' }));
   }
 
   private startLoop(n: Node, after: number): void {

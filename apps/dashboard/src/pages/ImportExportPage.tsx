@@ -1,7 +1,7 @@
 import { useState, type DragEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileUp, Package, ShieldAlert, Trash2, Upload } from 'lucide-react';
-import type { AutomationBundle, OverlayDto } from '@streamforge/shared';
+import type { AutomationBundle, CompatLoss, OverlayDto } from '@streamforge/shared';
 import { api, downloadPost, saveBlob, uploadFile } from '../lib/api.ts';
 import { useLiveData } from '../lib/live-context.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader } from '../components/ui.tsx';
@@ -212,6 +212,21 @@ function Exporter() {
   const [sel, setSel] = useState<string[]>([]);
   const [meta, setMeta] = useState({ name: 'I miei overlay', author: '', license: 'Tutti i diritti riservati', version: '1.0.0', description: '' });
   const { run } = useRun();
+  // M5 (C2): prima di esportare, cosa perderebbe la 0.2.0. Con perdite serve una conferma esplicita.
+  const [losses, setLosses] = useState<CompatLoss[] | null>(null);
+  const download = async (acknowledgeLosses: boolean) => {
+    const r = await downloadPost('/api/v1/studio/export', { overlayIds: sel, ...meta, ...(acknowledgeLosses ? { acknowledgeLosses: true } : {}) });
+    saveBlob(r.blob, r.fileName);
+  };
+  const startExport = () =>
+    void run('e', async () => {
+      const c = await api.post<{ losses: CompatLoss[] }>('/api/v1/studio/export/check', { overlayIds: sel });
+      if (c.losses.length) {
+        setLosses(c.losses);
+        return;
+      }
+      await download(false);
+    }, 'Esportato');
   return (
     <Card title="Esporta overlay (.sf-overlay)" description="Un archivio portabile con documenti, risorse, codice, variabili e metadati (autore, versione, licenza). Si reimporta su qualsiasi StreamForge senza perdere impostazioni.">
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -235,11 +250,30 @@ function Exporter() {
         </Field>
       </div>
       <div className="mt-3 flex gap-2">
-        <Button variant="primary" disabled={!sel.length} onClick={() => void run('e', async () => { const r = await downloadPost('/api/v1/studio/export', { overlayIds: sel, ...meta }); saveBlob(r.blob, r.fileName); }, 'Esportato')}>
+        <Button variant="primary" disabled={!sel.length} onClick={startExport}>
           <Download className="size-4" /> Esporta selezionati
         </Button>
         <Button disabled={!exportable.length} onClick={() => setSel(exportable.map((o) => o.id))}>Seleziona tutti (collezione completa)</Button>
       </div>
+      {losses && (
+        <Modal title="Compatibilità con StreamForge 0.2.0" onClose={() => setLosses(null)}>
+          <p className="text-sm">Il pacchetto si importa anche nella 0.2.0, ma queste funzioni della 0.3.0 lì non esistono e andrebbero perse. Nella 0.3.0 il pacchetto resta identico.</p>
+          <ul className="mt-3 space-y-2 text-sm">
+            {losses.map((l) => (
+              <li key={l.feature}>
+                <strong>{l.label}</strong>
+                <div className="text-xs text-faint">Livelli: {l.layers.join(', ')}</div>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button onClick={() => setLosses(null)}>Annulla</Button>
+            <Button variant="primary" onClick={() => void run('e', async () => { await download(true); setLosses(null); }, 'Esportato')}>
+              <Download className="size-4" /> Esporta comunque
+            </Button>
+          </div>
+        </Modal>
+      )}
       <p className="mt-3 text-xs text-faint">Il backup completo dell’installazione (overlay, risorse, automazioni, impostazioni, cifrato) si scarica da Sicurezza dati → Scarica backup.</p>
     </Card>
   );

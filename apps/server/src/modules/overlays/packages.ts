@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Layer, OverlayDoc, OverlayMode } from '@streamforge/shared';
+import type { CompatLoss, Layer, OverlayDoc, OverlayMode } from '@streamforge/shared';
 import { DEFAULT_ZIP_LIMITS, ZipError, readZip, writeZip, type ZipEntry } from '../../core/zip.ts';
 import { ContentError, classify, extOf, hostsOf, sanitizeSvg, scanCode, type CodeFinding } from '../../core/content.ts';
 import { cleanDoc, docAssets, docPackages, DocError } from './doc-validate.ts';
@@ -59,6 +59,8 @@ export interface SfManifest {
   dependencies?: { fonts?: string[]; externalHosts?: string[] };
   permissions?: { network?: string[] };
   preview?: string | null;
+  /** M5: compatibilità con le versioni precedenti (informativa). */
+  compatibility?: { fullFidelityFrom: string; lossesIn020: { feature: string; label: string; layers: string[] }[] };
 }
 
 export interface ImportResult {
@@ -187,6 +189,11 @@ export function seWarnings(w: { html: string; js: string; fields: Record<string,
   if (/SE_API\.counters/.test(code)) out.push('SE_API.counters legge i contatori dalle variabili globali "counter.<nome>" di StreamForge, non dal bot di StreamElements.');
   if (/SE_API\.sanitize/.test(code)) out.push('SE_API.sanitize non applica filtri di moderazione: restituisce il messaggio così com’è.');
   if (/apiToken|kvstore|api\.streamelements\.com/.test(code)) out.push('Il widget chiama le API di StreamElements: senza un account e un token StreamElements quelle parti non funzionano.');
+  if (/bot:counter/.test(code)) out.push('bot:counter arriva quando cambia un contatore di StreamForge (variabili "counter.<nome>"), non un contatore del bot di StreamElements.');
+  if (/event:skip/.test(code)) out.push('event:skip arriva quando premi «Salta alert» per questo overlay in StreamForge.');
+  if (/widget-button/.test(code)) out.push('widget-button: i campi di tipo "button" diventano pulsanti nel pannello del livello dello Studio.');
+  if (/delete-messages?\b/.test(code)) out.push('delete-message / delete-messages non arrivano: StreamForge non li inoltra ai widget (non supportati).');
+  if (/alertService:toggleSound/.test(code)) out.push('alertService:toggleSound non arriva: non supportato.');
   if (/onSessionUpdate/.test(code)) out.push('onSessionUpdate riceve i totali calcolati da StreamForge (follower, abbonati, donazioni, bits della sessione).');
   for (const [k, v] of Object.entries(w.fields)) {
     if (isObj(v) && typeof v.value === 'string' && /^https?:\/\//.test(v.value)) out.push(`Il campo "${k}" punta a una risorsa esterna (${new URL(v.value).host}): caricala in StreamForge e sostituiscila nella revisione.`);
@@ -412,7 +419,7 @@ export interface ExportItem {
   doc: OverlayDoc;
 }
 
-export function exportSf(store: StudioStore, items: ExportItem[], meta: { name: string; author: string; license: string; version: string; description: string; appVersion: string }): Buffer {
+export function exportSf(store: StudioStore, items: ExportItem[], meta: { name: string; author: string; license: string; version: string; description: string; appVersion: string; losses?: CompatLoss[] }): Buffer {
   const entries: ZipEntry[] = [];
   const assets: SfManifest['assets'] = [];
   const seen = new Map<string, string>();
@@ -473,6 +480,8 @@ export function exportSf(store: StudioStore, items: ExportItem[], meta: { name: 
     dependencies: { fonts: [], externalHosts: [] },
     permissions: { network: [] },
     preview: null,
+    // M5 (C2): versione minima per vederli uguali e cosa perde la 0.2.0 (che ignora questo campo).
+    ...(meta.losses?.length ? { compatibility: { fullFidelityFrom: '0.3.0', lossesIn020: meta.losses.map((l) => ({ feature: l.feature, label: l.label, layers: l.layers })) } } : {}),
   };
   entries.unshift({ path: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2)) });
   return writeZip(entries);
