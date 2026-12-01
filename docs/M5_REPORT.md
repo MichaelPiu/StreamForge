@@ -1,379 +1,286 @@
 # M5 report: Overlay & Creator Tools
 
-> **Status:** **implemented, waiting for the owner's approval.** Architecture and scope approved on 2026-12-01 with conditions C1–C8 and seven extra conditions (§ 2). M6 has not started.
-> - **Final commit: `78c3254`.** CI (with the browser jobs) and the umbrelOS upgrade/rollback ran on this commit (§ 6.2, § 5). The six-way performance comparison ran on `cc8f3d7`, which has the same server code (§ 4).
->   - This report, the six-way tables and the roadmap update are in the commit after `78c3254`, which changes only documentation.
+> **Status:** **implemented and verified; waiting for the owner's approval.**
+> - Architecture and scope were approved with conditions C1–C8 and seven extra conditions (§ 3). After the progress report, the owner asked for ten closure checks; § 1 lists them with their results.
+> - **Final commit: `65bd256`.** These all ran on this commit:
+>   - CI in snapshot-compare mode, amd64 and arm64;
+>   - the six-way performance comparison, with bundle sizes;
+>   - the umbrelOS upgrade and rollback from 0.2.0, amd64 and arm64.
+>
+>   The commit after it changes documentation only.
 > - **Nothing was published:** no image, no tag, no intermediate release, no change to the Umbrel Community App Store.
 > - 0.2.0 stays the rollback point. R1–R5 and the unverified M3/M4 integrations stay open.
-> - **Every C7 target is met on CI and on the Mac** (§ 4.3). One secondary idle-RAM reading on arm64 is +0.7 MB, above the +0.5 MB target. It is within the runner's noise, but I have not changed the target: I report it and ask you (**Q1**).
-> - **A 0.2.0 bug was found and fixed** by the new browser tests: custom widgets did not receive state updates after they loaded (D-54, § 3).
-> - **Contest deferred** (C5, D-51): it needs state that polls and giveaways don't have.
+> - **Every C7 target is met on the final commit,** on both architectures (§ 4.4). The +0.7 MB arm64 reading in the previous report (run on `cc8f3d7`) is **+0.4 MB** on the final commit; that earlier question is withdrawn.
+> - **Found and fixed during verification:**
+>   - a 0.2.0 bug: custom widgets got no state updates after they loaded (D-54);
+>   - a missing audit entry when Now Playing was set by an M2 automation (D-55).
+> - **Contest deferred** (C5, D-51). **M6 has not started.**
 
-Every result below says what kind of evidence it is:
+Every result says what kind of evidence it is:
 
 | Label | Meaning |
 |---|---|
-| **automatic** | test (vitest or Playwright) or script run in CI or locally against the real server |
+| **automatic** | test (vitest or Playwright) or script, run in CI or locally against the real server |
 | **simulated** | with simulated platform events or a fake client (no real Twitch, YouTube, OBS or music tool) |
 | **real** | on the real system it names: umbrelOS in a container, real processes, a real Chromium |
 | **manual** | done by me in the browser on the local development instance |
 | **not done** | not run; who runs it and how |
 
-**No real platform API was called in M5.** M5 itself calls no external API. Follows, subs, bits, donations and Super Chats in the tests are events published on the Event Bus the way the Twitch and YouTube adapters publish them. **Nothing was rendered in a real OBS.** The browser tests run in Chromium, not in OBS's CEF.
+**No real platform API was called in M5,** and M5 itself calls none. Twitch and YouTube events in the tests are published on the Event Bus the way the adapters publish them. **Nothing was rendered in a real OBS:** the browser tests use Chromium, not OBS's CEF.
 
-## 1. What M5 adds
+## 1. Closure checks requested by the owner
 
-Analysis, scope, design, targets and test plan: [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md). Decisions D-46…D-54 in [DECISIONS.md](DECISIONS.md).
+| # | Request | Result | Evidence |
+|---|---|---|---|
+| 1 | **K2 keyframes** combined with enter and loop animations, base rotation, loop, compatibility warning; an interrupted export shows no success message | ✅ Browser test: one layer with keyframes, `slide-up` enter, `float` loop, base rotation 15° and keyframe loop.<ul><li>Keyframes animate the **outer layer element**: infinite, and the first frame contains `rotate(15deg)`.</li><li>Enter and loop animate the **inner content**. The loop starts after the enter (delay 800 ms = 100 + 700) while the keyframes keep running.</li><li>The two never animate the same element, and the layer really moves.</li><li>With reduced motion only the short opacity fade remains.</li></ul>vitest: the same layer through **0.2.0's own validator** loses only the keyframes (declared); enter, loop and rotation stay identical.<br>**Dashboard, end-to-end:**<ul><li>"Annulla" in the compatibility dialog: **no export request, no download, no "Esportato"**;</li><li>"Esporta comunque": one download and one "Esportato";</li><li>if the server refuses with 409, the error is shown, with no file and no "Esportato".</li></ul>Also checked by hand in the browser | automatic (Chromium, amd64 and arm64; dashboard against the real compiled server); manual |
+| 2 | **Custom widgets:** keep the test that found the renderer bug; prove that updates reach an **already loaded** iframe | ✅ The `bot:counter` test that failed on `cc8f3d7` is unchanged and passes. New browser test:<ul><li>a native widget (`StreamForge.on('state')`) and a StreamElements widget (`onSessionUpdate`) are loaded;</li><li>the iframe is marked; three state updates are sent 80 ms apart;</li><li>the native widget receives `1, 2, 3, 4` in order (load plus three updates), the StreamElements one gets 3 `onSessionUpdate`;</li><li>the script started once, and the mark is still on the same iframe (no reload).</li></ul> | automatic (Chromium) |
+| 3 | **`.sf-overlay` compatibility:** import, export, controlled loss in 0.2.0, always explicit and confirmed | ✅ **Every M5 field on its own** (10 cases) goes through 0.2.0's validator: each change is declared with the layer's name, and nothing undeclared changes. `animate: 'count-up'` is treated as equal to the absent field, its documented default.<br>**Server:** each of the 6 features on its own gets the check, then **409 with no file and no audit entry**, also with `acknowledgeLosses: false`. Then confirmation, a manifest that lists exactly that feature, and an identical reimport into 0.3.0.<br>Nested layers are declared with the inner layer's name. A document with no M5 feature needs no confirmation and has no compatibility section.<br>**umbrelOS:** the M5 package imports into the real 0.2.0 after rollback, with exactly the declared losses (§ 5). `/api/v1/studio/export` is the only route that produces a `.sf-overlay` | automatic; real (umbrelOS) |
+| 4 | **Six-way comparison on the final commit:** idle RAM, p99, throughput, bundle sizes split into server, dashboard and Browser Source; machines and repetitions | ✅ Run [46754072031](https://github.com/MichaelPiu/StreamForge/actions/runs/46754072031) on `65bd256`, 5 rounds per build, on an Intel Xeon 6975P-C runner (amd64) and a Neoverse-N2 runner (arm64) (§ 4) | real (processes on CI runners) |
+| 5 | **Final CI** on amd64/arm64 in **snapshot-compare** mode, with no automatic baseline update | ✅ Run [46754095458](https://github.com/MichaelPiu/StreamForge/actions/runs/46754095458), dispatched **without** `update_snapshots`: all 8 jobs green.<ul><li>The config sets `updateSnapshots: 'none'`, so a missing or different image fails and is never written.</li><li>A new CI step checks that `tests/browser/__screenshots__` is unchanged after the tests: **"41 immagini di riferimento, nessuna modificata"** on each architecture.</li><li>The baselines were generated once, in a separate run with the explicit input (46728655619), and checked by eye.</li></ul> | automatic |
+| 6 | **umbrelOS:** upgrade from 0.2.0 and rollback on both architectures; migrations, Creator data, start, behaviour after rollback | ✅ Run [46759489996](https://github.com/MichaelPiu/StreamForge/actions/runs/46759489996) on `65bd256` (§ 5) | real (umbrelOS 2.0.2 in a container) |
+| 7 | **Privacy:** 90-day default, configuration, automatic and manual deletion of supporters | ✅ <ul><li>Default 90 on a fresh install. The setting is clamped to 1–3,650 days: 0 and −5 → 1, 99,999 → 3,650, an invalid value is ignored, 365.7 → 365. Each change is audited.</li><li>**Automatic:** the **real scheduled task** (every 6 h, first run within 30 s of start), run with `Scheduler.runNow`, deletes rows 91 days old, keeps those 89 days old, and is audited as `system`.</li><li>**Manual:** per user and of everything, owner only (moderator 403), audited with the user. The deleted person disappears from every period, **including the in-memory live ranking and the overlay state**</li></ul> | automatic |
+| 8 | **Module off:** no listener, timer or background activity; sub-actions unavailable | ✅ Test with the module **on, then off** (in-process restart, as in production):<ul><li>no bus subscriber, no Scheduler task, no ledger hook, no Creator state in overlays;</li><li>every route answers 404;</li><li>the catalog lists `creator.` as unavailable;</li><li>20 events published while off write **nothing** to the Creator tables, and the data already there is kept;</li><li>the other modules' scheduled tasks are unchanged.</li></ul>A test checks that the Creator source contains no `setTimeout`, `setInterval` or `setImmediate`: its only timer is the Scheduler task. The module-off test from the default install stays | automatic |
+| 9 | **Now Playing:** manual, M2 automation and external API, with permissions and audit | ✅ <ul><li>**Dashboard:** owner and moderator can set and clear; no session → 401; audited with the user.</li><li>**M2 automation:** set and clear sub-actions, audited with the action id. **This audit was missing and has been added** (D-55); the test fails without the fix (checked).</li><li>**External API:** no key or an invalid key → 401; a key with another scope → 403, with no change and no audit; a key with `creator:now_playing` can set, clear, and is refused on invalid text (400). Audited with the key name and id.</li><li>The webhook → M2 path stays tested</li></ul> | automatic, simulated client |
+| 10 | **Documentation:** this report, D-46 and later, roadmap and backlog, the real checks still missing | ✅ D-46…D-55 in [DECISIONS.md](DECISIONS.md); [roadmap § 9](PLATFORM_EXPANSION_ROADMAP.md#9-backlog-di-rilascio-030); § 8 of this report | — |
+
+## 2. What M5 adds
+
+Architecture: [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md). Decisions D-46…D-55.
 
 **Nothing is duplicated.** M5 reuses:
 - the Event Bus (one durable subscriber, `creator`);
-- the Scheduler (one task, supporter retention);
+- the Scheduler (one task);
 - the M2 trigger and sub-action registry, and the M2 engine;
 - the M4 points ledger (a post-commit hook);
-- M1 capabilities and RBAC, and the audit log;
-- external API keys and the inbound webhooks;
-- the Studio overlay state and its WebSocket.
+- M1 capabilities and the audit log;
+- external API keys and webhooks;
+- the Studio overlay state.
 
-There is no new queue, scheduler, bus or engine. **No new runtime npm dependency.** `@playwright/test` is a dev dependency, and Chromium is only downloaded on the CI runner (C6).
+**No new runtime dependency.** `@playwright/test` is a development dependency; Chromium is downloaded only on the CI runner (C6).
 
-### 1.1 Creator module (`creator`: optional, **off by default**, C1, D-46)
-
-When it is off, nothing is loaded:
-- no routes (404);
-- no bus subscriber;
-- no Scheduler task;
-- no ledger hook;
-- Creator sub-actions are listed as unavailable.
-
-Its tables are created by the migration, empty. The 0.2.0 goal widget works without the module.
-
-| Part | What it does |
+| Part | Summary |
 |---|---|
-| **Goal Studio** (D-47) | **Goals:**<ul><li>metrics: followers, subs (gifts counted apart or together), bits, donations in one currency, virtual points earned (from the M4 ledger), or custom;</li><li>periods: live stream, day, week, month, all time, or custom dates;</li><li>a target, milestones, and visibility in overlays.</li></ul>**Counting:**<ul><li>incremental, one event at a time;</li><li>**idempotent:** `creator_seen` is written in the same transaction, so an event delivered twice counts once;</li><li>the baseline is a ULID id, not a time, so there is no same-millisecond race;</li><li>test events are excluded;</li><li>"Ricalcola" gives the same value as incremental counting;</li><li>survives a restart.</li></ul>**Milestones and goal reached:** once per epoch, deduplicated by the bus, also under a burst of 200 events. A reset opens a new epoch. |
-| **M2 integration** | **Triggers:** `creator_goal_progress`, `creator_goal_milestone`, `creator_goal_reached`. Progress events are emitted only if a trigger uses them.<br>**Sub-actions:** `creator.goal_get`, `goal_adjust`, `goal_reset`, `now_playing_set`, `now_playing_clear`, `top_supporters`.<br>**Recursion guard:** `__chain`, which stops after 16 steps.<br>**Adjust and reset:** audited, and they need `creator:operate`. |
-| **Top supporters** (D-48) | **Scoring:** weights per currency unit, per 100 bits, per sub and per gift. Currencies stay apart.<br>**Periods:**<ul><li>live stream: in memory, updated on every event;</li><li>7 days, 30 days and all time: from SQLite, at most once a minute.</li></ul>**Retention:** 90 days by default, configurable. Automatic deletion every 6 hours (Scheduler); manual deletion per user or of everything, audited. Not included in overlay exports. |
-| **Now Playing** (C3, D-50) | Set by hand, by a sub-action (also from an inbound webhook), or through the external API with the `creator:now_playing` scope. **No music OAuth.** Cover art only from uploaded assets. |
-| **Profile** | Display name, links (https only, no credentials in the URL), avatar from the asset library, and a schedule. Always shown as text, never HTML. |
-| **Tipping page** | **Excluded from 0.3.0** (C4). |
+| **Creator module** (C1, D-46) | Optional, **off by default**. When off, nothing is loaded (§ 1, item 8) |
+| **Goal Studio** (D-47) | **Metrics:** followers, subs and gifts, bits, donations in one currency, virtual points from the M4 ledger, custom.<br>**Periods:** live stream, day, week, month, all time, dates.<br>**Counting:** incremental and idempotent (`creator_seen` in the same transaction; ULID baseline); test events excluded; "Ricalcola" equals the incremental value; survives a restart.<br>**Milestones and goal reached:** once per epoch |
+| **M2 integration** | 3 triggers, 6 sub-actions. Recursion guard `__chain` (16 steps). Adjust, reset and Now Playing are audited; changes need `creator:operate` |
+| **Top supporters** (D-48) | Weights; currencies kept apart. The live ranking is in memory; the 7-day, 30-day and all-time rankings are recomputed at most once a minute. 90-day retention; automatic and manual deletion |
+| **Now Playing** (C3, D-50) | Dashboard, M2 sub-action (also from a webhook), external API with `creator:now_playing`. No music OAuth |
+| **Profile** | Display name, https links, avatar from the library, schedule. Always shown as text |
+| **Tipping page** | excluded (C4) |
+| **Overlay format** (C2, D-49) | `Layer.keyframes` and `keyframesLoop`; `goalId`, `animate`, `period`; new widgets `top-supporters` and `social-links`; `glass-reflection`. `formatVersion` stays 1, and `v020Losses()` declares every loss |
+| **Runtime** | Keyframes on the layer element, enter and loop on the content (D-54). Custom widgets receive every state update (D-54). The Browser Source no longer bundles the template library |
+| **Templates** | 4 new, original (41 in total) |
+| **StreamElements shim** (C8, D-53) | `widget-button`, `event:skip`, `bot:counter` (read-only). `delete-message(s)` and `toggleSound` are still unsupported and are flagged in the review |
+| **Dashboard** | Studio timeline, keyframe editor, "Creator Tools" page, export compatibility dialog, new API key scopes |
 
-### 1.2 Overlay format and runtime (C2, D-49)
+## 3. Conditions of the approval
 
-- **Keyframes on layers:** x, y, scale, rotation and opacity, with easings from a closed list, and a loop option.
-  - Compiled for the Web Animations API, on the layer's outer element (transform and opacity only, composited on the GPU).
-  - Enter and loop animations act on the inner content, so the two never overlap (D-54).
-  - Off with reduced motion.
-- **New widgets:** `top-supporters`, `social-links`. The goal widget can bind a Goal Studio goal (`goalId`) and shows milestone marks. Counters animate counting up (`animate: 'none'` turns it off). Now Playing shows the cover and the progress.
-- **New loop preset:** `glass-reflection`.
-- **Four original templates:** `podium-top-supporters`, `link-stack-social`, `vinyl-now-playing`, `kinetic-brb` (41 in total).
-- **`formatVersion` stays 1.** Nothing is lost without notice:
-  - `v020Losses()` lists every M5 feature that 0.2.0 drops;
-  - export answers 409 `compat_losses` until the user confirms;
-  - the dashboard shows the list;
-  - the package manifest records it under `compatibility`.
-- **Browser Source page:** it no longer bundles the template library: **63.96 kB, down from 105.85 kB in M4** (−40%). Creator sample data is only used in dashboard previews.
-
-### 1.3 StreamElements shim (C8, D-53)
-
-| Event | M5 |
-|---|---|
-| `widget-button` | ✅ only for fields declared `button`, only to the layer that declares them; buttons in the Studio properties panel |
-| `event:skip` | ✅ "Salta alert in OBS" in the editor |
-| `bot:counter` | ✅ read-only, from StreamForge counters (`counter.<name>`), not the StreamElements bot |
-| `delete-message(s)`, `alertService:toggleSound` | still unsupported; the import review lists them |
-
-[OVERLAY_IMPORT_EXPORT.md](OVERLAY_IMPORT_EXPORT.md) has the updated table.
-
-### 1.4 Dashboard
-
-- **Animation timeline in the Studio editor:**
-  - one track per layer, with enter, stay, exit and keyframes;
-  - drag to change the delay, the right edge to change the duration, a diamond to move a keyframe (50 ms steps, Alt = 1 ms);
-  - "Riproduci dall'inizio" with a playhead.
-- **Keyframe editor** in the properties panel.
-- **"Creator Tools" page** (`/creator`): Goal Studio, Top supporter, Now Playing, Profilo, Impostazioni.
-- **Export compatibility dialog.** I also fixed a toast that said "Esportato" when the dialog opened.
-- **New API key scopes** on the Plugins page: `creator:now_playing`, `creator:goal_adjust`.
-- **Main chunk:** 293.05 → 293.60 kB (+0.55 kB; target ±2 kB).
-
-### 1.5 Permissions
-
-| Capability | Owner | Moderator |
+| Condition | Met by | Evidence |
 |---|---|---|
-| `creator:read` | ✅ | ✅ |
-| `creator:operate` (adjust and reset goals, set Now Playing) | ✅ | ✅ |
-| `creator:write` (create and delete goals, delete supporters, profile, settings) | ✅ | ❌ |
-
-## 2. Conditions of the approval
-
-| Condition | How it was met | Evidence |
-|---|---|---|
-| **C1** Creator optional, off by default | `defaultEnabled: false`; off = nothing loaded (§ 1.1); off after the umbrelOS upgrade | automatic; real (umbrelOS) |
-| **C2** explicit keyframe compatibility, no silent loss in `.sf-overlay` | `v020Losses()`, export blocked until confirmed, manifest. **Tested against 0.2.0's own validator** (fixture taken from `v0.2.0`). On umbrelOS: the M5 package imports into 0.2.0 after rollback, with exactly the declared losses | automatic; real (umbrelOS) |
-| **C3** Now Playing manual, from automations or the external API; no music OAuth | § 1.1; test with dashboard, webhook → M2 action, API key with and without the scope (403) | automatic, simulated client |
+| **C1** optional, off | § 1, item 8 | automatic; real |
+| **C2** explicit compatibility, no silent loss | § 1, items 1 and 3 | automatic; real |
+| **C3** Now Playing manual, automation, API; no OAuth | § 1, item 9 | automatic |
 | **C4** no tipping page | not built | — |
-| **C5** contest only by reusing polls and giveaways, else deferred | **deferred** (D-51): entries with content, their moderation, and the entries → poll step need new state. **Q2** asks whether you want a thin variant | — |
-| **C6** Playwright and Chromium only in CI and development, never in the runtime image | dev dependency; `npx playwright install` only in the `browser` CI job. The Docker image is unchanged | automatic (CI) |
-| **C7** RAM ≤ +2 MB on, ≤ +0.5 MB off; p99 ≤ 1 ms per event; processing, persistence and WAL checkpoint measured separately, repeatable | § 4.3: met, with one borderline secondary reading (Q1) | real processes on CI; Mac indicative |
-| **C8** shim additions, documented and tested | § 1.3; vitest (page content) and Playwright (events received in the sandbox) | automatic |
-| **1.** supporter retention: configurable, 90 days by default, automatic and manual deletion | D-48; test with rows dated 100 and 2 days back (90-day default, then 1 day), manual deletion per user and of everything, both audited | automatic |
-| **2.** Goal Studio: idempotency, no duplicates, recovery after restart | D-47; tests: delivered twice → counted once; burst of 200; restart keeps value, epoch and seen ids. umbrelOS: goal value, milestone and epoch after the restart | automatic; real (umbrelOS) |
-| **3.** M2 integration: same engine, permissions, audit, no recursive triggers | triggers and sub-actions in the M2 registry; a trigger that adjusts its own goal stops at the chain limit; moderator test | automatic |
-| **4.** no duplicate queue, scheduler, Event Bus or engine | § 1 | code |
-| **5.** no regression on 0.2.0 and M1–M4 | all 321 M4 tests still pass, none removed; six-way comparison (§ 4.1); umbrelOS with 0.2.0, M2, M3 and M4 data (§ 5) | automatic; real |
-| **6.** automatic, simulated and real kept apart | labels in every table | — |
-| **7.** real integrations and the Mac Pro stay in the backlog | § 8; roadmap § 9 | — |
+| **C5** contest only by reuse, else deferred | **deferred** (D-51); Q1 | — |
+| **C6** Playwright/Chromium only in CI and development | development dependency; `playwright install` only in the CI `browser` job. The runtime image installs only production dependencies (`npm ci --omit=dev` in `deploy/docker/Dockerfile`), so neither Playwright nor Chromium is in it | automatic |
+| **C7** RAM +2 / +0.5 MB, p99 ≤ 1 ms, separate and repeatable measures | § 4.4 | real processes on CI |
+| **C8** shim additions documented and tested | § 1, item 2; [OVERLAY_IMPORT_EXPORT.md](OVERLAY_IMPORT_EXPORT.md) | automatic |
+| 1. supporter retention | § 1, item 7 | automatic |
+| 2. idempotency, duplicates, restart | vitest (delivered twice → counted once; burst of 200; restart); umbrelOS (goal value, milestone and epoch after restart) | automatic; real |
+| 3. M2 integration: same engine, permissions, audit, no recursion | vitest | automatic |
+| 4. no duplicate queue, scheduler, bus or engine | § 2 | code |
+| 5. no regression on 0.2.0 and M1–M4 | all earlier tests still pass, none removed; § 4; § 5 | automatic; real |
+| 6. evidence classes kept apart | labels in every table | — |
+| 7. real integrations and Mac Pro in the backlog | § 8; roadmap § 9 | — |
 
-## 3. What was checked at the end
+## 4. Performance (final commit `65bd256`)
 
-| # | Check | Result | Type |
+### 4.1 Machines and method
+
+| | amd64 | arm64 |
+|---|---|---|
+| Runner | GitHub `ubuntu-24.04` | GitHub `ubuntu-24.04-arm` |
+| CPU / RAM | Intel Xeon 6975P-C, 4 CPU, 15 GB | Arm Neoverse-N2, 4 CPU, 15 GB |
+| System / Node | Ubuntu 24.04.5, Node 26.13.1 | Ubuntu 24.04.5, Node 26.13.1 |
+
+- **Six builds on the same runner, same scripts:** 0.2.0 (`v0.2.0`), M1 (`e25fdc1`), M2 (`2ac8ce9`), M3 (`b500740`), M4 (`7b23725`), M5 (`65bd256`).
+- **Method:** **5 rounds per build**, in an order rotated each round; median shown, min–max in the tables. Creator, Community and Soundboard are off in the six-way comparison (as after an upgrade); the Creator cost is in § 4.3, also 5 rounds.
+- **Development Mac** (Apple M2 Pro, 3 rounds, indicative only, not the Mac Pro): [m5-creator-macos-arm64.md](measurements/m5-creator-macos-arm64.md).
+- **Full tables:** [amd64](measurements/m5-six-way-linux-amd64.md), [arm64](measurements/m5-six-way-linux-arm64.md). The previous run on `cc8f3d7` is kept to show how much runners vary: [amd64](measurements/m5-six-way-cc8f3d7-linux-amd64.md), [arm64](measurements/m5-six-way-cc8f3d7-linux-arm64.md).
+
+### 4.2 Server: six-way comparison
+
+| Measure (median of 5) | amd64: 0.2.0 / M4 / **M5** | arm64: 0.2.0 / M4 / **M5** | M5 vs M4 |
 |---|---|---|---|
-| 1 | Full CI on amd64 and arm64 on the final commit | ✅ `78c3254`, run [46732760762](https://github.com/MichaelPiu/StreamForge/actions/runs/46732760762): lint, typecheck, **350 tests** on Node 26.13.1 and 26.0.0. Docker amd64 and arm64 built and started, **not published**. **Browser rendering amd64 and arm64: 9 Playwright tests, compared with the committed baselines** | automatic, native runners |
-| 2 | Six-way comparison 0.2.0 / M1 / M2 / M3 / M4 / M5 | ✅ amd64 and arm64, 5 rounds. Against M4, idle RAM +0.5 / −0.3 MB; latency, bursts and automation within the runner's noise. Nothing lost or duplicated | real (processes on the CI runner) |
-| 3 | Creator benchmark (C7) | ✅ p99 per event 0.21 ms (amd64), 0.60 ms (arm64), 0.14 ms (Mac); processing, persistence and checkpoint measured separately | automatic, real SQLite; events simulated |
-| 4 | umbrelOS upgrade, restart and rollback with M5 data | ✅ amd64 and arm64, run [46732768850](https://github.com/MichaelPiu/StreamForge/actions/runs/46732768850) | real (umbrelOS 2.0.2 in a container) |
-| 5 | Browser checks | ✅ § 7 | manual |
-
-**Changes made during the verification:**
-- **0.2.0 bug fixed (`b92cfda`, D-54).** The first CI run with the browser job failed on the `bot:counter` test on both architectures. The cause was not in the test: `StudioRenderer.setState` updated the built-in widgets but never forwarded state to custom-widget frames, which only got it once, when they loaded. So `StreamForge.on('state')` and the SE `onSessionUpdate`, promised in OVERLAY_STUDIO.md, never fired live, since 0.2.0. Now every state update is posted to the frames. The test was not changed, and it passes on amd64 and arm64.
-- **Browser Source bundle.** An intermediate M5 build was +9.3 kB over M4, above my +6 kB target. The cause: the overlay app imported the package index (template library included), and the sample state could not be tree-shaken. Direct imports and a preview-only sample state brought it to −41.9 kB against M4.
-- **Supporter ranking.** A first version recomputed all periods in SQL on every overlay refresh (~8 ms with 2,000 supporters). Now the live-stream ranking is kept in memory, and the long periods are recomputed at most once a minute (§ 8, limit).
-- **Snapshot baselines** were generated by CI (`update_snapshots=true`, run 46728655619) on each architecture, checked by eye (two shown in § 7), committed in `78c3254`, and then compared in the final run.
-
-## 4. Performance
-
-### 4.1 Six-way comparison: 0.2.0, M1, M2, M3, M4, M5 (real processes on the CI runner)
-
-Workflow `perf-compare.yml`, run [46724378820](https://github.com/MichaelPiu/StreamForge/actions/runs/46724378820) on `cc8f3d7`: **✅ amd64 and ✅ arm64**.
-- **Same server code as the final commit:** `git diff cc8f3d7..78c3254` is empty for `apps/server/src`, `packages/shared/src`, `scripts` and `.github`. The commits after it change the overlay page, the dashboard, tests and docs.
-- **Builds compared:** six builds on the same runner, with the same scripts: 0.2.0 (`v0.2.0`), M1 (`e25fdc1`), M2 (`2ac8ce9`), M3 (`b500740`), M4 (`7b23725`), M5.
-- **Method:** 5 rounds, in an order rotated each round. Median shown here; min–max in the full tables.
-- **Modules:** Creator, Community and Soundboard are **off**, as after an upgrade. Their own cost is in § 4.2.
-- **Full tables:** [m5-six-way-linux-amd64.md](measurements/m5-six-way-linux-amd64.md), [m5-six-way-linux-arm64.md](measurements/m5-six-way-linux-arm64.md).
-
-| Measure (median of 5) | amd64: 0.2.0 / M4 / M5 | arm64: 0.2.0 / M4 / M5 | M5 vs M4 |
-|---|---|---|---|
-| Idle RAM, RSS (MB) | 143 / 155.7 / 156.2 | 145 / 153.0 / 152.7 | **+0.5 / −0.3 MB** |
-| Idle RAM with the action loaded (MB) | 144 / 155.4 / 155.6 | 145 / 152.6 / 153.3 | **+0.2 / +0.7 MB** |
-| Idle CPU (%) | 0.3 / 0.2 / 0.2 | 0.3 / 0.2 / 0.2 | same |
-| Latency at 20 events/s, p50 · p95 (ms) | 2.2 / 2.0 / 1.8 · 2.8 / 3.0 / 2.8 | 2.7 / 2.8 / 2.7 · 3.9 / 3.9 / 4.1 | within range |
-| Burst of 1,000: events/s | 1,919 / 1,758 / 1,800 | 671 / 638 / 644 | +2.4% / +0.9% |
-| Burst of 5,000: events/s | 2,112 / 2,085 / 2,047 | 707 / 701 / 690 | −1.8% / −1.6% |
-| Recovery of 1,000 missed events (ms) | 16 / 17 / 19 | 29 / 30 / 31 | +2 / +1 ms (ranges overlap) |
-| Automation: runs/s | 861 / 758 / 765 | 383 / 363 / 354 | +0.8% / −2.3% |
-| Automation: peak RAM under load (MB) | 170 / 197 / 198 | 186 / 195 / 193 | +0.9% / −0.8% |
+| Idle RAM, RSS (MB) | 148 / 156.0 / **156.3** | 145 / 153.1 / **153.3** | **+0.3 / +0.2 MB** |
+| Idle RAM with the action loaded (MB) | 142 / 155.1 / **155.3** | 145 / 152.5 / **152.9** | **+0.2 / +0.4 MB** |
+| Idle CPU (%) | 0.3 / 0.2 / 0.2 | 0.1 / 0.2 / 0.1 | same |
+| Latency at 20 events/s, p50 · p95 (ms) | 2.4 / 2.5 / 2.4 · 3.1 / 3.2 / 3.1 | 2.3 / 2.7 / 2.6 · 3.7 / 3.5 / 3.5 | same |
+| Burst of 1,000: events/s | 1,812 / 1,771 / 1,684 | 694 / 670 / 675 | −4.9%¹ / +0.7% |
+| Burst of 5,000: events/s | 2,091 / 1,993 / 1,992 | 734 / 705 / 721 | −0.1% / +2.3% |
+| Recovery of 1,000 missed events (ms) | 18 / 18 / 17 | 31 / 29 / 29 | same |
+| Automation: runs/s | 845 / 760 / 772 | 389 / 358 / 367 | +1.6% / +2.6% |
+| Automation: peak RAM under load (MB) | 167 / 199 / 195 | 185 / 191 / 193 | −1.9% / +1.3% |
 | Events or runs lost, failed or duplicated | none | none | — |
 
-**How I read it:**
-- **M5 with Creator off is the same as M4,** within the run-to-run spread of the runners (for example, M4's own idle RSS spans 152.4–154.7 MB on arm64).
-- **The automation gap against 0.2.0** (−11% / −7% in this run) was already there in M2–M4 and is not caused by M5 (M5 vs M4: +0.8% / −2.3%). It is larger than in the M4 run (−6% / −4%) because the 0.2.0 median is higher on this runner. It still has no isolated cause.
+¹ The ranges overlap (M4 1,640–1,814, M5 1,606–1,813). In the run on `cc8f3d7`, with the same server code for bursts, the same measure was +2.4%. Read as runner noise; no M5 code is in that path while Creator is off.
 
-### 4.2 Creator benchmark (C7)
+The automation gap against 0.2.0 (−8.6% / −5.5%) comes from M2–M4 and was already reported. M5 does not add to it.
 
-**Method:** `scripts/measure-creator.mjs`, real engine and real SQLite in WAL mode.
-- 10,000 events (follows, subs, gifts, bits, donations) from 2,000 users, one every 20 ms of simulated time, with 20 goals.
-- Each event goes through the durable subscriber: goals, milestones, supporters.
-- **Timed separately:** processing (JS), persistence (SQL plus BEGIN/COMMIT, with BEGIN/COMMIT also on its own), and an explicit WAL checkpoint at the end. Each round runs twice: with SQLite's default auto-checkpoint, and with auto-checkpoint off (benchmark only; the app is unchanged, Q4 → M8).
-- Idle: the compiled server with Creator off, then on, with the same start procedure.
-- 5 rounds on CI and 3 on the Mac; the median is reported. Raw tables are in § 4.1 (CI) and in [m5-creator-macos-arm64.md](measurements/m5-creator-macos-arm64.md) (Mac).
+### 4.3 Creator benchmark (C7: processing, persistence and WAL checkpoint separate)
 
-| Per event, ms: p50 / p99 / max | CI amd64 | CI arm64 | Mac (M2 Pro), indicative |
+`measure-creator.mjs`: 10,000 events from 2,000 users, 20 goals, real engine and SQLite in WAL mode, 5 rounds. Each round runs twice: with SQLite's default auto-checkpoint, and with auto-checkpoint off (benchmark only; the app is unchanged, Q4 → M8).
+
+| Per event, ms: p50 / p99 / max | amd64 | arm64 | Mac (indicative) |
 |---|---|---|---|
-| **Total** (default checkpoint) | 0.027 / **0.212** / 2.49 | 0.058 / **0.598** / 16.4 | 0.052 / **0.137** / 1.65 |
-| Processing | 0.005 / 0.028 / 0.57 | 0.011 / 0.055 / 0.68 | 0.006 / 0.020 / 0.37 |
-| Persistence | 0.022 / 0.169 / 2.47 | 0.047 / 0.549 / 16.4 | 0.046 / 0.105 / 1.64 |
-| of which BEGIN/COMMIT | 0.012 / 0.141 / 2.45 | 0.030 / 0.492 / 16.4 | 0.034 / 0.086 / 1.63 |
-| Events over 1 ms (of 10,000) | 58 | 59 | 33 |
-| **Total, auto-checkpoint off** | 0.032 / 0.071 / 0.65 | 0.066 / 0.138 / 0.99 | 0.073 / 0.213 / 1.03 |
-| Events over 1 ms, auto-checkpoint off | 0 | 0 | 2 |
-| Explicit checkpoint at the end: default / off (ms) | 1.3 / 80 | 6.7 / 825 | 1.2 / 3.3 |
+| **Total** | 0.027 / **0.182** / 2.31 | 0.060 / **0.406** / 13.7 | 0.052 / **0.137** / 1.65 |
+| Processing (JS) | 0.005 / 0.025 / 0.59 | 0.011 / 0.063 / 0.66 | 0.006 / 0.020 / 0.37 |
+| Persistence (SQL + BEGIN/COMMIT) | 0.022 / 0.147 / 2.30 | 0.049 / 0.341 / 13.7 | 0.046 / 0.105 / 1.64 |
+| of which BEGIN/COMMIT | 0.012 / 0.120 / 2.29 | 0.031 / 0.278 / 13.7 | 0.034 / 0.086 / 1.63 |
+| Events over 1 ms (of 10,000) | 58 | 58 | 33 |
+| Total, auto-checkpoint off | 0.032 / 0.068 / 0.65 (0 over 1 ms) | 0.070 / 0.144 / 1.07 (1 over 1 ms) | 0.073 / 0.213 / 1.03 (2) |
+| Explicit checkpoint at the end: default / off (ms) | 1.2 / 45 | 6.6 / 734 | 1.2 / 3.3 |
+| Overlay state p50 (ms): from the database / after a support event / no change | 9.6 / 0.16 / 0.07 | 12.3 / 0.17 / 0.11 | 11.1 / 0.12 / 0.09 |
+| **Idle RSS, Creator off → on (MB)** | 142.0 → 142.3 (**+0.2**) | 137.5 → 137.3 (**−0.1**) | 171.6 → 172.3 (+0.9) |
+| Module Scheduler tasks: off / on | none / `supporters-retention` | same | same |
 
-| Overlay state (p50, ms) | amd64 | arm64 | Mac |
-|---|---|---|---|
-| Everything from the database (start, or long rankings due) | 9.5 | 12.2 | 11.1 |
-| After a support event | 0.17 | 0.16 | 0.12 |
-| No change | 0.07 | 0.12 | 0.09 |
+### 4.4 C7 targets (unchanged)
 
-| Idle, compiled server (median RSS, MB) | Creator off | Creator on | Difference | Scheduler tasks of the module |
-|---|---|---|---|---|
-| CI amd64 | 142.3 | 139.9 | −2.2 (range −3.7…+2.1) | none / `supporters-retention` |
-| CI arm64 | 137.5 | 137.8 | −0.1 (range −0.7…+0.9) | none / `supporters-retention` |
-| Mac | 171.6 | 172.3 | +0.9 (range −6.6…+0.9) | none / `supporters-retention` |
-| CPU at rest | 0.2 / 0.2 / 0.3 % | same | none | |
-
-The idle RSS in this table comes from a different script than § 4.1, with its own start options. Compare the columns of one table, not values across tables.
-
-### 4.3 C7 targets
-
-| Target (approved, unchanged) | Result | Status |
+| Target | Final commit | Status |
 |---|---|---|
-| **RAM, Creator off: ≤ +0.5 MB vs M4** | six-way idle RSS: **+0.5 MB** amd64, **−0.3 MB** arm64. Second idle reading of the same run (automation benchmark, action loaded): +0.2 MB amd64, **+0.7 MB arm64** (M4 range 152.2–153.5, M5 range 152.9–154.5) | ✅ on the measure named in M5_ARCHITECTURE § 5; **⚠ the secondary reading on arm64 is over by 0.2 MB.** The Creator code is not even imported when off; the only always-loaded M5 code is the shared types and the overlay and doc-validation changes. Not attributed further. **Q1** |
-| **RAM, Creator on: ≤ +2 MB** | −2.2 (amd64), −0.1 (arm64), +0.9 (Mac) | ✅ (the difference is within noise everywhere) |
-| **p99 ≤ 1 ms per event** | 0.21 / 0.60 / 0.14 ms | ✅ |
-| Processing, persistence and WAL checkpoint measured separately, repeatable | § 4.2: three timings plus the explicit checkpoint, two checkpoint settings, 5 rounds on CI per architecture (one CI run per architecture) and 3 on the Mac | ✅ |
-| `computeState()`: no extra SQL per refresh | test: no query when nothing changed; the long rankings at most once a minute | ✅ (with the limit in § 8) |
-| No dropped frames, 1080p template with 20 animated layers, Chromium | 300 frames: p99 16.8 ms, 0 frames over 33 ms, amd64 and arm64 | ✅ in Chromium; **not in OBS** |
-| Dashboard main chunk ±2 kB | +0.55 kB | ✅ |
-| Overlay runtime ≤ +6 kB | −41.9 kB | ✅ |
+| RAM, Creator **off**: ≤ +0.5 MB vs M4 | +0.3 / +0.2 MB; second reading +0.2 / +0.4 MB | ✅ |
+| RAM, Creator **on**: ≤ +2 MB | +0.2 / −0.1 MB (Mac +0.9) | ✅ |
+| **p99 ≤ 1 ms per event** | 0.18 / 0.41 ms (Mac 0.14) | ✅ |
+| Processing, persistence and checkpoint measured separately, repeatably | § 4.3, 5 rounds per architecture, two checkpoint settings, same script in two runs | ✅ |
+| Dashboard main chunk ± 2 kB | +0.55 kB | ✅ |
+| Browser Source ≤ +6 kB | −41.90 kB | ✅ |
+| 20 animated layers at 1080p in Chromium, no dropped frames | 300 frames, p99 16.8 ms, 0 over 33 ms, amd64 and arm64 | ✅ in Chromium, **not in OBS** |
 
-**The tail above 1 ms is still the WAL checkpoint** (Q4, deferred to M8). 0.6% of events take over 1 ms, with a max of 2.5 ms (amd64) and 16.4 ms (arm64). With auto-checkpoint off in the benchmark, there are none on CI. The work moves to the explicit checkpoint, which then takes 80–825 ms because the WAL has grown, so turning it off is not a fix. Nothing was changed; this is for the M8 decision.
+**Tail above 1 ms:** 0.6% of events, with a max of 2.3 ms (amd64) and 13.7 ms (arm64), caused by the WAL checkpoint. It disappears with auto-checkpoint off, but then the explicit checkpoint takes 45–734 ms. Nothing was changed; this is for M8 (Q4).
 
-## 5. Upgrade and rollback
+### 4.5 Bundle sizes (the same builds; kB raw · gzip -9; `.map` files excluded)
 
-### 5.1 umbrelOS, both architectures (real: umbrelOS 2.0.2 in a container on native CI runners)
+| Bundle | 0.2.0 | M1 | M2 | M3 | M4 | **M5** | M5 vs M4 (raw) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Server**: `main.js` | 528.76 · 136.48 | 418.67 · 109.45 | 456.61 · 118.37 | 451.05 · 116.50 | 444.19 · 114.95 | **457.80 · 118.54** | +13.61 |
+| Server: `main.js` + modules loaded on demand | 528.76 · 136.48 | 570.40 · 151.04 | 617.88 · 162.67 | 694.19 · 186.16 | 853.15 · 229.81 | **921.76 · 248.88** | +68.61 |
+| **Dashboard**: entry JS (first load) | 600.72 · 175.65 | 293.01 · 91.13 | 290.41 · 90.14 | 291.37 · 90.37 | 293.05 · 90.91 | **293.60 · 91.05** | +0.55 |
+| Dashboard: all JS (pages on demand included) | 600.72 · 175.65 | 626.44 · 205.28 | 949.72 · 311.07 | 983.75 · 321.58 | 1,037.05 · 336.50 | **1,079.08 · 348.63** | +42.03 |
+| Dashboard: CSS | 76.92 · 22.15 | 77.01 · 22.16 | 97.50 · 25.45 | 97.89 · 25.51 | 99.18 · 25.70 | **102.89 · 26.41** | +3.71 |
+| **Browser Source**: entry JS | 108.90 · 35.09 | 109.38 · 35.23 | 105.85 · 34.02 | 105.85 · 34.02 | 105.85 · 34.02 | **63.96 · 21.44** | **−41.90** |
+| Browser Source: all JS and CSS | 123.92 · 38.28 | 124.39 · 38.42 | 120.86 · 37.21 | 120.86 · 37.21 | 120.86 · 37.21 | **79.96 · 24.88** | −40.90 |
 
-Workflow `umbrel-update.yml`, run [46732768850](https://github.com/MichaelPiu/StreamForge/actions/runs/46732768850) on `78c3254`, `from_version` 0.2.0: **✅ amd64 and ✅ arm64**.
-- **The candidate is the image built from `78c3254` inside the job,** served by a registry on the runner. Nothing was pushed to GHCR. It is labelled `0.2.0` locally only because `package.json` stays at 0.2.0; it is not the real 0.2.0.
-  - candidate amd64: `sha256:0d1b52ad65ef58be352933326b3b995f23a727673637bada356c67ba34e44adf`;
-  - candidate arm64: `sha256:8207edbf20e52b6e3e5d22a2411a76dc35b22a5707b90e0e228c86e086b1c9eb`;
-  - real 0.2.0 on GHCR, used for the rollback phases: `sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`.
-- **Starting point:** 0.2.0 installed from the public Community App Store, which was only read, never changed.
+The sizes are identical on amd64 and arm64.
 
-| Phase | amd64 | arm64 | What is checked |
+**Server `main.js` +13.6 kB:**
+- The Creator service and its routes are in chunks loaded only when the module is on (verified in the build: no Creator table or task string in `main.js`).
+- What grows in `main.js` is the always-active overlay core: doc validation for keyframes and the new widgets, `v020Losses`, and the shim in the custom-widget page.
+- Its idle cost is inside the +0.2–0.3 MB above. I set no target for the server bundle, so this is reported, not judged.
+
+## 5. Upgrade and rollback on umbrelOS (real: umbrelOS 2.0.2 in a container, native runners)
+
+Run [46759489996](https://github.com/MichaelPiu/StreamForge/actions/runs/46759489996) on `65bd256`, `from_version` 0.2.0: **✅ amd64, ✅ arm64.**
+- **The candidate is built in the job from `65bd256`** and served by a local registry; nothing was pushed to GHCR. It is labelled `0.2.0` only because `package.json` stays at 0.2.0.
+  - amd64 `sha256:5462a151bfaa880c8d311a59144a2a57d9561aa680aef37998129c0864af43a8`;
+  - arm64 `sha256:1b8cfbf366c012329347fe020213bd8e2475ca3ca485f828009cffaf21782f52`.
+- **Rollback target:** the real 0.2.0, index `sha256:9822d740…5006`. The starting 0.2.0 is installed from the public store, which was only read.
+
+| Phase | amd64 | arm64 | Checked |
 |---|---|---|---|
-| Data written with 0.2.0 | ✅ | ✅ | Actions with triggers and nested branches, a paused queue with 3 pending runs, a global variable, a counter, overlay state, points |
-| Upgrade through umbreld | ✅ 12 s | ✅ 9 s | The running image is the candidate |
-| **Migrations** | ✅ | ✅ | **8 new, none lost**: the 7 of M2–M4 plus `creator/0001_init`. Integrity ok |
-| 0.2.0, M2, M3, M4 data | ✅ | ✅ | As in M4: actions identical, pending runs complete, points identical with `SUM = balance`; M2, M3 and M4 data created and checked |
-| **M5 after the upgrade** | ✅ | ✅ | **Creator off**, tables present. Then turned on |
-| **M5 data created** | ✅ | ✅ | A goal with a milestone already passed, profile, Now Playing; an overlay with keyframes and a Top supporter widget exported (0.2.0 losses declared and confirmed) |
-| **Restart** | ✅ | ✅ | **Creator still on; goal value, milestone and epoch, profile, Now Playing and the M5 overlay present.** M2, M3 and M4 data too |
-| Rollback step 1: 0.2.0 on the migrated database | ✅ | ✅ | 0.2.0 refuses to start (ADR-033) and **doesn't touch the database** (same logical fingerprint, 103 objects, 268 rows) |
-| Rollback step 2: copy made before the migration | ✅ | ✅ | 0.2.0 starts with the same data as before the upgrade |
-| **M5 package in 0.2.0** | ✅ | ✅ | **The M5 `.sf-overlay` imports and installs into 0.2.0: 6 layers; keyframes and M5 widgets missing exactly as declared at export** (C2) |
+| 0.2.0 data | ✅ | ✅ | actions, paused queue with 3 runs, global variable, counter, overlay, points |
+| Upgrade through umbreld | ✅ 10 s | ✅ 10 s | running image = candidate |
+| **Migrations** | ✅ | ✅ | **8 new, none lost**, including `creator/0001_init`; integrity ok |
+| 0.2.0, M2, M3, M4 data | ✅ | ✅ | identical; pending runs complete; points `SUM = balance` |
+| **Creator after the upgrade** | ✅ | ✅ | **off, tables present**; then turned on |
+| **Creator data** | ✅ | ✅ | a goal with a milestone already passed, profile, Now Playing; an overlay with keyframes and a Top supporter widget, exported with the losses declared and confirmed |
+| **Start after a restart** | ✅ | ✅ | **Creator still on; goal value, milestone and epoch, profile, Now Playing and the M5 overlay present.** Smoke test through the Umbrel gateway |
+| Rollback 1: 0.2.0 on the migrated database | ✅ | ✅ | refuses to start (ADR-033); the database is unchanged (logical fingerprint, 103 objects, 268 rows) |
+| Rollback 2: the copy made before the migration | ✅ | ✅ | 0.2.0 starts with the data from before the upgrade; **M5 data is absent, as expected** |
+| **M5 package in 0.2.0** | ✅ | ✅ | **it imports and installs: 6 layers; keyframes and M5 widgets missing exactly as declared** |
 
-The same checks without umbrelOS (`upgrade-local.mjs`) passed on both architectures in the perf-compare job, and locally on the Mac.
+The same checks with local processes (`upgrade-local.mjs`) passed in the perf-compare job on both architectures.
 
-### 5.2 What a rollback does to M5 data (expected, see R1/R2)
+**On rollback, M5 data is lost:** goals, history, supporters, profile, Now Playing, settings. An M5 overlay can be carried over only through `.sf-overlay`, with the declared losses. R1/R2 are open.
 
-The rollback restores the copy made before the migration. Goals, goal history, supporters, profile, Now Playing and Creator settings are lost. The test checks this. Overlays edited after the upgrade go back to their 0.2.0 version; an M5 overlay can be carried over as an `.sf-overlay` export, with the declared losses. R1/R2 **stay open**.
-
-### 5.3 What this does not cover
-
-Real Mac Pro: **not done** (R4; the 0.2.0 hardware test is still pending). Real store update: only with the 0.3.0 release. umbrelOS: only 2.0.2 in a container.
+**Not covered:** the real Mac Pro (R4), the real store (only with 0.3.0), umbrelOS versions other than 2.0.2.
 
 ## 6. Tests and CI
 
-### 6.1 Automatic tests
+**vitest: 363 tests** (321 at M4 → 350 at the progress report → 363), green on macOS and in CI on Node 26.13.1 and 26.0.0. No test or check removed.
+- `m5-creator.test.ts`: 26 tests (+8 closure tests: module on → off, no own timers, privacy ×3, Now Playing ×3);
+- `m5-overlay.test.ts`: 15 tests (+5: each field alone, K2, nested layers, each feature through the server, no confirmation without M5 features).
 
-**vitest: 350** (321 at M4, +29), all green on macOS and in CI:
-- `m5-creator.test.ts`: 18;
-- `m5-overlay.test.ts`: 10;
-- shared: +1.
+**Playwright: 13 tests per architecture.**
 
-Updated without removing checks: `automation.test.ts` (`creator.` listed as unavailable when the module is off) and `automation-effects.test.ts` (Creator read-only sub-actions have no side effect).
-
-**Playwright: 9 tests,** in Chromium on amd64 and arm64 (`tests/browser`, CI job `browser`):
-
-| Test | What |
+| Project | Tests |
 |---|---|
-| Every template | 41 templates render with no console error and every layer present; screenshot equal to the committed baseline for that architecture |
-| Every widget type | renders with the sample state; Creator widgets show "—" without the module |
-| Profile and Now Playing text | always text, never HTML (injection attempt) |
-| Animations | every enter and loop preset starts; `glass-reflection` is an overlay layer |
-| Keyframes | on the layer element, looping, with the base rotation; off with reduced motion |
-| Count-up | counts up to the value; off with `animate: 'none'` and with reduced motion |
-| StreamElements shim | `widget-button` (only declared buttons), `event:skip`, `bot:counter` received inside the sandboxed frame |
-| Skip alert | the current alert closes before its duration |
-| Frame times | 20 animated layers at 1080p, 300 frames |
+| `render` (overlay runtime, Vite harness) | 41 templates against the baselines; every widget; text never HTML; every animation; keyframes; count-up; StreamElements shim; **K2 combined**; **already-loaded widget**; skip alert; frame times |
+| `dashboard` (compiled server and dashboard, temporary database) | **export cancelled / confirmed**; **export refused by the server (409)** |
 
-| Area (vitest) | Tests |
+| CI job (run 46754095458, `65bd256`, compare mode) | Result |
 |---|---|
-| Module off | no routes, no subscriber, no task, tables present, sub-actions unavailable, no Creator state in overlays |
-| Goal Studio | validation; counting per metric, period and currency; test events excluded; delivered twice → counted once; recount = incremental; milestones once under a burst of 200; new live resets "stream" goals; virtual points from the ledger; custom goals; restart |
-| M2 | goal reached → M2 action; recursion stops at the chain limit; moderator permissions |
-| Supporters | weights, separate currencies, periods; retention (automatic and manual) |
-| Now Playing | dashboard, webhook → M2 action, external API with and without the scope |
-| Profile | https only, no credentials, asset-only avatar |
-| Overlay state | no extra query when nothing changed |
-| Format | keyframe validation (limits, order, one per instant, closed easing list); new widgets and fields |
-| 0.2.0 compatibility | all-M5 document through **0.2.0's own validator**: no error, every difference declared; every template: no undeclared difference |
-| Export | blocked without confirmation, then identical round-trip and manifest; every template round-trips without confirmation |
-| Live controls | skip alert, widget buttons only for declared fields |
+| Lint, typecheck, test, build (Node 26.13.1) | ✅ 363 |
+| Node 26.0.0 | ✅ 363 |
+| Docker amd64 / arm64 (**not published**) | ✅ / ✅ |
+| Browser amd64 / arm64 | ✅ 13 / ✅ 13; **41 baselines unchanged** on each |
+| Performance amd64 / arm64 (informative) | ✅ / ✅ |
 
-### 6.2 CI
+Earlier runs: `cc8f3d7` browser ❌ (the D-54 bug), `b92cfda` baselines generated, `78c3254` ✅.
 
-| Job | `cc8f3d7` (run 46724396398) | `b92cfda` (run [46728655619](https://github.com/MichaelPiu/StreamForge/actions/runs/46728655619), baselines generated) | **`78c3254`** (run [46732760762](https://github.com/MichaelPiu/StreamForge/actions/runs/46732760762)) |
-|---|---|---|---|
-| Lint, typecheck, test, build (Node 26.13.1) | ✅ | ✅ | ✅ |
-| Node 26.0.0 (minimum version) | ✅ | ✅ | ✅ |
-| Docker amd64 / arm64 (**not published**) | ✅ / ✅ | ✅ / ✅ | ✅ / ✅ |
-| Browser rendering amd64 / arm64 | ❌ / ❌ (`bot:counter`: the bug fixed in `b92cfda`) | ✅ / ✅ | ✅ / ✅ against the baselines |
-| Performance amd64 / arm64 (informative) | ✅ / ✅ | ✅ / ✅ | see the run |
-
-### 6.3 Scripts and workflows
-
-- **New:**
-  - `measure-creator.mjs`: processing, persistence and checkpoint timed separately, two checkpoint settings, overlay state, idle with Creator off and on;
-  - `creator-table.mjs`.
-- **Updated:**
-  - `upgrade-check.mjs`: M5 data through upgrade and restart; the M5 package imported into 0.2.0 after rollback;
-  - `perf-compare.yml`: six-way comparison plus the Creator benchmark;
-  - `ci.yml`: `browser` job on amd64 and arm64, with an `update_snapshots` input.
-
-## 7. Checks in the browser (manual, on the local development instance)
+## 7. Manual checks (browser, local development instance)
 
 | Check | Result |
 |---|---|
-| Creator Tools page: goal created, milestone marks, adjust, reset, supporters, Now Playing, profile, settings | ✅ |
-| Studio timeline: tracks, drag of delay, duration and keyframes, playback with the playhead | ✅ |
-| Keyframe editor and live preview | ✅ |
-| Export of an M5 overlay: compatibility dialog with the list of losses | ✅ |
-| **Real Browser Source page** (`/overlay/…`) in the in-app browser: 3 looping keyframed layers, `glass-reflection`, supporters widget with "—" when empty | ✅ |
+| Creator Tools: goal, milestones, adjust, reset, supporters, Now Playing, profile, settings | ✅ |
+| Timeline: drag of delay, duration and keyframes; playback | ✅ |
+| Keyframe editor and preview | ✅ |
+| **Export of an overlay with keyframes:** the dialog lists "Fotogrammi chiave" with the layer names; **"Annulla" → 1 check request, 0 export requests, no message, the page unchanged** (repeated during the closure checks) | ✅ |
+| Real Browser Source page: looping keyframes, `glass-reflection`, empty supporters widget | ✅ |
 | **Real OBS** | **not done** |
 
-**Deviation from criterion 14 (M5_ARCHITECTURE § 8):** I looked at these pages during development but **did not save screenshots into the repository**. The visual record is the 82 CI baselines (41 templates × 2 architectures) in `tests/browser/__screenshots__/`. The manual checks were done before `b92cfda` and `78c3254`; those commits change the frame state forwarding and add baselines, not the dashboard.
+Screenshots of the manual checks are not in the repository. The visual record is the 82 baselines (41 × 2 architectures) checked in CI.
 
-## 8. Real integrations, limits and tests not run
+## 8. Real checks still missing, and limits
 
-| Item | Status | Who runs it / how |
-|---|---|---|
-| **Goals moved by real Twitch** follows, subs, gifts, bits | **not done**; simulated events only | Owner, real channel (R3) |
-| **Goals moved by real YouTube** Super Chats and memberships | **not done** | Owner (R3) |
-| **Templates, keyframes and count-up in real OBS** (CEF, frame pacing) | **not done**; Chromium only | Owner (R3) |
-| **Now Playing from a real music tool** on the PC | **not done**; simulated HTTP client | Owner, with an API key with the `creator:now_playing` scope (R3) |
-| **The owner's StreamElements widgets** | **not done** | Owner (R5 / manual) |
-| **umbrelOS on the real Mac Pro** with M5 data; `measure-creator.mjs` | **not done** | Owner (R4) |
-| **Store update** | only with the 0.3.0 release | release |
-| **Contest** | **deferred** (D-51) | Q2 |
-| Visual editor browser tests (R5) | **still open.** M5 adds the Playwright harness and overlay rendering tests, but not the editor tests R5 asks for | later |
-| Live-stream supporter period | starts at the hour the live began (hour buckets) | documented (D-48) |
-| Long rankings (7 days, 30 days, all) | up to 60 s stale in overlays; the dashboard reads them fresh | documented |
-| Long-ranking SQL on the event loop | about 10–12 ms with 2,000 supporters (§ 4.2), **at most once a minute, while Creator is on, even if no overlay shows a long ranking** | **Q3** |
-| WAL checkpoint tail | 0.6% of events over 1 ms (§ 4.3) | Q4 (M8) |
-| Chromium ≠ OBS | versions, compositor and GPU differ | documented (D-52) |
-| Correction to M5_ARCHITECTURE § 1.1 | it said the 0.2.0 goal widget had no count-up; it already counted up. M5 extends the count-up to counters and adds `animate: 'none'` | noted here |
-| K2 design | keyframes and enter/loop animations act on different elements instead of composing on the same property with an editor warning; no warning needed (D-54) | noted here |
-| Custom widgets now receive every state update | a fix (D-54), but a widget that listens to the state now gets a message per update, where before it got one at load | documented |
-| Rollback with M5 data | lost (§ 5.2); R1/R2 open | release backlog |
+**Real integrations not verified** (they stay in the backlog until the owner runs them; [roadmap § 9](PLATFORM_EXPANSION_ROADMAP.md#9-backlog-di-rilascio-030)):
+1. Goals moved by **real Twitch events** (follows, subs, gifts, bits) and **real YouTube events** (Super Chats, memberships): R3.
+2. Templates, keyframes, count-up and `glass-reflection` in **real OBS** (CEF, frame pacing): R3.
+3. **Now Playing from a real music tool** on the PC, through the external API or a webhook: R3.
+4. The owner's own **StreamElements widgets** with the new shim events: R5 / manual.
+5. **umbrelOS on the real Mac Pro**, after the pending 0.2.0 hardware test: upgrade, restart and rollback with M5 data, then `measure-creator.mjs`. R4.
+6. **Update through the Community App Store:** only with 0.3.0. R4.
 
-### 8.1 Real integrations still to verify
-
-**None of these has been tested for real:**
-1. Goals moved by real Twitch events (follows, subs, gifts, bits) and by real YouTube events (Super Chats, memberships).
-2. Templates, keyframes, count-up and `glass-reflection` in a real OBS, with frame pacing.
-3. Now Playing pushed by a real music tool through the external API or a webhook.
-4. The owner's own StreamElements widgets with the new shim events.
-5. umbrelOS on the real Mac Pro: after the pending 0.2.0 hardware test, the upgrade, restart and rollback with M5 data, then `measure-creator.mjs`.
-6. The update through the Community App Store, only with the 0.3.0 release.
+| Limit | Status |
+|---|---|
+| Contest | deferred (D-51), Q1 |
+| R5 (browser tests of the visual automation editor) | still open. M5 adds Playwright, the dashboard e2e project and the overlay tests, not the editor tests R5 asks for |
+| The live-stream ranking starts at the hour the live began | documented (D-48) |
+| Long rankings | up to 60 s stale in overlays. **About 10–12 ms of SQL on the event loop once a minute while Creator is on, even if no overlay shows them**: Q2 |
+| WAL checkpoint tail | 0.6% of events over 1 ms (§ 4.4); M8 |
+| Chromium ≠ OBS | D-52 |
+| The overlay toggles on the dashboard's Import/Export page have no accessible name of their own (found while writing the e2e test) | not changed (outside M5); in the backlog |
+| M5_ARCHITECTURE § 1.1 | it said the 0.2.0 goal widget had no count-up; it did. M5 extends count-up to counters and adds `animate: 'none'` |
+| K2 | keyframes and enter/loop animations act on different elements, so the editor warning is not needed (D-54); proven in § 1, item 1 |
 
 ## 9. Questions for the owner
 
-- **Q1: the secondary idle-RAM reading with Creator off.** On arm64 the action-loaded idle reading is +0.7 MB against M4 (target ≤ +0.5 MB). The primary reading named in the architecture is −0.3 MB on the same runner, and the ranges overlap. I have not changed the target. Do you accept this as within noise, or do you want me to investigate it before closing M5?
-- **Q2: contest.** Deferred as you asked (C5). A thin variant that needs no new engine is possible: a poll whose options are a giveaway's entrants. It would not hold entries with content (text or artwork). Keep it in the backlog, or build this variant?
-- **Q3: long rankings.** The 7-day, 30-day and all-time rankings cost about 10–12 ms on the event loop once a minute while Creator is on, even if no overlay shows them. They could be computed only when an overlay actually uses a long ranking. This is a small change, not made because M5 is closed for review. Do it now, or leave it in the backlog?
-- **Q4: approve and close M5.**
+- **Q1: contest.** Deferred as requested (C5). A thin variant would need no new engine: a poll whose options are a giveaway's entrants. It would not hold entries with content. Keep it in the backlog, or build the variant?
+- **Q2: long rankings.** Compute the 7-day, 30-day and all-time rankings only when an overlay uses them? It's a small change, not made because M5 is closed for review.
+- **Q3: approve and close M5.**
 
 ## 10. Commits
 
 | Commit | Content |
 |---|---|
 | `f0b820c` | M5 architecture |
-| `d7f9661` | Increment 1: Creator module (Goal Studio, supporters, Now Playing, profile) |
-| `50ea63a` | Increment 2: keyframes, new widgets, explicit 0.2.0 compatibility, StreamElements shim |
-| `998149d` | Increment 3: dashboard (timeline, Creator Tools, M5 widgets), four original templates |
-| `cc8f3d7` | Increment 4: browser tests (Playwright, CI only), Creator benchmark, six-way comparison, upgrade check with M5 data |
-| `efa480d` | Browser Source without the template library; Creator sample data only in previews; M5 docs |
-| `b92cfda` | Custom widgets receive state updates (0.2.0 bug); Mac Creator measurement |
-| `78c3254` | **Final commit:** browser baselines for linux-x64 and linux-arm64; D-54 |
+| `d7f9661` | Increment 1: Creator module |
+| `50ea63a` | Increment 2: keyframes, widgets, 0.2.0 compatibility, shim |
+| `998149d` | Increment 3: dashboard, four templates |
+| `cc8f3d7` | Increment 4: browser tests, Creator benchmark, six-way comparison, upgrade with M5 data |
+| `efa480d` | Browser Source without the template library |
+| `b92cfda` | Custom widgets receive state updates (0.2.0 bug) |
+| `78c3254` | Browser baselines; D-54 |
+| `c48570b` | Progress report |
+| `65bd256` | **Final commit:** closure checks (K2, widget state, compatibility per feature, privacy, module off, Now Playing audit, dashboard e2e, compare-mode guard, bundle sizes) |
 
-**I'm stopping here** and waiting for the owner's review and approval of this report. M6 does not start on its own.
+**I'm stopping here** and waiting for the owner's explicit approval. M6 does not start on its own.

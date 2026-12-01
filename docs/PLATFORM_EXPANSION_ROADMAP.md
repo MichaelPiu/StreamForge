@@ -6,7 +6,7 @@
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
 > - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
 > - **M4 approvata e chiusa** dal proprietario il 2026-12-01 ([M4_REPORT.md](M4_REPORT.md), architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md)), con le deviazioni documentate: due obiettivi prestazionali non raggiunti e accettati, funzioni della riga M4 non implementate e rimaste nel backlog (§ 9). Codice verificato: commit `7b23725`; report e misure: commit `0d08fa7`. Decisioni Q1–Q5: D-45 in [DECISIONS.md](DECISIONS.md);
-> - **M5 implementata, in attesa di approvazione** ([M5_REPORT.md](M5_REPORT.md), architettura approvata con le condizioni C1–C8 in [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md)). Codice verificato: commit `78c3254`. Obiettivi C7 raggiunti; una lettura secondaria della RAM a riposo su arm64 (+0,7 MB, obiettivo +0,5 MB) è sottoposta al proprietario (Q1). Contest rinviato (D-51). **M6 non è iniziata** e richiede l'autorizzazione del proprietario;
+> - **M5 implementata e verificata, in attesa di approvazione** ([M5_REPORT.md](M5_REPORT.md), architettura approvata con le condizioni C1–C8 in [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md)). Commit finale `65bd256`: CI in modalità confronto, confronto a sei con dimensioni dei bundle e aggiornamento/rollback su umbrelOS eseguiti su questo commit; tutti gli obiettivi C7 raggiunti. Verifiche di chiusura 1–10 richieste dal proprietario: M5_REPORT § 1. Contest rinviato (D-51). **M6 non è iniziata** e richiede l'autorizzazione del proprietario;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
@@ -331,4 +331,6 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 |---|---|
 | Contest (iscrizioni con contenuto e voto) | rinviato (C5, D-51); variante ridotta sottoposta al proprietario (M5_REPORT Q2) |
 | Pagina mance | esclusa dalla 0.3.0 (C4) |
-| Test nel browser dell'editor visuale (R5) | ancora da fare: M5 ha introdotto Playwright e i test di rendering degli overlay, non quelli dell'editor |
+| Test nel browser dell'editor visuale (R5) | ancora da fare: M5 ha introdotto Playwright, i test di rendering degli overlay e un progetto end-to-end della dashboard (esportazione), non i test dell'editor |
+| Nome accessibile degli interruttori di selezione nella pagina Import/Export | da fare (trovato durante le verifiche di M5, fuori dal perimetro) |
+| Classifiche lunghe dei supporter calcolate solo se un overlay le usa | proposta (M5_REPORT Q2) |
