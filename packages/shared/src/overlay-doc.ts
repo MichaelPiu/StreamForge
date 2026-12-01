@@ -314,7 +314,9 @@ export type TemplateCategory =
   | 'now-playing'
   | 'webcam-frame'
   | 'banner'
-  | 'custom-widget';
+  | 'custom-widget'
+  | 'top-supporters'
+  | 'social-links';
 
 export interface TemplateMeta {
   id: string;
@@ -375,6 +377,8 @@ export const CATEGORY_LABELS: Record<TemplateCategory, string> = {
   'webcam-frame': 'Webcam Frame',
   banner: 'Social / Sponsor Banner',
   'custom-widget': 'Custom Widget',
+  'top-supporters': 'Top Supporters',
+  'social-links': 'Social Links',
 };
 
 export const ENTER_PRESETS: AnimPreset[] = ['none', 'fade', 'slide-up', 'slide-down', 'slide-left', 'slide-right', 'zoom', 'spring-pop', 'elastic', 'flip-3d', 'tilt-3d', 'glitch', 'rgb-split', 'chromatic', 'blur-in', 'liquid', 'reveal-cinematic', 'reveal-wipe', 'typewriter', 'morph', 'light-sweep', 'drop-bounce'];

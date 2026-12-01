@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, Music, ShieldAlert, ShieldCheck, Sparkles, Trophy, Usb, Users, Boxes, Variable, Workflow, Zap } from 'lucide-react';
+import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, Music, ShieldAlert, ShieldCheck, Sparkles, Target, Trophy, Usb, Users, Boxes, Variable, Workflow, Zap } from 'lucide-react';
 import { MODULE_ROUTES, ROUTE_CAPABILITY, type AdminServerMessage, type AuthStatus, type DeliveryStats, type StreamEvent } from '@streamforge/shared';
 import { LiveCtx } from './lib/live-context.ts';
 import { api, onUnauthorized, setCsrf } from './lib/api.ts';
@@ -24,6 +24,7 @@ const ChatPage = page(() => import('./pages/ChatPage.tsx'), 'ChatPage');
 const ModerationPage = page(() => import('./pages/ModerationPage.tsx'), 'ModerationPage');
 const CommunityPage = page(() => import('./pages/CommunityPage.tsx'), 'CommunityPage');
 const SoundboardPage = page(() => import('./pages/SoundboardPage.tsx'), 'SoundboardPage');
+const CreatorPage = page(() => import('./pages/CreatorPage.tsx'), 'CreatorPage');
 const LibraryPage = page(() => import('./pages/LibraryPage.tsx'), 'LibraryPage');
 const EffectsPage = page(() => import('./pages/EffectsPage.tsx'), 'EffectsPage');
 const ImportExportPage = page(() => import('./pages/ImportExportPage.tsx'), 'ImportExportPage');
@@ -53,6 +54,7 @@ const ROUTES = [
   { path: '/moderation', label: 'Moderazione', icon: ShieldAlert, page: ModerationPage, section: 'Live' },
   { path: '/community', label: 'Community', icon: Trophy, page: CommunityPage, section: 'Live' },
   { path: '/soundboard', label: 'Soundboard', icon: Music, page: SoundboardPage, section: 'Live' },
+  { path: '/creator', label: 'Creator Tools', icon: Target, page: CreatorPage, section: 'Live' },
   { path: '/events', label: 'Eventi', icon: Activity, page: EventsPage, section: 'Live' },
   { path: '/integrations', label: 'Integrazioni', icon: Plug, page: IntegrationsPage, section: 'Sistema' },
   { path: '/plugins', label: 'Plugin e API', icon: Blocks, page: PluginsPage, section: 'Sistema' },
@@ -104,6 +106,7 @@ function Shell({ status }: { status: AuthStatus }) {
       else if (m.type === 'integration') void qc.invalidateQueries({ queryKey: ['integrations'] });
       else if (m.type === 'community') void qc.invalidateQueries({ queryKey: ['community'] });
       else if (m.type === 'soundboard') void qc.invalidateQueries({ queryKey: ['soundboard'] });
+      else if (m.type === 'creator') void qc.invalidateQueries({ queryKey: ['creator'] });
       else if (m.type === 'moderation') {
         void qc.invalidateQueries({ queryKey: ['moderation', m.settings ? 'overview' : 'log'] });
         if (m.entry) window.dispatchEvent(new CustomEvent('sf:moderation', { detail: m.entry }));

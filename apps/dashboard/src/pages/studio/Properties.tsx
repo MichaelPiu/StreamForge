@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ENTER_PRESETS, KNOWN_EVENT_TYPES, LOOP_PRESETS, type Gradient, type Layer, type LayerStyle, type OverlayDoc, type WidgetType } from '@streamforge/shared';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ENTER_PRESETS, KNOWN_EVENT_TYPES, LOOP_PRESETS, MAX_KEYFRAMES, type AuthStatus, type GoalDto, type Gradient, type Keyframe, type Layer, type LayerStyle, type OverlayDoc, type WidgetType } from '@streamforge/shared';
 import { api, uploadFile } from '../../lib/api.ts';
 import { Button, Field, Input, Select } from '../../components/ui.tsx';
 import { Textarea, Toggle, useRun } from '../../components/forms.tsx';
@@ -127,7 +127,49 @@ function AssetPicker({ value, cls, onChange }: { value: string | undefined; cls:
   );
 }
 
-export function Properties({ layer: l, doc, onChange, onDoc }: { layer: Layer | null; doc: OverlayDoc; onChange: (l: Layer) => void; onDoc: (d: OverlayDoc) => void }) {
+const EASINGS = ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'cubic-bezier(.45,0,.2,1)', 'cubic-bezier(.16,1,.3,1)', 'steps(4, end)'];
+
+/** Fotogrammi chiave del livello (M5): valori relativi a posizione, rotazione e opacità del livello. */
+function KeyframesEditor({ l, onChange }: { l: Layer; onChange: (l: Layer) => void }) {
+  const kfs = l.keyframes ?? [];
+  const set = (list: Keyframe[]) => onChange({ ...l, keyframes: [...list].sort((a, b) => a.at - b.at), ...(list.length ? {} : { keyframesLoop: undefined }) });
+  const patch = (i: number, p: Partial<Keyframe>) => set(kfs.map((k, j) => (j === i ? { ...k, ...p } : k)));
+  const num = (v: string): number | undefined => (v.trim() === '' ? undefined : Number(v));
+  return (
+    <div className="space-y-2">
+      <p className="text-[11px] text-faint">Tempo in ms dalla comparsa del livello. X/Y in pixel e rotazione in gradi si sommano alla posizione del livello; scala e opacità sono moltiplicatori. Un campo vuoto si ricava dai fotogrammi vicini. Con «movimento ridotto» non si animano.</p>
+      {kfs.map((k, i) => (
+        <div key={i} className="rounded-lg border border-line p-2">
+          <div className="grid grid-cols-3 gap-1.5">
+            {(['at', 'x', 'y', 'scale', 'rotation', 'opacity'] as const).map((f) => (
+              <Field key={f} label={{ at: 'ms', x: 'X', y: 'Y', scale: 'Scala', rotation: 'Rotazione', opacity: 'Opacità' }[f]}>
+                <Input type="number" step={f === 'scale' || f === 'opacity' ? 0.05 : 1} value={k[f] ?? ''} onChange={(e) => patch(i, f === 'at' ? { at: Math.max(0, Number(e.target.value) || 0) } : { [f]: num(e.target.value) })} className="h-8 text-[12px]" />
+              </Field>
+            ))}
+          </div>
+          <div className="mt-1.5 flex gap-1.5">
+            <Select value={k.easing ?? 'linear'} onChange={(e) => patch(i, { easing: e.target.value === 'linear' ? undefined : e.target.value })} className="h-8 flex-1 text-[12px]" aria-label="Andamento">
+              {EASINGS.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </Select>
+            <Button variant="ghost" onClick={() => set(kfs.filter((_, j) => j !== i))} aria-label="Elimina fotogramma">×</Button>
+          </div>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button disabled={kfs.length >= MAX_KEYFRAMES} onClick={() => set([...kfs, kfs.length ? { at: (kfs.at(-1)?.at ?? 0) + 1000 } : { at: 0 }])}>+ Fotogramma</Button>
+        {kfs.length > 0 && <Toggle checked={!!l.keyframesLoop} onChange={(keyframesLoop) => onChange({ ...l, keyframesLoop: keyframesLoop || undefined })} label="Ripeti in loop" />}
+      </div>
+    </div>
+  );
+}
+
+export function Properties({ layer: l, doc, onChange, onDoc, overlayId }: { layer: Layer | null; doc: OverlayDoc; onChange: (l: Layer) => void; onDoc: (d: OverlayDoc) => void; overlayId?: string }) {
+  const qc = useQueryClient();
+  const creatorOn = (qc.getQueryData<AuthStatus>(['auth'])?.enabledModules ?? []).includes('creator');
+  const goals = useQuery({ queryKey: ['creator'], queryFn: () => api.get<{ goals: GoalDto[] }>('/api/v1/creator'), enabled: creatorOn && l?.kind === 'widget' });
+  const { run: runCtl } = useRun();
   if (!l) return <DocProperties doc={doc} onDoc={onDoc} />;
   const s = l.style;
   const st = (patch: Partial<LayerStyle>) => onChange({ ...l, style: { ...s, ...patch } });
@@ -253,7 +295,7 @@ export function Properties({ layer: l, doc, onChange, onDoc }: { layer: Layer | 
       {l.kind === 'widget' && l.widget && (
         <Group title="Widget">
           <Select value={l.widget.type} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, type: e.target.value as WidgetType } })} className="h-8 text-[13px]" aria-label="Tipo di widget">
-            {(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator'] as const).map((x) => (
+            {(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links'] as const).map((x) => (
               <option key={x}>{x}</option>
             ))}
           </Select>
@@ -261,6 +303,17 @@ export function Properties({ layer: l, doc, onChange, onDoc }: { layer: Layer | 
             <Input value={l.widget.label ?? ''} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, label: e.target.value } })} className="h-8 text-[13px]" />
           </Field>
           {l.widget.type === 'goal' && (
+            <Field label="Obiettivo del Goal Studio" hint={creatorOn ? 'Vuoto = conteggio dall’inizio della live (come nella 0.2.0)' : 'Attiva il modulo Creator per usare gli obiettivi salvati'}>
+              <Select value={l.widget.goalId ?? ''} disabled={!creatorOn} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, goalId: e.target.value || undefined } })} className="h-8 text-[13px]" aria-label="Obiettivo del Goal Studio">
+                <option value="">— nessuno —</option>
+                {(goals.data?.goals ?? []).map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+                {l.widget.goalId && !(goals.data?.goals ?? []).some((g) => g.id === l.widget!.goalId) && <option value={l.widget.goalId}>(non disponibile)</option>}
+              </Select>
+            </Field>
+          )}
+          {l.widget.type === 'goal' && !l.widget.goalId && (
             <div className="grid grid-cols-2 gap-2">
               <Select value={l.widget.metric ?? 'follows'} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, metric: e.target.value as 'follows' } })} className="h-8 text-[13px]" aria-label="Metrica">
                 <option value="follows">Follower</option>
@@ -272,10 +325,20 @@ export function Properties({ layer: l, doc, onChange, onDoc }: { layer: Layer | 
               <Num label="Obiettivo" value={l.widget.target} onChange={(target) => onChange({ ...l, widget: { ...l.widget!, target } })} />
             </div>
           )}
-          {['recent-events', 'event-feed', 'leaderboard', 'chat'].includes(l.widget.type) && <Num label="Elementi visibili" value={l.widget.max ?? 6} min={1} max={30} onChange={(max) => onChange({ ...l, widget: { ...l.widget!, max } })} />}
+          {l.widget.type === 'top-supporters' && (
+            <Select value={l.widget.period ?? 'stream'} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, period: e.target.value as 'stream' } })} className="h-8 text-[13px]" aria-label="Periodo">
+              <option value="stream">Live corrente</option>
+              <option value="week">7 giorni</option>
+              <option value="month">30 giorni</option>
+              <option value="all">Tutto (entro la conservazione)</option>
+            </Select>
+          )}
+          {['goal', 'counter', 'top-supporters'].includes(l.widget.type) && <Toggle checked={l.widget.animate !== 'none'} onChange={(on) => onChange({ ...l, widget: { ...l.widget!, animate: on ? undefined : 'none' } })} label="Numeri animati (conteggio)" />}
+          {['top-supporters', 'social-links'].includes(l.widget.type) && !creatorOn && <p className="text-[11px] text-warn">Richiede il modulo Creator: finché è spento il widget mostra «—».</p>}
+          {['recent-events', 'event-feed', 'leaderboard', 'chat', 'top-supporters', 'social-links'].includes(l.widget.type) && <Num label="Elementi visibili" value={l.widget.max ?? 6} min={1} max={30} onChange={(max) => onChange({ ...l, widget: { ...l.widget!, max } })} />}
           {l.widget.type === 'countdown' && <Num label="Durata (s)" value={l.widget.durationSec ?? 300} onChange={(durationSec) => onChange({ ...l, widget: { ...l.widget!, durationSec } })} />}
           {['now-playing', 'counter'].includes(l.widget.type) && (
-            <Field label="Variabile globale">
+            <Field label="Variabile globale" hint={l.widget.type === 'now-playing' ? 'Con il modulo Creator attivo il widget mostra il Now Playing (titolo, artista, copertina, avanzamento); senza, questa variabile' : undefined}>
               <Input value={l.widget.variable ?? ''} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, variable: e.target.value } })} className="h-8 text-[13px]" placeholder="nowPlaying" />
             </Field>
           )}
@@ -309,6 +372,19 @@ export function Properties({ layer: l, doc, onChange, onDoc }: { layer: Layer | 
               className="font-mono text-[11px]"
             />
           </Field>
+          {overlayId && Object.entries(l.custom.fields ?? {}).some(([, f]) => f.type === 'button') && (
+            <Field label="Pulsanti del widget" hint="Inviati alle Browser Source aperte di questo overlay (salva prima le modifiche)">
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(l.custom.fields ?? {})
+                  .filter(([, f]) => f.type === 'button')
+                  .map(([k, f]) => (
+                    <Button key={k} onClick={() => void runCtl(`b${k}`, () => api.post(`/api/v1/studio/overlays/${overlayId}/control`, { op: 'widget-button', layerId: l.id, field: k }), 'Inviato')}>
+                      {f.label ?? k}
+                    </Button>
+                  ))}
+              </div>
+            </Field>
+          )}
           <Select value={l.custom.compat ?? 'none'} onChange={(e) => onChange({ ...l, custom: { ...l.custom!, compat: e.target.value as 'none' } })} className="h-8 text-[13px]" aria-label="Compatibilità">
             <option value="none">API StreamForge</option>
             <option value="streamelements">Compatibilità widget StreamElements</option>
@@ -392,6 +468,10 @@ export function Properties({ layer: l, doc, onChange, onDoc }: { layer: Layer | 
             </div>
           );
         })}
+      </Group>
+
+      <Group title="Fotogrammi chiave (timeline)" open={!!l.keyframes?.length}>
+        <KeyframesEditor l={l} onChange={onChange} />
       </Group>
 
       <Group title="Visibilità ed eventi">

@@ -130,6 +130,7 @@ export const ROUTE_CAPABILITY: Record<string, Capability> = {
   '/moderation': 'chat:read',
   '/community': 'community:read',
   '/soundboard': 'soundboard:read',
+  '/creator': 'creator:read',
   '/events': 'events:read',
   '/integrations': 'integrations:read',
   '/plugins': 'extapi:manage',

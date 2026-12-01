@@ -216,5 +216,30 @@ export const SAMPLE_STATE: OverlayState = {
     { displayName: 'LunaByte', points: 2780 },
     { displayName: 'MintLeaf', points: 1990 },
   ],
-  vars: { nowPlaying: 'Neon Horizon — Synth Trail', song: 'Neon Horizon', artist: 'Synth Trail' },
+  vars: { nowPlaying: 'Neon Horizon — Synth Trail', song: 'Neon Horizon', artist: 'Synth Trail', 'creator.name': 'Il tuo nome' },
+  // Dati d'esempio del modulo Creator (M5), solo per anteprime e miniature.
+  creator: {
+    goals: [{ id: 'sample-goal', name: 'Obiettivo follower', metric: 'follows', currency: null, target: 100, value: 64, milestones: [25, 50, 75], milestonesHit: [25, 50], reachedAt: null }],
+    supporters: (['stream', 'week', 'month', 'all'] as const).map((period) => ({
+      period,
+      list: [
+        { displayName: 'Kairo', score: 75 },
+        { displayName: 'ByteRider', score: 41 },
+        { displayName: 'PixelMage', score: 25 },
+        { displayName: 'NovaRay', score: 12 },
+      ],
+    })),
+    nowPlaying: { title: 'Neon Horizon', artist: 'Synth Trail', cover: '', durationSec: 214, startedAt: new Date(0).toISOString(), source: 'esempio' },
+    profile: {
+      displayName: 'Il tuo nome',
+      avatar: '',
+      bio: '',
+      links: [
+        { platform: 'twitch', label: 'Twitch', url: 'https://twitch.tv/tuonome' },
+        { platform: 'youtube', label: 'YouTube', url: 'https://youtube.com/@tuonome' },
+        { platform: 'discord', label: 'Discord', url: 'https://discord.gg/tuoinvito' },
+      ],
+      schedule: [],
+    },
+  },
 };

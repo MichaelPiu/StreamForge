@@ -4,7 +4,7 @@ import { Download, FileUp, Package, ShieldAlert, Trash2, Upload } from 'lucide-r
 import type { AutomationBundle, CompatLoss, OverlayDto } from '@streamforge/shared';
 import { api, downloadPost, saveBlob, uploadFile } from '../lib/api.ts';
 import { useLiveData } from '../lib/live-context.ts';
-import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader } from '../components/ui.tsx';
+import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader, useToast } from '../components/ui.tsx';
 import { Tabs, Toggle, useRun } from '../components/forms.tsx';
 
 interface Finding {
@@ -214,9 +214,11 @@ function Exporter() {
   const { run } = useRun();
   // M5 (C2): prima di esportare, cosa perderebbe la 0.2.0. Con perdite serve una conferma esplicita.
   const [losses, setLosses] = useState<CompatLoss[] | null>(null);
+  const toast = useToast();
   const download = async (acknowledgeLosses: boolean) => {
     const r = await downloadPost('/api/v1/studio/export', { overlayIds: sel, ...meta, ...(acknowledgeLosses ? { acknowledgeLosses: true } : {}) });
     saveBlob(r.blob, r.fileName);
+    toast('ok', 'Esportato');
   };
   const startExport = () =>
     void run('e', async () => {
@@ -226,7 +228,7 @@ function Exporter() {
         return;
       }
       await download(false);
-    }, 'Esportato');
+    });
   return (
     <Card title="Esporta overlay (.sf-overlay)" description="Un archivio portabile con documenti, risorse, codice, variabili e metadati (autore, versione, licenza). Si reimporta su qualsiasi StreamForge senza perdere impostazioni.">
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -268,7 +270,7 @@ function Exporter() {
           </ul>
           <div className="mt-4 flex justify-end gap-2">
             <Button onClick={() => setLosses(null)}>Annulla</Button>
-            <Button variant="primary" onClick={() => void run('e', async () => { await download(true); setLosses(null); }, 'Esportato')}>
+            <Button variant="primary" onClick={() => void run('e', async () => { await download(true); setLosses(null); })}>
               <Download className="size-4" /> Esporta comunque
             </Button>
           </div>

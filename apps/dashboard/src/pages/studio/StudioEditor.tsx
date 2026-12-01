@@ -11,6 +11,7 @@ import { Badge, Button, Card, Select, cx, useToast } from '../../components/ui.t
 import { OverlayPreview, type PreviewHandle } from '../../components/OverlayPreview.tsx';
 import { useRun } from '../../components/forms.tsx';
 import { Properties } from './Properties.tsx';
+import { Timeline } from './Timeline.tsx';
 import { absOffset, cloneLayer, findPath, mapLayers, newLayer, snap, useDocHistory, type Guide } from './editor-model.ts';
 
 interface OverlayInfo {
@@ -104,6 +105,7 @@ function Editor({ info, url, onSaved, onBack, toast }: { info: OverlayInfo; url:
   const [revision, setRevision] = useState(info.revision);
   const [dirty, setDirty] = useState(false);
   const [view, setView] = useState<'edit' | 'live'>('edit');
+  const [replay, setReplay] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [guides, setGuides] = useState<Guide[]>([]);
   const [audioOn, setAudioOn] = useState(false);
@@ -527,10 +529,13 @@ function Editor({ info, url, onSaved, onBack, toast }: { info: OverlayInfo; url:
               </div>
             ) : (
               <div ref={stageRef}>
-                <OverlayPreview doc={doc} mode="live" previewToken={info.previewToken} overlayId={info.id} audio={() => audioOn} onReady={(hh) => (live.current = hh)} className="rounded-lg border border-line" />
+                <OverlayPreview key={`live-${replay}`} doc={doc} mode="live" previewToken={info.previewToken} overlayId={info.id} audio={() => audioOn} onReady={(hh) => (live.current = hh)} className="rounded-lg border border-line" />
               </div>
             )}
           </div>
+          <Card className="mt-3" title="Timeline" description="Ingresso, permanenza, uscita e fotogrammi chiave di ogni livello. «Riproduci» riavvia l’anteprima live dall’inizio.">
+            <Timeline doc={doc} sel={sel} onSel={(lid) => setSel([lid])} onPatch={(lid, p) => patchLayer(lid, p)} onPlay={() => { setView('live'); setReplay((r) => r + 1); }} />
+          </Card>
           <Card className="mt-3" title="Prova gli eventi" description="L’anteprima usa dati simulati. “Invia a OBS” manda l’alert solo a questo overlay, senza scriverlo nell’elenco eventi.">
             <div className="flex flex-wrap gap-1.5">
               {TESTS.map(([t, label]) => (
@@ -553,12 +558,15 @@ function Editor({ info, url, onSaved, onBack, toast }: { info: OverlayInfo; url:
               <Button loading={busy === 'obs'} onClick={() => testObs((document.getElementById('obs-test') as HTMLSelectElement).value)}>
                 <Box className="size-4" /> Invia a OBS
               </Button>
+              <Button loading={busy === 'skip'} onClick={() => void run('skip', async () => { const r = await api.post<{ delivered: boolean }>(`/api/v1/studio/overlays/${info.id}/control`, { op: 'skip' }); toast(r.delivered ? 'ok' : 'bad', r.delivered ? 'Alert in corso saltato nelle Browser Source' : 'Nessuna Browser Source collegata a questo overlay'); })}>
+                Salta alert in OBS
+              </Button>
             </div>
           </Card>
         </div>
 
         <Card className="max-h-[80vh] self-start overflow-y-auto" title={selected ? selected.name : sel.length > 1 ? `${sel.length} livelli` : 'Documento'}>
-          <Properties layer={selected} doc={doc} onChange={(l) => patchLayer(l.id, l)} onDoc={(d) => update(() => d)} />
+          <Properties layer={selected} doc={doc} onChange={(l) => patchLayer(l.id, l)} onDoc={(d) => update(() => d)} overlayId={info.id} />
         </Card>
       </div>
     </div>
