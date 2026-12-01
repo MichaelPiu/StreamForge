@@ -7,11 +7,11 @@ name: Confronto prestazioni (0.2.0, M1, commit)
 # condivisi cambiano hardware da un'esecuzione all'altra: solo il confronto sulla stessa macchina
 # dice se c'è una regressione. In coda, aggiornamento 0.2.0 → commit e rollback con processi locali.
 on:
-  # Su un branch di milestone parte da solo quando cambiano gli script o il workflow
-  # (workflow_dispatch funziona solo dal branch principale).
+  # Su un branch di milestone parte da solo quando cambiano il codice del server o del pacchetto
+  # condiviso, gli script di misura o il workflow (workflow_dispatch funziona solo dal branch principale).
   push:
     branches: ['milestone/**']
-    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs']
+    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs', 'apps/server/src/**', 'packages/shared/src/**']
   workflow_dispatch:
     inputs:
       rounds:

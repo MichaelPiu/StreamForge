@@ -483,7 +483,7 @@ export class AutomationEngine {
       c.abort(new Error('Annullata dall’utente'));
       return true;
     }
-    const r = this.store.run(runId);
+    const r = this.store.run(runId, false);
     if (r?.status === 'queued') {
       this.store.finishRun(runId, 'cancelled', { steps: 0, log: [] });
       return true;
@@ -540,8 +540,10 @@ export class AutomationEngine {
         this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: rawArgs, attempt: attempt + 1, notBefore: Date.now() + delay, priority: action.priority });
       }
     }
-    const dto = this.store.run(runId);
-    if (dto) this.onRun?.(dto);
+    if (this.onRun) {
+      const dto = this.store.run(runId, false);
+      if (dto) this.onRun(dto);
+    }
   }
 
   /** Esegue un'azione "in linea" (Esegui azione con attesa): stessi argomenti, stessa esecuzione. */

@@ -205,6 +205,26 @@ const now = () => Date.now();
 export const clampPriority = (p: unknown): number => (typeof p === 'number' && Number.isFinite(p) ? Math.min(Math.max(Math.round(p), 0), 100) : DEFAULT_ACTION_PRIORITY);
 const iso = () => new Date().toISOString();
 
+type RunRow = { id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null };
+const RUN_COLS = 'id, action_id, action_name, queue_id, status, attempt, source, queued_at, started_at, finished_at, error, steps, args, log, priority';
+
+/**
+ * Traccia in forma compatta nel database: una tupla per passo invece di un oggetto con le chiavi
+ * ripetute (circa metà dei byte: meno scritture per esecuzione). L'API restituisce sempre TraceEntry.
+ */
+type TraceTuple = [string, string, number, number, TraceEntry['outcome'], number, string?];
+function encodeTrace(trace: TraceEntry[]): string {
+  return JSON.stringify(trace.map((t): TraceTuple => (t.error ? [t.nodeId, t.type, t.at, t.ms, t.outcome, t.depth, t.error] : [t.nodeId, t.type, t.at, t.ms, t.outcome, t.depth])));
+}
+function decodeTrace(raw: string): TraceEntry[] {
+  return (JSON.parse(raw) as (TraceTuple | TraceEntry)[]).map((t) => {
+    if (!Array.isArray(t)) return t;
+    const e: TraceEntry = { nodeId: t[0], type: t[1], at: t[2], ms: t[3], outcome: t[4], depth: t[5] };
+    if (t[6] !== undefined) e.error = t[6];
+    return e;
+  });
+}
+
 /** Azioni salvate prima della M2 (0.2.0): la priorità mancante vale quella predefinita anche nell'API. */
 function withDefaults(a: ActionDef): ActionDef {
   return a.priority === undefined ? { ...a, priority: DEFAULT_ACTION_PRIORITY } : a;
@@ -374,7 +394,7 @@ export class AutomationStore {
       info.steps,
       JSON.stringify(info.log.slice(-200)),
       info.args ? JSON.stringify(info.args) : null,
-      info.trace ? JSON.stringify(info.trace) : null,
+      info.trace ? encodeTrace(info.trace) : null,
       id,
     ]);
   }
@@ -403,18 +423,21 @@ export class AutomationStore {
     }
     p.push(Math.min(Math.max(opts.limit ?? 100, 1), 500));
     return this.db
-      .all<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null }>(
-        `SELECT * FROM automation_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`,
+      .all<RunRow>(
+        `SELECT ${RUN_COLS}, NULL AS trace FROM automation_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`,
         p,
       )
       // L'elenco non porta la traccia (fino a 500 passi per esecuzione): si legge con run(id).
       .map((r) => ({ ...this.runDto(r), trace: undefined }));
   }
-  run(id: string): ActionRunDto | null {
-    const r = this.db.get<{ id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null }>('SELECT * FROM automation_runs WHERE id = ?', [id]);
-    return r ? this.runDto(r) : null;
+  /** `withTrace: false`: senza leggere né decodificare la traccia (notifiche live dopo ogni esecuzione). */
+  run(id: string, withTrace = true): ActionRunDto | null {
+    const r = this.db.get<RunRow>(`SELECT ${RUN_COLS}, ${withTrace ? 'trace' : 'NULL AS trace'} FROM automation_runs WHERE id = ?`, [id]);
+    if (!r) return null;
+    const dto = this.runDto(r);
+    return withTrace ? dto : { ...dto, trace: undefined };
   }
-  private runDto(r: { id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null }): ActionRunDto {
+  private runDto(r: RunRow): ActionRunDto {
     return {
       id: r.id,
       actionId: r.action_id,
@@ -431,7 +454,7 @@ export class AutomationStore {
       priority: r.priority,
       args: JSON.parse(r.args) as Record<string, unknown>,
       log: JSON.parse(r.log) as string[],
-      trace: r.trace ? (JSON.parse(r.trace) as TraceEntry[]) : [],
+      trace: r.trace ? decodeTrace(r.trace) : [],
     };
   }
   pruneRuns(olderThanMs: number): number {
