@@ -9,6 +9,7 @@ import { EXTAPI_MIGRATIONS } from './migrations.ts';
 import { HttpError } from '../../api/http.ts';
 import { randomToken, ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
+import type { Database } from '../../core/db/database.ts';
 
 /**
  * API esterne e Plugin API (fuori processo): HTTP con chiave, WebSocket per eventi e richieste,
@@ -27,13 +28,36 @@ import type { AutomationModule } from '../automation/module.ts';
 
 export { EXTAPI_MIGRATIONS };
 
-export const API_SCOPES = ['actions:read', 'actions:run', 'events:read', 'events:write', 'globals:read', 'globals:write'] as const;
+/** Permessi delle chiavi. `creator:*` (M5) servono solo con il modulo Creator attivo; nessuna chiave li riceve da sola. */
+export const API_SCOPES = ['actions:read', 'actions:run', 'events:read', 'events:write', 'globals:read', 'globals:write', 'creator:now_playing', 'creator:goal_adjust'] as const;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
-interface KeyRow {
+export interface KeyRow {
   id: string;
   name: string;
   scopes: string[];
+}
+
+/** Verifica una chiave `sfk_<id>_<segreto>` (hash SHA-256, confronto a tempo costante). */
+export function verifyApiKey(db: Database, raw: string | undefined): KeyRow | null {
+  const m = /^sfk_([0-9A-Z]{26})_([A-Za-z0-9_-]{40,64})$/.exec(raw ?? '');
+  if (!m) return null;
+  const r = db.get<{ id: string; name: string; hash: string; scopes: string }>('SELECT * FROM api_keys WHERE id = ?', [m[1]!]);
+  if (!r) return null;
+  const a = Buffer.from(sha(m[2]!), 'hex');
+  const b = Buffer.from(r.hash, 'hex');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  db.run('UPDATE api_keys SET last_used = ? WHERE id = ?', [new Date().toISOString(), r.id]);
+  return { id: r.id, name: r.name, scopes: JSON.parse(r.scopes) as string[] };
+}
+
+/** Chiave dall'header Authorization con il permesso richiesto (401 / 403 altrimenti). */
+export function requireApiKey(db: Database, req: FastifyRequest, scope: string): KeyRow {
+  const h = req.headers.authorization;
+  const k = verifyApiKey(db, typeof h === 'string' ? h.replace(/^Bearer\s+/i, '') : undefined);
+  if (!k) throw new HttpError(401, 'invalid_key', 'Chiave API mancante o non valida');
+  if (!k.scopes.includes(scope)) throw new HttpError(403, 'scope', `La chiave non ha il permesso ${scope}`);
+  return k;
 }
 
 export function extApiModule(ctx: AppContext, deps: { automation: AutomationModule }): AppModule {
@@ -42,24 +66,8 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
   let pingTask: { cancel(): void } | null = null;
   let syncPing: () => void = () => {};
 
-  const verify = (raw: string | undefined): KeyRow | null => {
-    const m = /^sfk_([0-9A-Z]{26})_([A-Za-z0-9_-]{40,64})$/.exec(raw ?? '');
-    if (!m) return null;
-    const r = ctx.db.get<{ id: string; name: string; hash: string; scopes: string }>('SELECT * FROM api_keys WHERE id = ?', [m[1]!]);
-    if (!r) return null;
-    const a = Buffer.from(sha(m[2]!), 'hex');
-    const b = Buffer.from(r.hash, 'hex');
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
-    ctx.db.run('UPDATE api_keys SET last_used = ? WHERE id = ?', [new Date().toISOString(), r.id]);
-    return { id: r.id, name: r.name, scopes: JSON.parse(r.scopes) as string[] };
-  };
-  const need = (req: FastifyRequest, scope: string): KeyRow => {
-    const h = req.headers.authorization;
-    const k = verify(typeof h === 'string' ? h.replace(/^Bearer\s+/i, '') : undefined);
-    if (!k) throw new HttpError(401, 'invalid_key', 'Chiave API mancante o non valida');
-    if (!k.scopes.includes(scope)) throw new HttpError(403, 'scope', `La chiave non ha il permesso ${scope}`);
-    return k;
-  };
+  const verify = (raw: string | undefined): KeyRow | null => verifyApiKey(ctx.db, raw);
+  const need = (req: FastifyRequest, scope: string): KeyRow => requireApiKey(ctx.db, req, scope);
 
   const actionList = () => automation.store.actions().map((a) => ({ id: a.id, name: a.name, group: a.group, enabled: a.enabled }));
   const runAction = (idOrName: string, args: Record<string, unknown>, by: string) => {
@@ -100,7 +108,7 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
 
       // --- Gestione chiavi e webhook (dashboard) ------------------------------------
       app.get('/api/v1/extapi/keys', { preHandler: guards.auth }, async () => ctx.db.all<{ id: string; name: string; scopes: string; created_at: string; last_used: string | null }>('SELECT id, name, scopes, created_at, last_used FROM api_keys ORDER BY created_at').map((r) => ({ id: r.id, name: r.name, scopes: JSON.parse(r.scopes) as string[], createdAt: r.created_at, lastUsed: r.last_used })));
-      app.post('/api/v1/extapi/keys', { preHandler: guards.mutate, schema: { body: Type.Object({ name: Type.String({ minLength: 1, maxLength: 60 }), scopes: Type.Array(Type.Union(API_SCOPES.map((s) => Type.Literal(s))), { minItems: 1, maxItems: 6 }) }, { additionalProperties: false }) } }, async (req, reply) => {
+      app.post('/api/v1/extapi/keys', { preHandler: guards.mutate, schema: { body: Type.Object({ name: Type.String({ minLength: 1, maxLength: 60 }), scopes: Type.Array(Type.Union(API_SCOPES.map((s) => Type.Literal(s))), { minItems: 1, maxItems: API_SCOPES.length }) }, { additionalProperties: false }) } }, async (req, reply) => {
         const b = req.body as { name: string; scopes: string[] };
         const id = ulid();
         const secret = randomToken(32);

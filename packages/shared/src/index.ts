@@ -13,6 +13,7 @@ export * from './modules.ts';
 export * from './moderation.ts';
 export * from './community.ts';
 export * from './soundboard.ts';
+export * from './creator.ts';
 import type { OverlayDoc, OverlayState } from './overlay-doc.ts';
 import type { EffectCommand, EffectJob } from './effects.ts';
 import type { ActionRunDto } from './automation.ts';
@@ -190,6 +191,8 @@ export type AdminServerMessage =
   | { type: 'community'; topic: 'profile' | 'redemption' | 'giveaway' | 'poll' | 'settings'; id?: string }
   /** Soundboard (M4): stato della coda e del kill switch. */
   | { type: 'soundboard'; topic: 'play' | 'state' | 'settings'; play?: unknown }
+  /** Creator (M5): obiettivi, supporter, Now Playing o profilo cambiati. */
+  | { type: 'creator'; topic: 'goal' | 'supporters' | 'now_playing' | 'profile' | 'settings'; id?: string }
   /** Comando per la pagina Desktop Bridge aperta su un PC (notifiche, MIDI in uscita, sintesi vocale). */
   | { type: 'bridge'; command: { op: 'notify' | 'midi_out' | 'speak'; params: Record<string, string | number> } }
   | { type: 'ping'; t: number };

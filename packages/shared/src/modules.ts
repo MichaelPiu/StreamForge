@@ -26,6 +26,7 @@ export const MODULES: readonly ModuleInfo[] = [
   { id: 'moderation', title: 'Moderazione', description: 'Filtri della chat, livelli di fiducia, registro e azioni di moderazione. Parte in modalità osservazione.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
   { id: 'community', title: 'Community', description: 'Punti virtuali, XP, livelli, badge, quest, shop, classifiche, giveaway, sondaggi e giochi (solo punti virtuali, nessun valore in denaro).', kind: 'optional', defaultEnabled: false, dependsOn: [] },
   { id: 'soundboard', title: 'Soundboard', description: 'Suoni da chat, pulsanti, punti canale e soundboard web (spenta per impostazione predefinita), con cooldown, code e kill switch.', kind: 'optional', defaultEnabled: false, dependsOn: ['effects'] },
+  { id: 'creator', title: 'Creator Tools', description: 'Goal Studio, top supporter, Now Playing e profilo del creator. Nessun pagamento e nessuna pagina pubblica.', kind: 'optional', defaultEnabled: false, dependsOn: [] },
   { id: 'twitch', title: 'Twitch', description: 'Collegamento all’account Twitch (EventSub, chat, punti canale).', kind: 'optional', defaultEnabled: true, dependsOn: [] },
   { id: 'youtube', title: 'YouTube', description: 'Chat e moderazione delle live YouTube (progetto Google Cloud dell’utente, quota giornaliera).', kind: 'optional', defaultEnabled: false, dependsOn: [] },
   { id: 'obs', title: 'OBS Studio', description: 'Controllo di OBS tramite OBS WebSocket v5.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
@@ -48,6 +49,7 @@ export const MODULE_ROUTES: Record<string, string> = {
   '/moderation': 'moderation',
   '/community': 'community',
   '/soundboard': 'soundboard',
+  '/creator': 'creator',
 };
 
 // --- Permessi -------------------------------------------------------------
@@ -72,6 +74,9 @@ export const CAPABILITIES = [
   'soundboard:control',
   'soundboard:write',
   'soundboard:remote',
+  'creator:read',
+  'creator:operate',
+  'creator:write',
   'effects:read',
   'effects:control',
   'effects:write',
@@ -98,7 +103,7 @@ export const ROLES: readonly { id: Role; title: string; description: string }[] 
 
 const ALL = new Set<Capability>(CAPABILITIES);
 const ADMIN = new Set<Capability>(CAPABILITIES.filter((c) => !['system:modules', 'security:manage', 'users:manage'].includes(c)));
-const MODERATOR = new Set<Capability>(['dashboard:read', 'events:read', 'events:write', 'chat:read', 'chat:moderate', 'automation:read', 'automation:run', 'overlays:read', 'effects:read', 'effects:control', 'integrations:read', 'system:read', 'community:read', 'community:operate', 'soundboard:read', 'soundboard:control']);
+const MODERATOR = new Set<Capability>(['dashboard:read', 'events:read', 'events:write', 'chat:read', 'chat:moderate', 'automation:read', 'automation:run', 'overlays:read', 'effects:read', 'effects:control', 'integrations:read', 'system:read', 'community:read', 'community:operate', 'soundboard:read', 'soundboard:control', 'creator:read', 'creator:operate']);
 
 export function roleCapabilities(role: string): ReadonlySet<Capability> {
   if (role === 'owner') return ALL;

@@ -12,6 +12,8 @@ const SCOPES: [string, string][] = [
   ['events:write', 'Generare eventi personalizzati'],
   ['globals:read', 'Leggere variabili globali'],
   ['globals:write', 'Scrivere variabili globali'],
+  ['creator:now_playing', 'Impostare Now Playing (modulo Creator)'],
+  ['creator:goal_adjust', 'Correggere gli obiettivi (modulo Creator)'],
 ];
 
 export function PluginsPage() {

@@ -29,6 +29,8 @@ export interface StudioDeps {
   gateway: OverlayGateway;
   effectsConfig: () => OverlayServerMessage | null;
   mixer: () => OverlayState['mixer'];
+  /** Stato del modulo Creator (M5), se attivo. */
+  creator?: () => OverlayState['creator'] | null;
 }
 
 function walk(ls: Layer[], fn: (l: Layer) => void) {
@@ -99,7 +101,18 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
       leaderboard = [];
       vars = {};
     }
+    const creator = d.creator?.() ?? null;
+    if (creator) {
+      // Le variabili rendono i dati Creator disponibili anche ai widget e ai testi esistenti ({{var.creator.name}}).
+      const np = creator.nowPlaying;
+      if (np) vars.nowPlaying = np.artist ? `${np.artist} — ${np.title}` : np.title;
+      const p = creator.profile;
+      if (p.displayName) vars['creator.name'] = p.displayName;
+      if (p.bio) vars['creator.bio'] = p.bio;
+      p.links.forEach((l, i) => (vars[`creator.link${i + 1}`] = `${l.label}: ${l.url.replace(/^https:\/\//, '')}`));
+    }
     return {
+      ...(creator ? { creator } : {}),
       counts: agg(''),
       session: agg('AND received_at >= ?', [since]),
       recent,

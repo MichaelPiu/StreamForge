@@ -63,8 +63,8 @@ describe('variabili ed espressioni (senza eval)', () => {
 describe('motore di automazione', () => {
   it('ogni sub-action del catalogo ha un gestore registrato', async () => {
     const r = await call<{ available: string[]; unavailable: { prefix: string }[] }>(s.base, sess, 'GET', '/api/v1/automation/catalog');
-    // Moduli spenti per impostazione predefinita (M4): le loro sub-action sono dichiarate non disponibili.
-    expect(r.body.unavailable.map((u) => u.prefix).sort()).toEqual(['community.', 'soundboard.']);
+    // Moduli spenti per impostazione predefinita (M4, M5): le loro sub-action sono dichiarate non disponibili.
+    expect(r.body.unavailable.map((u) => u.prefix).sort()).toEqual(['community.', 'creator.', 'soundboard.']);
     const off = (t: string) => r.body.unavailable.some((u) => t.startsWith(u.prefix));
     const missing = SUBACTION_CATALOG.map((x) => x.type).filter((t) => !r.body.available.includes(t) && !off(t));
     expect(missing).toEqual([]);

@@ -274,6 +274,9 @@ export const TRIGGER_CATALOG: TriggerDescriptor[] = [
   { type: 'community_giveaway_winner', category: 'Community', label: 'Vincitore del giveaway estratto', match: { platform: 'system', type: 'community_giveaway_winner' }, params: [], source: 'core' },
   { type: 'community_poll_closed', category: 'Community', label: 'Sondaggio chiuso', match: { platform: 'system', type: 'community_poll_closed' }, params: [], source: 'core' },
   { type: 'soundboard_played', category: 'Soundboard', label: 'Suono della soundboard riprodotto', match: { platform: 'system', type: 'soundboard_played' }, params: [{ key: 'soundId', label: 'Suono', kind: 'sound' }], source: 'core' },
+  { type: 'creator_goal_progress', category: 'Creator', label: 'Obiettivo: avanzamento', match: { platform: 'system', type: 'creator_goal_progress' }, params: [{ key: 'goalId', label: 'Id obiettivo (vuoto = qualsiasi)', kind: 'text' }], source: 'core' },
+  { type: 'creator_goal_milestone', category: 'Creator', label: 'Obiettivo: traguardo superato', match: { platform: 'system', type: 'creator_goal_milestone' }, params: [{ key: 'goalId', label: 'Id obiettivo (vuoto = qualsiasi)', kind: 'text' }, { key: 'milestone', label: 'Traguardo (vuoto = qualsiasi)', kind: 'number' }], source: 'core' },
+  { type: 'creator_goal_reached', category: 'Creator', label: 'Obiettivo raggiunto', match: { platform: 'system', type: 'creator_goal_reached' }, params: [{ key: 'goalId', label: 'Id obiettivo (vuoto = qualsiasi)', kind: 'text' }], source: 'core' },
   { type: 'effect_played', category: 'Effetti interattivi', label: 'Effetto riprodotto', match: { platform: 'system', type: 'effect_played' }, params: [{ key: 'effectId', label: 'Effetto', kind: 'effect' }], source: 'core' },
   { type: 'obs.scene_changed', category: 'OBS Studio', label: 'Scena cambiata', match: { platform: 'obs', type: 'scene_changed' }, params: [{ key: 'scene', label: 'Scena', kind: 'text' }], source: 'obs' },
   { type: 'obs.streaming', category: 'OBS Studio', label: 'Streaming avviato/fermato', match: { platform: 'obs', type: 'streaming' }, params: [{ key: 'state', label: 'Stato', kind: 'select', options: [{ value: '', label: 'Qualsiasi' }, { value: 'started', label: 'Avviato' }, { value: 'stopped', label: 'Fermato' }] }], source: 'obs' },
@@ -405,6 +408,12 @@ export const SUBACTION_CATALOG: SubActionDescriptor[] = [
   { type: 'soundboard.play_pack', category: 'Soundboard', label: 'Suono casuale da un pacchetto', requires: 'soundboard', params: [{ key: 'pack', label: 'Pacchetto', kind: 'text', default: '%rawInput%' }, { key: 'checks', label: 'Applica cooldown, costo e permessi', kind: 'bool', default: true }] },
   { type: 'soundboard.kill', category: 'Soundboard', label: 'Kill switch della soundboard', requires: 'soundboard', params: [{ key: 'on', label: 'Attivo (blocca tutto)', kind: 'bool', default: true }] },
   { type: 'soundboard.mute_user', category: 'Soundboard', label: 'Silenzia un utente nella soundboard', requires: 'soundboard', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'muted', label: 'Silenziato', kind: 'bool', default: true }] },
+  { type: 'creator.goal_get', category: 'Creator', label: 'Leggi obiettivo', requires: 'creator', params: [{ key: 'goal', label: 'Obiettivo (id o nome)', kind: 'text', required: true }, { key: 'into', label: 'Prefisso argomenti', kind: 'text', default: 'goal' }] },
+  { type: 'creator.goal_adjust', category: 'Creator', label: 'Correggi obiettivo (+/−)', requires: 'creator', params: [{ key: 'goal', label: 'Obiettivo (id o nome)', kind: 'text', required: true }, { key: 'amount', label: 'Quantità (negativa = togli)', kind: 'text', default: '1' }] },
+  { type: 'creator.goal_reset', category: 'Creator', label: 'Azzera obiettivo', requires: 'creator', params: [{ key: 'goal', label: 'Obiettivo (id o nome)', kind: 'text', required: true }] },
+  { type: 'creator.now_playing_set', category: 'Creator', label: 'Imposta Now Playing', requires: 'creator', params: [{ key: 'title', label: 'Titolo', kind: 'text', required: true, default: '%title%' }, { key: 'artist', label: 'Artista', kind: 'text', default: '%artist%' }, { key: 'durationSec', label: 'Durata (s, 0 = sconosciuta)', kind: 'text', default: '0' }, { key: 'cover', label: 'Copertina (asset:<id> o URL https)', kind: 'text' }] },
+  { type: 'creator.now_playing_clear', category: 'Creator', label: 'Cancella Now Playing', requires: 'creator', params: [] },
+  { type: 'creator.top_supporters', category: 'Creator', label: 'Top supporter', requires: 'creator', params: [{ key: 'period', label: 'Periodo', kind: 'select', options: [{ value: 'stream', label: 'Live corrente' }, { value: 'week', label: '7 giorni' }, { value: 'month', label: '30 giorni' }, { value: 'all', label: 'Tutto (entro la conservazione)' }], default: 'stream' }, { key: 'limit', label: 'Quanti', kind: 'number', default: 3 }, { key: 'into', label: 'Prefisso argomenti', kind: 'text', default: 'supporter' }] },
   { type: 'moderation.set_trust', category: 'Moderazione', label: 'Imposta livello di fiducia', requires: 'moderation', params: [CHAT_PLATFORM, { key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'trust', label: 'Livello', kind: 'select', options: [{ value: 'normal', label: 'Normale' }, { value: 'trusted', label: 'Fidato' }, { value: 'exempt', label: 'Esente (whitelist)' }, { value: 'blocked', label: 'Bloccato (blacklist)' }], default: 'trusted' }] },
   { type: 'moderation.permit_link', category: 'Moderazione', label: 'Permetti un link per un po’', requires: 'moderation', params: [CHAT_PLATFORM, { key: 'user', label: 'Utente (login)', kind: 'text', default: '%targetUser%' }, { key: 'seconds', label: 'Secondi', kind: 'text', default: '60' }] },
   { type: 'moderation.reset_strikes', category: 'Moderazione', label: 'Azzera le infrazioni di un utente', requires: 'moderation', params: [CHAT_PLATFORM, { key: 'user', label: 'Utente (login)', kind: 'text', default: '%targetUser%' }] },
@@ -487,7 +496,7 @@ export function subActionDescriptor(type: string): SubActionDescriptor | undefin
 const EFFECT_NONE = new Set([
   'logic.if', 'logic.while', 'logic.repeat', 'logic.group', 'logic.switch', 'logic.case', 'logic.try', 'logic.break', 'logic.loop_break', 'logic.loop_continue',
   'core.delay', 'core.fail', 'core.set_argument', 'core.random_number', 'core.random_choice', 'core.global_get', 'core.user_var_get', 'core.call_macro',
-  'queue.pending_count', 'counter.get', 'quote.get', 'quote.count', 'points.get', 'points.leaderboard', 'community.get_profile', 'community.leaderboard', 'file.read_lines', 'file.exists', 'core.log', 'core.comment',
+  'queue.pending_count', 'counter.get', 'quote.get', 'quote.count', 'points.get', 'points.leaderboard', 'community.get_profile', 'community.leaderboard', 'creator.goal_get', 'creator.top_supporters', 'file.read_lines', 'file.exists', 'core.log', 'core.comment',
 ]);
 const EFFECT_STATE = new Set([
   'core.global_set', 'core.global_delete', 'core.user_var_set', 'core.clear_temp_globals',
@@ -497,6 +506,7 @@ const EFFECT_STATE = new Set([
   'moderation.set_trust', 'moderation.permit_link', 'moderation.reset_strikes',
   'community.add_points', 'community.add_xp', 'community.buy', 'community.giveaway_enter', 'community.poll_vote', 'community.game',
   'soundboard.kill', 'soundboard.mute_user',
+  'creator.goal_adjust', 'creator.goal_reset', 'creator.now_playing_set', 'creator.now_playing_clear',
 ]);
 
 /**

@@ -29,6 +29,8 @@ import { EXTAPI_MIGRATIONS } from './modules/extapi/migrations.ts';
 import { MODERATION_MIGRATIONS } from './modules/moderation/store.ts';
 import { COMMUNITY_MIGRATIONS } from './modules/community/store.ts';
 import { SOUNDBOARD_MIGRATIONS } from './modules/soundboard/store.ts';
+import { CREATOR_MIGRATIONS } from './modules/creator/store.ts';
+import type { CreatorModule } from './modules/creator/module.ts';
 import { MODULE_REGISTRY_MIGRATIONS, ModuleRegistry, parseDisabledEnv } from './core/module-registry.ts';
 import { Scheduler } from './core/scheduler.ts';
 import { QueueManager } from './core/queue.ts';
@@ -45,7 +47,7 @@ export interface StreamForge {
   /** Si risolve quando un modulo chiede il riavvio (main.ts chiude e ricostruisce l'app). */
   restartRequested: Promise<string>;
   /** Moduli, per diagnostica e test. `effects` è null se il modulo è disattivato. */
-  modules: { automation: AutomationModule; overlays: OverlaysModule; effects: EffectsModule | null; integrations: IntegrationsModule };
+  modules: { automation: AutomationModule; overlays: OverlaysModule; effects: EffectsModule | null; integrations: IntegrationsModule; creator: CreatorModule | null };
 }
 
 /**
@@ -119,7 +121,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   host.add(systemModule(ctx, { overlayClients: () => overlays.gateway.count() }));
   // Schema di tutti i moduli, anche di quelli disattivati: il database resta coerente e i dati di
   // un modulo spento tornano disponibili quando lo si riattiva.
-  const optionalMigrations = [...EFFECTS_MIGRATIONS, ...EXTAPI_MIGRATIONS, ...MODERATION_MIGRATIONS, ...COMMUNITY_MIGRATIONS, ...SOUNDBOARD_MIGRATIONS];
+  const optionalMigrations = [...EFFECTS_MIGRATIONS, ...EXTAPI_MIGRATIONS, ...MODERATION_MIGRATIONS, ...COMMUNITY_MIGRATIONS, ...SOUNDBOARD_MIGRATIONS, ...CREATOR_MIGRATIONS];
   const allMigrations = () => [...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...MODULE_REGISTRY_MIGRATIONS, ...host.migrations(), ...optionalMigrations];
   host.add(securityModule(ctx, { knownMigrations: () => new Set(allMigrations().map((m) => m.id)) }));
 
@@ -146,6 +148,12 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     const { soundboardModule } = await import('./modules/soundboard/module.ts');
     host.add(soundboardModule(ctx, { automation, effects, overlays }));
   } else automation.engine.markUnavailable('soundboard.', 'Il modulo «Soundboard» è disattivato');
+  let creator: CreatorModule | null = null;
+  if (registry.isEnabled('creator')) {
+    const { creatorModule } = await import('./modules/creator/module.ts');
+    creator = creatorModule(ctx, { automation, overlays });
+    host.add(creator);
+  } else automation.engine.markUnavailable('creator.', 'Il modulo «Creator Tools» è disattivato');
   if (registry.isEnabled('youtube')) {
     const { youtubeModule } = await import('./modules/youtube/module.ts');
     host.add(youtubeModule(ctx, { config: integrationsMod.config }));
@@ -200,7 +208,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     ctx,
     start,
     restartRequested,
-    modules: { automation, overlays, effects, integrations: integrationsMod },
+    modules: { automation, overlays, effects, integrations: integrationsMod, creator },
     async listen() {
       await start();
       const addr = await app.listen({ host: config.host, port: config.port });

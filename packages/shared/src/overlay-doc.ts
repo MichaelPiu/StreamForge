@@ -1,3 +1,5 @@
+import type { CreatorOverlayState } from './creator.ts';
+
 // Documento di un overlay dell'Overlay Studio: la stessa struttura è usata dall'editor,
 // dalle anteprime della libreria, dal runtime della Browser Source e dal formato .sf-overlay.
 
@@ -353,6 +355,8 @@ export interface OverlayState {
   topDonor: { displayName: string; total: number; currency: string } | null;
   leaderboard: { displayName: string; points: number }[];
   vars: Record<string, string>;
+  /** Creator Tools (M5): presente solo con il modulo attivo. */
+  creator?: CreatorOverlayState;
   /** Mixer audio degli effetti */
   mixer?: { master: number; alerts: number; effects: number; max: number };
 }

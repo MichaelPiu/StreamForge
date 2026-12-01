@@ -127,6 +127,8 @@ export class PointsLedger {
   private readonly now: () => number;
   /** Fornito dal modulo Community quando è attivo; senza, l'XP non si registra. */
   xp: XpBalancePort | null = null;
+  /** Modulo Creator (M5): avvisato dopo ogni movimento nuovo (mai per i duplicati). Gli errori non toccano il registro. */
+  onPosted: ((e: LedgerEntry) => void) | null = null;
 
   constructor(db: Database, now: () => number = Date.now) {
     this.db = db;
@@ -154,7 +156,7 @@ export class PointsLedger {
     if (!Number.isFinite(delta) || Math.abs(delta) > MAX_ABS) return { ok: false, balance: this.balance(user, currency), reason: 'invalid', duplicate: false };
     if (currency === 'xp' && !this.xp) return { ok: false, balance: 0, reason: 'invalid', duplicate: false };
     const key = i.idemKey ? i.idemKey.slice(0, 200) : null;
-    return this.db.transaction((): PostResult => {
+    const r = this.db.transaction((): PostResult => {
       if (key) {
         const prev = this.byKey(key);
         if (prev) return { ok: true, balance: this.balance(user, currency), entry: toEntry(prev), duplicate: true };
@@ -187,6 +189,14 @@ export class PointsLedger {
       ]);
       return { ok: true, balance: next, entry: toEntry(row), duplicate: false };
     });
+    if (r.ok && !r.duplicate && r.entry && this.onPosted) {
+      try {
+        this.onPosted(r.entry);
+      } catch {
+        /* un ascoltatore non può far fallire il registro */
+      }
+    }
+    return r;
   }
 
   /** Trasferimento tra due utenti in un'unica transazione (entrambe le righe o nessuna). */

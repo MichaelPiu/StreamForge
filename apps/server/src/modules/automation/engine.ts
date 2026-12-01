@@ -134,6 +134,9 @@ function triggerMatches(t: TriggerDef, e: StreamEvent): boolean {
   if (t.type === 'moderation_match' && (!eq('ruleId', 'ruleId') || !eq('modAction', 'modAction') || !eq('mode', 'mode'))) return false;
   if (t.type === 'event.custom' && !eq('name', 'name')) return false;
   if (!eq('badgeId', 'badgeId') || !eq('questId', 'questId') || !eq('itemId', 'itemId') || !eq('soundId', 'soundId')) return false;
+  if (!eq('goalId', 'goalId')) return false;
+  const milestone = num('milestone');
+  if (milestone !== null && Number(e.data.milestone) !== milestone) return false;
   const minLevel = num('minLevel');
   if (minLevel !== null && Number(e.data.level ?? 0) < minLevel) return false;
   const minMonths = num('minMonths');

@@ -29,6 +29,10 @@ export interface OverlaysModule extends AppModule {
   /** Collegati dal modulo effetti. */
   setEffectsHooks(h: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void }): void;
   sendConfig(overlayId: string): void;
+  /** Modulo Creator (M5): fornisce il suo stato agli overlay; null quando si ferma. */
+  setCreatorHook(h: (() => OverlayState['creator'] | null) | null): void;
+  /** Ricalcola e invia lo stato agli overlay collegati (con il raggruppamento dello Studio). */
+  refreshState(): void;
 }
 
 export function overlaysModule(ctx: AppContext): OverlaysModule {
@@ -36,7 +40,8 @@ export function overlaysModule(ctx: AppContext): OverlaysModule {
   const gateway = new OverlayGateway(service, ctx.log, ctx.scheduler);
   const studio = new StudioStore(ctx.db);
   let effectsHooks: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void } = { config: () => null, mixer: () => undefined, onAck: () => {} };
-  const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer() });
+  let creatorHook: (() => OverlayState['creator'] | null) | null = null;
+  const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer(), creator: () => creatorHook?.() ?? null });
   gateway.onWelcome = (id) => st.configFor(id);
   gateway.onAck = (overlayId, seq) => {
     const eventId = service.eventIdOf(overlayId, seq);
@@ -69,6 +74,12 @@ export function overlaysModule(ctx: AppContext): OverlaysModule {
     },
     sendConfig(overlayId) {
       st.pushDoc(overlayId);
+    },
+    setCreatorHook(h) {
+      creatorHook = h;
+    },
+    refreshState() {
+      st.scheduleState();
     },
 
     init() {

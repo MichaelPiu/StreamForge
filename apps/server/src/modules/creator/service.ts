@@ -1,0 +1,493 @@
+import {
+  CREATOR_LIMITS,
+  type CreatorOverlayState,
+  type CreatorSettings,
+  type GoalDef,
+  type GoalDto,
+  type GoalMetric,
+  type NowPlaying,
+  type StreamEvent,
+  type SupporterDto,
+  type SupporterPeriod,
+} from '@streamforge/shared';
+import type { Database } from '../../core/db/database.ts';
+import type { EventInput } from '../../core/events/bus.ts';
+import type { LedgerEntry } from '../automation/ledger.ts';
+import { type CreatorStore, type GoalState, hourBucket } from './store.ts';
+
+/**
+ * Logica del modulo Creator (M5, docs/M5_ARCHITECTURE.md §4.2).
+ *
+ * - Gli obiettivi si aggiornano evento per evento (nessuna scansione della tabella events nel
+ *   percorso caldo). Il valore completo si ricalcola solo alla creazione, al cambio di periodo o
+ *   con "Ricalcola"; gli eventi fino all'ultimo id presente (`baselineEvent`, ULID monotoni) sono
+ *   già inclusi: nessun evento si perde o si conta due volte, nemmeno nello stesso millisecondo.
+ * - Idempotenza: ogni evento e ogni movimento del registro punti si conta una volta sola
+ *   (`creator_seen`), anche se l'Event Bus lo riconsegna dopo un riavvio.
+ * - I traguardi scattano una volta per epoca; azzerare l'obiettivo apre un'epoca nuova.
+ * - Gli eventi pubblicati (traguardo, obiettivo raggiunto, avanzamento) portano `__chain`:
+ *   un'azione M2 che modifica un obiettivo da un trigger di obiettivo non può ripetersi all'infinito.
+ */
+
+export class CreatorError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface CreatorPorts {
+  db: Database;
+  publish(e: EventInput): void;
+  /** Almeno un trigger attivo di questo tipo (evita eventi di avanzamento inutili sul bus). */
+  hasTrigger(type: string): boolean;
+  notify(topic: 'goal' | 'supporters' | 'now_playing' | 'profile' | 'settings', id?: string): void;
+  /** Lo stato degli overlay va ricalcolato (debounce dello Studio). */
+  refreshOverlays(): void;
+  now(): number;
+}
+
+/** Catene di eventi Creator → azione → Creator oltre questo limite vengono interrotte. */
+export const MAX_CREATOR_CHAIN = 16;
+const SEEN_RETENTION_MS = 8 * 86400_000;
+
+/** Quanto vale un evento per una metrica (0 = non conta). */
+export function contribution(metric: GoalMetric, e: Pick<StreamEvent, 'type' | 'amount' | 'data'>, currency: string | null): number {
+  switch (metric) {
+    case 'follows':
+      return e.type === 'follow' ? 1 : 0;
+    case 'subs':
+      if (e.type === 'sub' || e.type === 'resub' || e.type === 'membership') return 1;
+      if (e.type === 'gift_sub') return Math.max(1, Math.trunc(Number(e.data.count ?? 1)) || 1);
+      return 0;
+    case 'donations':
+      if ((e.type !== 'donation' && e.type !== 'superchat') || !e.amount || !currency) return 0;
+      return e.amount.currency.toUpperCase() === currency.toUpperCase() ? e.amount.value : 0;
+    case 'bits':
+      return e.type === 'bits' ? (e.amount?.value ?? Number(e.data.bits ?? 0)) : 0;
+    default:
+      return 0;
+  }
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+export class CreatorService {
+  readonly store: CreatorStore;
+  private readonly p: CreatorPorts;
+  private pending: EventInput[] = [];
+  private depth = 0;
+  private seenSincePrune = 0;
+  private supportersDirty = true;
+  private supportersCache: CreatorOverlayState['supporters'] = [];
+
+  constructor(store: CreatorStore, ports: CreatorPorts) {
+    this.store = store;
+    this.p = ports;
+  }
+
+  private tx<T>(fn: () => T): T {
+    const outer = this.depth === 0;
+    this.depth++;
+    try {
+      const out = this.p.db.transaction(fn);
+      this.depth--;
+      if (outer) this.flush();
+      return out;
+    } catch (e) {
+      this.depth--;
+      if (outer) {
+        this.pending = [];
+        // La transazione è stata annullata: la cache in memoria potrebbe essere avanti.
+        this.store.invalidate();
+      }
+      throw e;
+    }
+  }
+  private flush() {
+    const list = this.pending;
+    this.pending = [];
+    for (const e of list) this.p.publish(e);
+  }
+
+  settings(): CreatorSettings {
+    return this.store.settings();
+  }
+
+  // --- Periodo -------------------------------------------------------------------------
+  /** Inizio e fine della finestra di conteggio (ISO); null = senza limite. */
+  window(d: GoalDef, createdAt: string): { from: string | null; to: string | null } {
+    switch (d.period) {
+      case 'stream':
+        return { from: this.store.streamStart() ?? createdAt, to: null };
+      case 'since':
+        return { from: d.startsAt, to: null };
+      case 'range':
+        return { from: d.startsAt, to: d.endsAt };
+      default:
+        return { from: null, to: null };
+    }
+  }
+  private inWindow(g: GoalState, at: string): boolean {
+    const w = this.window(g.def, g.createdAt);
+    return (!w.from || at >= w.from) && (!w.to || at <= w.to);
+  }
+  active(g: GoalState, now = this.p.now()): boolean {
+    return g.def.enabled && this.inWindow(g, iso(now));
+  }
+
+  dto(g: GoalState): GoalDto {
+    return { ...g.def, value: round2(g.value), milestonesHit: g.milestonesHit, reachedAt: g.reachedAt, epoch: g.epoch, active: this.active(g), updatedAt: g.updatedAt };
+  }
+  goals(): GoalDto[] {
+    return this.store.goals().map((g) => this.dto(g));
+  }
+
+  // --- Ricalcolo dalla cronologia -----------------------------------------------------
+  /** Valore completo del periodo, dalla tabella events (o dal registro punti), fino agli id `heads`. */
+  computeValue(d: GoalDef, createdAt: string, heads: { event: string; ledger: string }): number {
+    const w = this.window(d, createdAt);
+    const countTest = this.settings().goals.countTestEvents;
+    if (d.metric === 'custom') return 0;
+    if (d.metric === 'points') {
+      const from = w.from ? Date.parse(w.from) : 0;
+      const to = w.to ? Date.parse(w.to) : Number.MAX_SAFE_INTEGER;
+      return (
+        this.p.db.get<{ s: number | null }>("SELECT SUM(delta) AS s FROM points_ledger WHERE currency = 'points' AND delta > 0 AND kind IN ('earn','reward') AND created_at >= ? AND created_at <= ? AND id <= ?", [from, to, heads.ledger])?.s ?? 0
+      );
+    }
+    const where: string[] = ['id <= ?'];
+    const params: (string | number)[] = [heads.event];
+    if (!countTest) where.push('is_test = 0');
+    if (w.from) {
+      where.push('occurred_at >= ?');
+      params.push(w.from);
+    }
+    if (w.to) {
+      where.push('occurred_at <= ?');
+      params.push(w.to);
+    }
+    let expr: string;
+    switch (d.metric) {
+      case 'follows':
+        expr = "SUM(type = 'follow')";
+        break;
+      case 'subs':
+        expr = "SUM(CASE WHEN type IN ('sub','resub','membership') THEN 1 WHEN type = 'gift_sub' THEN MAX(1, COALESCE(CAST(json_extract(data, '$.count') AS INTEGER), 1)) ELSE 0 END)";
+        break;
+      case 'donations':
+        expr = "SUM(CASE WHEN type IN ('donation','superchat') AND UPPER(amount_currency) = ? THEN amount_value ELSE 0 END)";
+        params.unshift((d.currency ?? '').toUpperCase());
+        break;
+      default:
+        expr = "SUM(CASE WHEN type = 'bits' THEN COALESCE(amount_value, 0) ELSE 0 END)";
+    }
+    return this.p.db.get<{ s: number | null }>(`SELECT ${expr} AS s FROM events WHERE ${where.join(' AND ')}`, params)?.s ?? 0;
+  }
+
+  /** Crea o aggiorna un obiettivo. Se cambiano metrica, periodo o valuta il valore si ricalcola. */
+  saveGoal(d: GoalDef, by: string): GoalDto {
+    return this.tx(() => {
+      const now = iso(this.p.now());
+      const prev = this.store.goal(d.id);
+      if (!prev && this.store.goals().length >= CREATOR_LIMITS.maxGoals) throw new CreatorError(400, 'invalid_input', `Massimo ${CREATOR_LIMITS.maxGoals} obiettivi`);
+      const createdAt = prev?.createdAt ?? now;
+      const recount = !prev || prev.def.metric !== d.metric || prev.def.period !== d.period || prev.def.startsAt !== d.startsAt || prev.def.endsAt !== d.endsAt || (prev.def.currency ?? '') !== (d.currency ?? '');
+      const g: GoalState = prev
+        ? { ...prev, def: d, updatedAt: now }
+        : { def: d, value: 0, epoch: 0, milestonesHit: [], reachedAt: null, baselineEvent: '', baselineLedger: '', createdAt, updatedAt: now };
+      if (recount) {
+        const heads = this.store.heads();
+        g.value = this.computeValue(d, createdAt, heads);
+        g.baselineEvent = heads.event;
+        g.baselineLedger = heads.ledger;
+        // I traguardi già superati dalla cronologia si segnano senza far partire ricompense arretrate.
+        g.milestonesHit = d.milestones.filter((m) => m <= g.value);
+        g.reachedAt = g.value >= d.target ? (prev?.reachedAt ?? now) : null;
+      } else {
+        g.milestonesHit = g.milestonesHit.filter((m) => d.milestones.includes(m));
+        if (g.reachedAt && g.value < d.target) g.reachedAt = null;
+      }
+      this.store.putGoal(g);
+      if (recount) this.store.log({ goalId: d.id, kind: 'recount', value: g.value, delta: null, by, at: now });
+      this.p.notify('goal', d.id);
+      this.p.refreshOverlays();
+      return this.dto(g);
+    });
+  }
+
+  deleteGoal(id: string): boolean {
+    const ok = this.store.deleteGoal(id);
+    if (ok) {
+      this.p.notify('goal', id);
+      this.p.refreshOverlays();
+    }
+    return ok;
+  }
+
+  recount(id: string, by: string): GoalDto {
+    return this.tx(() => {
+      const g = this.must(id);
+      const now = iso(this.p.now());
+      if (g.def.metric === 'custom') throw new CreatorError(409, 'not_countable', 'Un obiettivo personalizzato non ha una cronologia da ricalcolare');
+      const heads = this.store.heads();
+      g.value = this.computeValue(g.def, g.createdAt, heads);
+      g.baselineEvent = heads.event;
+      g.baselineLedger = heads.ledger;
+      g.milestonesHit = [...new Set([...g.milestonesHit, ...g.def.milestones.filter((m) => m <= g.value)])].sort((a, b) => a - b);
+      if (!g.reachedAt && g.value >= g.def.target) g.reachedAt = now;
+      g.updatedAt = now;
+      this.store.putGoal(g);
+      this.store.log({ goalId: id, kind: 'recount', value: g.value, delta: null, by, at: now });
+      this.p.notify('goal', id);
+      this.p.refreshOverlays();
+      return this.dto(g);
+    });
+  }
+
+  private must(id: string): GoalState {
+    const g = this.store.goal(id);
+    if (!g) throw new CreatorError(404, 'not_found', 'Obiettivo non trovato');
+    return g;
+  }
+
+  /** Avanzamento: aggiorna il valore e prepara gli eventi dei traguardi superati. */
+  private advance(g: GoalState, delta: number, chain: number, at: string, why: { by?: string | null; kind?: 'adjust' } = {}): void {
+    const before = g.value;
+    g.value = Math.max(0, round2(g.value + delta));
+    g.updatedAt = at;
+    if (g.value === before && !why.kind) return;
+    const base = { goalId: g.def.id, goalName: g.def.name, metric: g.def.metric, target: g.def.target, value: round2(g.value), previous: round2(before), percent: g.def.target > 0 ? Math.min(100, Math.floor((g.value / g.def.target) * 100)) : 0, epoch: g.epoch, __chain: chain };
+    for (const m of g.def.milestones) {
+      if (m > before && m <= g.value && !g.milestonesHit.includes(m)) {
+        g.milestonesHit.push(m);
+        this.store.log({ goalId: g.def.id, kind: 'milestone', value: g.value, delta: m, by: why.by ?? null, at });
+        this.pending.push({ platform: 'system', type: 'creator_goal_milestone', sourceId: `goal:${g.def.id}:${g.epoch}:m:${m}`, data: { ...base, milestone: m } });
+      }
+    }
+    g.milestonesHit.sort((a, b) => a - b);
+    if (!g.reachedAt && g.value >= g.def.target) {
+      g.reachedAt = at;
+      this.store.log({ goalId: g.def.id, kind: 'reached', value: g.value, delta: null, by: why.by ?? null, at });
+      this.pending.push({ platform: 'system', type: 'creator_goal_reached', sourceId: `goal:${g.def.id}:${g.epoch}:reached`, data: base });
+    }
+    if (g.value !== before && this.p.hasTrigger('creator_goal_progress')) this.pending.push({ platform: 'system', type: 'creator_goal_progress', data: base });
+    if (why.kind) this.store.log({ goalId: g.def.id, kind: why.kind, value: g.value, delta, by: why.by ?? null, at });
+    this.store.putProgress(g);
+  }
+
+  /** Correzione manuale o da azione (registrata). Negativa: i traguardi già scattati restano. */
+  adjust(id: string, delta: number, by: string, chain = 0): GoalDto {
+    if (chain > MAX_CREATOR_CHAIN) throw new CreatorError(409, 'recursion', `Catena di obiettivi troppo lunga (${MAX_CREATOR_CHAIN}): possibile ricorsione`);
+    if (!Number.isFinite(delta) || Math.abs(delta) > CREATOR_LIMITS.maxTarget) throw new CreatorError(400, 'invalid_input', 'Valore non valido');
+    return this.tx(() => {
+      const g = this.must(id);
+      this.advance(g, delta, chain + 1, iso(this.p.now()), { by, kind: 'adjust' });
+      this.p.notify('goal', id);
+      this.p.refreshOverlays();
+      return this.dto(g);
+    });
+  }
+
+  /** Azzera (nuova epoca): i traguardi potranno scattare di nuovo. */
+  reset(id: string, by: string, chain = 0): GoalDto {
+    if (chain > MAX_CREATOR_CHAIN) throw new CreatorError(409, 'recursion', `Catena di obiettivi troppo lunga (${MAX_CREATOR_CHAIN}): possibile ricorsione`);
+    return this.tx(() => {
+      const g = this.must(id);
+      this.resetState(g, by);
+      this.p.notify('goal', id);
+      this.p.refreshOverlays();
+      return this.dto(g);
+    });
+  }
+  private resetState(g: GoalState, by: string) {
+    const now = iso(this.p.now());
+    g.value = 0;
+    g.epoch++;
+    g.milestonesHit = [];
+    g.reachedAt = null;
+    g.updatedAt = now;
+    this.store.putGoal(g);
+    this.store.log({ goalId: g.def.id, kind: 'reset', value: 0, delta: null, by, at: now });
+  }
+
+  // --- Eventi -------------------------------------------------------------------------
+  onEvent(e: StreamEvent): void {
+    const s = this.settings();
+    const now = this.p.now();
+    if (++this.seenSincePrune >= 1000) {
+      this.seenSincePrune = 0;
+      this.store.pruneSeen(now - SEEN_RETENTION_MS);
+    }
+    const relevant = e.type === 'stream_online' || ['follow', 'sub', 'resub', 'gift_sub', 'membership', 'donation', 'superchat', 'bits'].includes(e.type);
+    if (!relevant) return;
+    let changed = false;
+    let support = false;
+    this.tx(() => {
+      if (!this.store.markSeen(`ev:${e.id}`, now)) return;
+      if (e.type === 'stream_online') {
+        if (e.test) return;
+        this.store.setStreamStart(e.occurredAt);
+        for (const g of this.store.goals()) if (g.def.period === 'stream') this.resetState(g, 'stream_online');
+        changed = true;
+        support = true;
+        return;
+      }
+      if (!e.test || s.goals.countTestEvents) {
+        for (const g of this.store.goals()) {
+          if (!g.def.enabled || g.def.metric === 'custom' || g.def.metric === 'points') continue;
+          if (e.id <= g.baselineEvent) continue;
+          if (!this.inWindow(g, e.occurredAt)) continue;
+          const v = contribution(g.def.metric, e, g.def.currency);
+          if (!v) continue;
+          this.advance(g, v, Number(e.data.__chain ?? 0) + 1, iso(now));
+          changed = true;
+        }
+      }
+      if ((!e.test || s.supporters.countTestEvents) && e.user?.login) support = this.addSupport(e, now) || support;
+    });
+    if (changed) this.p.notify('goal');
+    if (support) {
+      this.supportersDirty = true;
+      this.p.notify('supporters');
+    }
+    if (changed || support) this.p.refreshOverlays();
+  }
+
+  /** Movimento del registro punti (M4): conta per gli obiettivi `points` (punti guadagnati). */
+  onLedger(entry: LedgerEntry): void {
+    if (entry.currency !== 'points' || entry.delta <= 0 || !['earn', 'reward'].includes(entry.kind)) return;
+    if (!this.store.goals().some((g) => g.def.enabled && g.def.metric === 'points')) return;
+    let changed = false;
+    const now = this.p.now();
+    this.tx(() => {
+      if (!this.store.markSeen(`ledger:${entry.id}`, now)) return;
+      const at = iso(entry.createdAt);
+      for (const g of this.store.goals()) {
+        if (!g.def.enabled || g.def.metric !== 'points' || entry.id <= g.baselineLedger || !this.inWindow(g, at)) continue;
+        this.advance(g, entry.delta, 1, iso(now));
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.p.notify('goal');
+      this.p.refreshOverlays();
+    }
+  }
+
+  // --- Supporter ----------------------------------------------------------------------
+  private addSupport(e: StreamEvent, now: number): boolean {
+    const platform = e.platform === 'system' ? 'twitch' : e.platform;
+    const user = `${platform}:${e.user!.login.toLowerCase()}`;
+    const name = e.user!.displayName || e.user!.login;
+    const bucket = hourBucket(Date.parse(e.occurredAt) || now);
+    switch (e.type) {
+      case 'donation':
+      case 'superchat':
+        if (!e.amount || e.amount.value <= 0) return false;
+        this.store.addSupport(user, name, bucket, { currency: e.amount.currency.toUpperCase(), amount: e.amount.value });
+        return true;
+      case 'bits':
+        this.store.addSupport(user, name, bucket, { bits: Math.max(0, Math.trunc(e.amount?.value ?? Number(e.data.bits ?? 0))) });
+        return true;
+      case 'sub':
+      case 'resub':
+      case 'membership':
+        this.store.addSupport(user, name, bucket, { subs: 1 });
+        return true;
+      case 'gift_sub':
+        this.store.addSupport(user, name, bucket, { gifts: Math.max(1, Math.trunc(Number(e.data.count ?? 1)) || 1) });
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  fromBucket(period: SupporterPeriod, now = this.p.now()): string {
+    const retention = hourBucket(now - this.settings().supporters.retentionDays * 86400_000);
+    let b: string;
+    switch (period) {
+      case 'stream': {
+        const s = this.store.streamStart();
+        b = s ? hourBucket(Date.parse(s)) : hourBucket(now - 86400_000);
+        break;
+      }
+      case 'week':
+        b = hourBucket(now - 7 * 86400_000);
+        break;
+      case 'month':
+        b = hourBucket(now - 30 * 86400_000);
+        break;
+      default:
+        b = retention;
+    }
+    return b > retention ? b : retention;
+  }
+
+  score(s: Omit<SupporterDto, 'score'>, set = this.settings().supporters): number {
+    const w = set.weights;
+    const don = s.donations[set.currency.toUpperCase()] ?? 0;
+    return round2(don * w.donationUnit + (s.bits / 100) * w.bitsPer100 + s.subs * w.sub + s.gifts * w.gift);
+  }
+
+  topSupporters(period: SupporterPeriod, limit = 10): SupporterDto[] {
+    const set = this.settings().supporters;
+    return this.store
+      .supporters(this.fromBucket(period))
+      .map((s) => ({ ...s, score: this.score(s, set) }))
+      .filter((s) => s.score > 0 || Object.keys(s.donations).length > 0)
+      .sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName))
+      .slice(0, limit);
+  }
+
+  /** Cancellazione automatica: i bucket più vecchi della conservazione configurata. */
+  pruneSupporters(): number {
+    const n = this.store.pruneSupporters(hourBucket(this.p.now() - this.settings().supporters.retentionDays * 86400_000));
+    if (n) {
+      this.supportersDirty = true;
+      this.p.refreshOverlays();
+    }
+    return n;
+  }
+  deleteSupporter(user: string): number {
+    const n = user === '*' ? this.store.deleteAllSupporters() : this.store.deleteSupporter(user);
+    this.supportersDirty = true;
+    this.p.notify('supporters');
+    this.p.refreshOverlays();
+    return n;
+  }
+  markSupportersDirty(): void {
+    this.supportersDirty = true;
+  }
+
+  // --- Now Playing --------------------------------------------------------------------
+  setNowPlaying(n: Omit<NowPlaying, 'startedAt'> | null): NowPlaying | null {
+    const v = n ? { ...n, startedAt: iso(this.p.now()) } : null;
+    this.store.setNowPlaying(v);
+    this.p.notify('now_playing');
+    this.p.refreshOverlays();
+    return v;
+  }
+
+  // --- Stato per gli overlay ----------------------------------------------------------
+  /** Letto a ogni aggiornamento degli overlay: in memoria; i supporter si ricalcolano solo se cambiati. */
+  overlayState(): CreatorOverlayState {
+    if (this.supportersDirty) {
+      this.supportersDirty = false;
+      this.supportersCache = (['stream', 'week', 'month', 'all'] as const).map((period) => ({ period, list: this.topSupporters(period, 10).map((s) => ({ displayName: s.displayName, score: s.score })) }));
+    }
+    return {
+      goals: this.store
+        .goals()
+        .filter((g) => g.def.enabled && g.def.showInOverlay)
+        .map((g) => ({ id: g.def.id, name: g.def.name, metric: g.def.metric, currency: g.def.currency, target: g.def.target, value: round2(g.value), milestones: g.def.milestones, milestonesHit: g.milestonesHit, reachedAt: g.reachedAt })),
+      supporters: this.supportersCache,
+      nowPlaying: this.store.nowPlaying(),
+      profile: this.store.profile(),
+    };
+  }
+}
