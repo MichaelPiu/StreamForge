@@ -362,21 +362,29 @@ A macro is an action with `kind: 'macro'`, declared inputs and outputs, and no t
 - **Types that disappeared:** a type already present in a saved action stays saveable even if its module no longer registers it. At runtime it fails with a clear message, so an action doesn't become uneditable because a plugin was removed.
 
 ### D-30 — Prova e debug simulati per impostazione (M2, verifica)
-Prova e Debug nell'editor non devono produrre effetti per errore durante un test.
-- **Fuori dalle code:** entrambi sono sessioni del debugger nella pseudo-coda `__debug`. Non occupano posti nelle lane, non vengono ripresi né ripetuti dopo un riavvio, e la pausa, lo svuotamento o lo stop di una coda live non li toccano (e viceversa).
-- **Simulazione predefinita:** ogni sub-action ha un effetto, `none`, `state` o `external` (`subActionEffect`).
-  - Con `simulate` (predefinito) si eseguono solo i nodi `none`: logica, argomenti, letture locali, attese, commenti, "Esegui azione" in linea e macro, i cui nodi sono valutati uno per uno.
-  - Gli altri compaiono nella traccia come `simulated`: globali, contatori, punti, file, code, stato di azioni e trigger, esecuzioni accodate, eventi personalizzati, chat, Twitch, OBS, overlay, effetti, rete, Desktop Bridge.
-- **Effetti reali:** servono una casella esplicita, che non viene ricordata. La sessione finisce nell'audit come `automation.debug_started_real_effects`.
-- **Tipi di integrazioni e plugin:** dichiarano `effect` nel descrittore. Senza dichiarazione valgono `external`, per prudenza.
-- **"Esegui" dell'elenco azioni:** resta l'esecuzione reale nella coda dell'azione, come nella 0.2.0.
+Prova and Debug in the editor must not cause effects by accident during a test.
+- **Outside the queues:** both are debugger sessions in the `__debug` pseudo-queue.
+  - They take no lane slots and are never resumed or retried after a restart.
+  - Pausing, clearing or stopping a live queue does not touch them, and the other way round.
+- **Simulated by default:** every sub-action has an effect (`subActionEffect`):
+  - `none`: logic, arguments, local reads, waits, comments, "Esegui azione" inline and macros (their nodes are judged one by one);
+  - `state`: globals, counters, points, files, queues, action/trigger state, queued runs, custom events;
+  - `external`: chat, Twitch, OBS, overlays, effects, network, Desktop Bridge.
+  In simulation only `none` nodes run; the others appear in the trace as `simulated`.
+- **Real effects:** they need an explicit checkbox, which is not remembered. The session is audited as `automation.debug_started_real_effects`.
+- **Integration and plugin types:** they declare `effect` in their descriptor. Without a declaration they count as `external`, to be safe.
+- **"Esegui" in the action list:** it is still the real run in the action's queue, as in 0.2.0.
 
 ### D-31 — Traccia aggregata per nodo e compatta (M2, verifica)
-- **Il problema:** nel confronto a tre sulla stessa macchina (5 giri, mediane), il motore di M2 era più lento di M1 del 9% su amd64.
-  - Con la traccia disattivata, M2 è pari a M1: tutto il costo era la traccia.
-  - La traccia aveva una voce per ogni esecuzione di nodo: 106 per un'azione con un ciclo da 100, fino al limite di 500. Ogni voce veniva scritta, riletta e inviata alla dashboard.
-- **La correzione:**
-  - **una voce per nodo e profondità.** Le ripetizioni (cicli, macro richiamate) si sommano: `n` esecuzioni, durata totale, esito peggiore (errore > intercettato > simulato > flusso > ok), ultimo messaggio d'errore. Bastano all'editor, che mostra l'esito per nodo, e i cicli lunghi non si troncano più a 500 voci;
-  - **"intercettato" deciso quando l'errore nasce,** cioè dentro un blocco "Prova" e senza annullamento o timeout, invece di riscrivere le voci a posteriori. Il tipo del nodo fallito viaggia con l'errore e alimenta `%lastErrorType%`;
-  - **nel database la traccia è salvata come tuple;**
-  - **la notifica live, l'annullamento e l'elenco delle esecuzioni non leggono la traccia.**
+- **Problem:** in the three-way comparison on the same machine (5 rounds, medians), the M2 engine was 9% slower than M1 on amd64.
+  - With the trace turned off, M2 matched M1, so all the cost was the trace.
+  - It had one entry per node execution: 106 for an action with a 100-step loop, up to the cap of 500. Every entry was written, read back and sent to the dashboard.
+- **Fix:**
+  - **One entry per node and depth.** Repetitions (loops, a macro called again) add up in that entry:
+    - `n` executions and the total duration;
+    - the worst outcome (error > caught > simulated > flow > ok);
+    - the last error message.
+    This is what the editor shows per node, and long loops are no longer cut at 500 entries.
+  - **"Caught" is decided when the error happens:** inside a "Prova" block and not an abort or timeout. Entries are no longer rewritten afterwards. The type of the failing node travels with the error and feeds `%lastErrorType%`.
+  - **Compact storage:** the trace is stored as tuples.
+  - **Fewer reads:** live notifications, cancel and the run list don't read the trace.
