@@ -15,6 +15,7 @@ import {
 import type { Database } from '../../core/db/database.ts';
 import type { Migration } from '../../core/db/migrate.ts';
 import { ulid } from '../../core/ids.ts';
+import { LEDGER_MIGRATIONS, PointsLedger, type LedgerKind } from './ledger.ts';
 
 export const AUTOMATION_MIGRATIONS: Migration[] = [
   {
@@ -186,6 +187,7 @@ export const AUTOMATION_MIGRATIONS: Migration[] = [
       );
     `,
   },
+  ...LEDGER_MIGRATIONS,
 ];
 
 /** Versioni conservate per azione; quelle delle azioni eliminate restano 30 giorni. */
@@ -238,8 +240,11 @@ function withDefaults(a: ActionDef): ActionDef {
 
 export class AutomationStore {
   private readonly db: Database;
+  /** Registro dei punti (M4): ogni variazione passa da qui. */
+  readonly ledger: PointsLedger;
   constructor(db: Database) {
     this.db = db;
+    this.ledger = new PointsLedger(db);
   }
 
   // --- Code ---------------------------------------------------------------
@@ -633,21 +638,20 @@ export class AutomationStore {
   points(user: string): number {
     return this.db.get<{ points: number }>('SELECT points FROM automation_points WHERE user = ?', [user])?.points ?? 0;
   }
-  /** Somma punti (anche negativi). Con `requireBalance` fallisce se il saldo andrebbe sotto zero. */
-  addPoints(user: string, displayName: string, delta: number, requireBalance = false): { ok: boolean; balance: number } {
-    return this.db.transaction(() => {
-      const cur = this.points(user);
-      const next = cur + Math.trunc(delta);
-      if (requireBalance && next < 0) return { ok: false, balance: cur };
-      this.db.run('INSERT INTO automation_points (user, display_name, points, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user) DO UPDATE SET points = excluded.points, display_name = excluded.display_name, updated_at = excluded.updated_at', [user, displayName || user, Math.max(next, requireBalance ? 0 : -1e12), now()]);
-      return { ok: true, balance: next };
-    });
+  /**
+   * Somma punti (anche negativi) passando dal registro. Con `requireBalance` fallisce se il saldo
+   * andrebbe sotto zero; con `idemKey` una seconda chiamata con la stessa chiave non cambia nulla.
+   */
+  addPoints(user: string, displayName: string, delta: number, requireBalance = false, meta: { kind?: LedgerKind; idemKey?: string | null; ref?: string | null; actor?: string | null; reason?: string } = {}): { ok: boolean; balance: number; duplicate?: boolean } {
+    const r = this.ledger.post({ user, displayName, delta, requireBalance, kind: meta.kind ?? (delta < 0 ? 'spend' : 'earn'), idemKey: meta.idemKey, ref: meta.ref, actor: meta.actor, reason: meta.reason });
+    return { ok: r.ok, balance: r.balance, duplicate: r.duplicate };
   }
   leaderboard(limit: number): { user: string; displayName: string; points: number }[] {
     return this.db.all<{ user: string; display_name: string; points: number }>('SELECT user, display_name, points FROM automation_points ORDER BY points DESC, user LIMIT ?', [Math.min(Math.max(limit, 1), 100)]).map((r) => ({ user: r.user, displayName: r.display_name, points: r.points }));
   }
-  resetPoints(user?: string): number {
-    return user ? this.db.run('DELETE FROM automation_points WHERE user = ?', [user]).changes : this.db.run('DELETE FROM automation_points').changes;
+  /** Azzeramento tracciato nel registro (non cancella righe). */
+  resetPoints(user?: string, actor = 'system'): number {
+    return this.ledger.reset({ user, actor });
   }
 
   // --- Chatters --------------------------------------------------------------

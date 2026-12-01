@@ -302,7 +302,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
   };
   r('points.add', (ctx, p) => {
     const u = pointsUser(ctx, p.user);
-    const res = store.addPoints(u.key, u.login, Math.trunc(ctx.num(p.amount, 0)));
+    const res = store.addPoints(u.key, u.login, Math.trunc(ctx.num(p.amount, 0)), false, { kind: 'automation', ref: ctx.runId, reason: `Azione ${ctx.action.name}`.slice(0, 120) });
     ctx.args.set('points', res.balance);
   });
   r('points.get', (ctx, p) => setArg(ctx, p.into || 'points', store.points(pointsUser(ctx, p.user).key)));
@@ -312,9 +312,9 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     const amount = Math.trunc(ctx.num(p.amount, 0));
     if (amount <= 0) throw new Error('Importo non valido');
     if (from.key === to.key) throw new Error('Trasferimento a sé stessi');
-    const ok = engine.store.addPoints(from.key, from.login, -amount, true);
+    // Un'unica transazione: o entrambe le righe del registro o nessuna.
+    const ok = store.ledger.transfer({ from: from.key, fromName: from.login, to: to.key, toName: to.login, amount, actor: null, reason: `Azione ${ctx.action.name}`.slice(0, 120) });
     ctx.args.set('transferOk', ok.ok);
-    if (ok.ok) store.addPoints(to.key, to.login, amount);
   });
   r('points.leaderboard', (ctx, p) => {
     const prefix = ctx.sub(p.into).trim() || 'top';
@@ -328,7 +328,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
   r('points.award_active', (ctx, p) => {
     const amount = Math.trunc(ctx.num(p.amount, 0));
     const users = store.activeChatters(Math.max(1, Number(p.minutes ?? 10)) * 60_000);
-    for (const u of users) store.addPoints(u.user.includes(':') ? u.user : `twitch:${u.user}`, u.displayName, amount);
+    for (const u of users) store.addPoints(u.user.includes(':') ? u.user : `twitch:${u.user}`, u.displayName, amount, false, { kind: 'automation', ref: ctx.runId, reason: 'Punti agli attivi' });
     ctx.args.set('awardedUsers', users.length);
   });
 

@@ -88,7 +88,7 @@ export function decide(store: AutomationStore, c: CommandDef, m: CommandMatch, e
     if (c.maxTotal > 0 && global && global.lastAt >= sessionStart && global.count >= c.maxTotal) return { ok: false, match: m, reason: 'limit_total' };
     if (c.cost > 0) {
       const key = `${e.platform === 'system' ? 'twitch' : e.platform}:${login}`;
-      const res = store.addPoints(key, e.user?.displayName ?? login, -c.cost, true);
+      const res = store.addPoints(key, e.user?.displayName ?? login, -c.cost, true, { kind: 'command', idemKey: `cmd:${e.id}:${c.id}`, ref: c.id, reason: `Comando ${m.alias}` });
       if (!res.ok) return { ok: false, match: m, reason: 'points' };
     }
   }

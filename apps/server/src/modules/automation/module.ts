@@ -213,8 +213,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
     return { result, actionIds };
   };
 
-  const audit = (req: { session: { user: { id: string } } | null; ip: string }, action: string, target?: string) =>
-    ctx.audit.record({ actorType: 'user', actorId: req.session?.user.id ?? null, action, target: target ?? null, ip: req.ip });
+  const audit = (req: { session: { user: { id: string } } | null; ip: string }, action: string, target?: string | null, details?: Record<string, unknown>) =>
+    ctx.audit.record({ actorType: 'user', actorId: req.session?.user.id ?? null, action, target: target ?? null, ip: req.ip, ...(details ? { details } : {}) });
 
   return {
     name: 'automation',
@@ -556,15 +556,42 @@ export function automationModule(ctx: AppContext): AutomationModule {
       });
       app.delete('/api/v1/automation/groups/:id', { preHandler: guards.mutate, schema: IdParams }, async (req) => ({ ok: store.deleteGroup((req.params as { id: string }).id) }));
       app.get('/api/v1/automation/points', { preHandler: guards.auth, schema: { querystring: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })) }) } }, async (req) => store.leaderboard((req.query as { limit?: number }).limit ?? 50));
-      app.post('/api/v1/automation/points', { preHandler: guards.mutate, schema: { body: Type.Object({ user: Type.String({ minLength: 1, maxLength: 80 }), delta: Type.Integer({ minimum: -1_000_000, maximum: 1_000_000 }) }, { additionalProperties: false }) } }, async (req) => {
-        const b = req.body as { user: string; delta: number };
+      app.post('/api/v1/automation/points', { preHandler: guards.mutate, schema: { body: Type.Object({ user: Type.String({ minLength: 1, maxLength: 80 }), delta: Type.Integer({ minimum: -1_000_000, maximum: 1_000_000 }), reason: Type.Optional(Type.String({ maxLength: 300 })) }, { additionalProperties: false }) } }, async (req) => {
+        const b = req.body as { user: string; delta: number; reason?: string };
         const key = b.user.includes(':') ? b.user.toLowerCase() : `twitch:${b.user.toLowerCase()}`;
-        return store.addPoints(key, b.user.split(':').pop()!, b.delta);
+        const r = store.addPoints(key, b.user.split(':').pop()!, b.delta, false, { kind: 'admin', actor: req.session!.user.username, reason: b.reason ?? 'Modifica manuale' });
+        audit(req, 'points.adjusted', key, { delta: b.delta, balance: r.balance, reason: b.reason ?? null });
+        return r;
       });
-      app.post('/api/v1/automation/points/reset', { preHandler: guards.mutate }, async (req) => {
-        audit(req, 'automation.points_reset');
-        return { removed: store.resetPoints() };
+      app.post('/api/v1/automation/points/reset', { preHandler: guards.mutate, schema: { body: Type.Optional(Type.Object({ user: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })) }, { additionalProperties: false })) } }, async (req) => {
+        const user = (req.body as { user?: string } | undefined)?.user;
+        const removed = store.resetPoints(user ? (user.includes(':') ? user.toLowerCase() : `twitch:${user.toLowerCase()}`) : undefined, req.session!.user.username);
+        audit(req, 'automation.points_reset', user ?? null, { users: removed });
+        return { removed };
       });
+      // Registro dei punti (M4): storico, verifica dell'invariante e correzioni tracciate.
+      app.get(
+        '/api/v1/automation/points/ledger',
+        { preHandler: guards.auth, schema: { querystring: Type.Object({ user: Type.Optional(Type.String({ maxLength: 120 })), currency: Type.Optional(Type.Union([Type.Literal('points'), Type.Literal('xp')])), kind: Type.Optional(Type.String({ maxLength: 20 })), before: Type.Optional(Type.String({ maxLength: 40 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })) }) } },
+        async (req) => store.ledger.list(req.query as { user?: string }),
+      );
+      app.get('/api/v1/automation/points/verify', { preHandler: guards.auth }, async () => store.ledger.verify());
+      app.post(
+        '/api/v1/automation/points/ledger/:id/reverse',
+        { preHandler: guards.mutate, schema: { params: Type.Object({ id: Type.String({ maxLength: 40 }) }), body: Type.Object({ reason: Type.String({ minLength: 3, maxLength: 300 }), allowNegative: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } },
+        async (req) => {
+          const { id } = req.params as { id: string };
+          const b = req.body as { reason: string; allowNegative?: boolean };
+          const r = store.ledger.reverse(id, { actor: req.session!.user.username, reason: b.reason, allowNegative: b.allowNegative });
+          if (!r.ok) {
+            const reason = r.reason;
+            if (reason === 'not_found') throw new HttpError(404, 'not_found', 'Movimento non trovato');
+            throw new HttpError(409, reason, reason === 'already_reversed' ? 'Movimento già stornato' : reason === 'insufficient' ? 'Saldo insufficiente per lo storno (punti già spesi)' : 'Movimento non stornabile');
+          }
+          audit(req, 'points.reversed', id, { reason: b.reason, entry: r.entry?.id ?? null, balance: r.balance });
+          return r;
+        },
+      );
 
       // --- Import / Export ------------------------------------------------------
       app.post('/api/v1/automation/export', { preHandler: guards.mutate, schema: { body: Type.Object({ actionIds: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 1000 })), commandIds: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 1000 })), name: Type.Optional(Type.String({ maxLength: 100 })), author: Type.Optional(Type.String({ maxLength: 100 })), description: Type.Optional(Type.String({ maxLength: 2000 })) }, { additionalProperties: false }) } }, async (req) => {
