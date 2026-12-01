@@ -119,7 +119,8 @@ jobs:
             rm -rf "$RUNNER_TEMP/dbd" && mkdir -p "$RUNNER_TEMP/dbd"
             S "ls -la '$DATA'/streamforge.db*" >&2
             docker exec umbrelos-test sh -c "cd '$DATA' && tar -cf - streamforge.db \$(ls streamforge.db-wal 2>/dev/null)" | tar -xf - -C "$RUNNER_TEMP/dbd"
-            node scripts/db-digest.mjs "$RUNNER_TEMP/dbd/streamforge.db"
+            node scripts/db-digest.mjs "$RUNNER_TEMP/dbd/streamforge.db" --tables > "$RUNNER_TEMP/digest-$1.txt"
+            head -1 "$RUNNER_TEMP/digest-$1.txt"
           }
           EOF
 
@@ -213,14 +214,17 @@ jobs:
           S "rm -rf '$PKG' && cp -a /root/pkg-from '$PKG'"
           U apps.stop.mutate --appId "$APP"
           wait_state stopped 300
-          SUM=$(db_sum); echo "database migrato: $SUM"; echo "DB_SUM=$SUM" >> "$GITHUB_ENV"
+          SUM=$(db_sum prima); echo "database migrato: $SUM"; echo "DB_SUM=$SUM" >> "$GITHUB_ENV"
           U apps.update.mutate --appId "$APP" || echo "::warning::apps.update verso la versione precedente ha restituito errore"
           sleep 45
           IMG=$(D inspect "$C" --format '{{.Config.Image}}' 2>/dev/null || true); echo "immagine: $IMG"
           case "$IMG" in *":${{ inputs.from_version }}@"*) ;; *) echo "::error::umbreld non ha rimesso la ${{ inputs.from_version }} (immagine: ${IMG:-nessuna})"; exit 1 ;; esac
           if D logs "$C" 2>&1 | grep -q 'versione più recente'; then
             echo "la ${{ inputs.from_version }} si rifiuta di partire sul database migrato (atteso, ADR-033)" | tee -a "$GITHUB_STEP_SUMMARY"
-            [ "$(db_sum)" = "$DB_SUM" ] || { echo "::error::la ${{ inputs.from_version }} ha modificato il database migrato"; exit 1; }
+            if [ "$(db_sum dopo)" != "$DB_SUM" ]; then
+              echo "tabelle diverse (nome, righe, hash):"; diff "$RUNNER_TEMP/digest-prima.txt" "$RUNNER_TEMP/digest-dopo.txt" || true
+              echo "::error::la ${{ inputs.from_version }} ha modificato il database migrato"; exit 1
+            fi
             echo "dati del database migrato intatti (impronta logica: $DB_SUM)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             D logs --tail 30 "$C" 2>&1 || true
