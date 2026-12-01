@@ -212,15 +212,21 @@ const RUN_COLS = 'id, action_id, action_name, queue_id, status, attempt, source,
  * Traccia in forma compatta nel database: una tupla per passo invece di un oggetto con le chiavi
  * ripetute (circa metà dei byte: meno scritture per esecuzione). L'API restituisce sempre TraceEntry.
  */
-type TraceTuple = [string, string, number, number, TraceEntry['outcome'], number, string?];
+type TraceTuple = [string, string, number, number, TraceEntry['outcome'], number, (string | null)?, number?];
 function encodeTrace(trace: TraceEntry[]): string {
-  return JSON.stringify(trace.map((t): TraceTuple => (t.error ? [t.nodeId, t.type, t.at, t.ms, t.outcome, t.depth, t.error] : [t.nodeId, t.type, t.at, t.ms, t.outcome, t.depth])));
+  return JSON.stringify(
+    trace.map((t): TraceTuple => {
+      if (t.n !== undefined) return [t.nodeId, t.type, t.at, t.ms, t.outcome, t.depth, t.error ?? null, t.n];
+      return t.error ? [t.nodeId, t.type, t.at, t.ms, t.outcome, t.depth, t.error] : [t.nodeId, t.type, t.at, t.ms, t.outcome, t.depth];
+    }),
+  );
 }
 function decodeTrace(raw: string): TraceEntry[] {
   return (JSON.parse(raw) as (TraceTuple | TraceEntry)[]).map((t) => {
     if (!Array.isArray(t)) return t;
     const e: TraceEntry = { nodeId: t[0], type: t[1], at: t[2], ms: t[3], outcome: t[4], depth: t[5] };
-    if (t[6] !== undefined) e.error = t[6];
+    if (typeof t[6] === 'string') e.error = t[6];
+    if (typeof t[7] === 'number') e.n = t[7];
     return e;
   });
 }

@@ -263,3 +263,21 @@ Servizi condivisi, passati ai moduli tramite `AppContext`. Ognuno esiste in una 
 - **Timer:** solo tramite `ctx.scheduler`, con owner = id del modulo.
 - **Code:** solo tramite `ctx.queues`.
 - **Rete:** solo tramite `ctx.outbound`.
+
+## 13. Automation Center (M2 della milestone Platform Expansion)
+
+A single engine, two views: the list editor and the node editor (D-24). Both save the same `ActionDef`.
+
+| Part | File | Notes |
+|---|---|---|
+| Executor | `modules/automation/engine.ts` | trace for every node (≤ 500 entries, net of debugger pauses), priority, cooldown, macros (`runMacro`), registry of types exposed by modules |
+| Built-in sub-actions | `modules/automation/core-subactions.ts` | plus `logic.try` and `core.call_macro` |
+| Debugger, Prova | `modules/automation/debugger.ts` | sessions outside the queues (`__debug`), simulated by default (D-30: `subActionEffect` in `packages/shared`), pause before nodes (`beforeNode`), limits, live state on `/ws/admin` (`automation_debug`) |
+| Versions, drafts, templates | `modules/automation/store.ts` (migration `automation/0004`) | versions per save, drafts separate from the active action, user templates; compact trace (D-31) |
+| Graph model | `packages/shared/src/automation-graph.ts` | `toGraph`, `toTree`, `validateGraph`, `canConnect`, `removeNodes`, `insertNode`, `duplicateNodes` |
+| Diff, templates | `packages/shared/src/automation-tools.ts` | `diffActions`, `stableJson`, `AUTOMATION_TEMPLATES` |
+| Editor | `apps/dashboard/src/pages/automation/` | lazy chunk with `@xyflow/react`; the route is `/automations/flow/:id` |
+
+Timers: the resumption of delayed runs, the TimerDef timers and cron are tasks of the single Scheduler (owner `automation`).
+
+Upgrade and rollback of automation data: `scripts/upgrade-check.mjs` (phases seed → upgraded → restarted → rolled-back), run with local processes by `scripts/upgrade-local.mjs` (in `perf-compare.yml`) and inside umbrelOS by `umbrel-update.yml`.

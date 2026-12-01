@@ -154,13 +154,20 @@ export interface ActionRunDto {
   trace?: TraceEntry[];
 }
 
-/** Un passo eseguito: nodo, esito, tempi relativi all'inizio dell'esecuzione. */
+/**
+ * Un nodo eseguito: esito e tempi. Le esecuzioni ripetute dello stesso nodo (cicli, macro chiamate
+ * più volte) sono raccolte in una sola voce: `n` esecuzioni, `ms` totale, l'esito peggiore
+ * (errore > intercettato > simulato > flusso > ok) e l'ultimo messaggio d'errore.
+ */
 export interface TraceEntry {
   nodeId: string;
   type: string;
-  /** Millisecondi dall'inizio dell'esecuzione. */
+  /** Millisecondi dall'inizio dell'esecuzione alla prima esecuzione del nodo. */
   at: number;
+  /** Durata totale delle esecuzioni del nodo. */
   ms: number;
+  /** Esecuzioni raccolte in questa voce, se più di una. */
+  n?: number;
   /** simulated: nodo con effetti non eseguito (prova o debug in modalità simulata). */
   outcome: 'ok' | 'error' | 'caught' | 'flow' | 'simulated';
   error?: string;

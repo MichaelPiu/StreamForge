@@ -214,7 +214,7 @@ function Loaded({ initial, catalog, refs, onReload }: { initial: ActionWithTrigg
             enabled: n.enabled,
             unavailable: d?.requires && !available.has(n.type) ? `richiede ${d.requires}` : !d ? 'tipo non più disponibile' : null,
             breakpoint: breakpoints.has(n.subId),
-            trace: t ? { outcome: t.outcome, ms: t.ms, error: t.error } : null,
+            trace: t ? { outcome: t.outcome, ms: t.ms, error: t.error, n: t.n } : null,
             paused: pausedNode === n.id,
             issue: issueByNode.get(n.id) ?? null,
           },
@@ -897,7 +897,7 @@ function DebugPanel({ s, onCmd, onClose, busy }: { s: DebugSessionDto; onCmd: (c
           </table>
         </div>
       </div>
-      <div className="text-[11px] text-faint">{s.trace.length} passi eseguiti</div>
+      <div className="text-[11px] text-faint">{s.trace.reduce((a, t) => a + (t.n ?? 1), 0)} passi eseguiti in {s.trace.length} nodi</div>
     </div>
   );
 }

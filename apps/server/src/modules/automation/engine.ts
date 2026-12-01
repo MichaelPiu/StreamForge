@@ -36,8 +36,10 @@ export interface RunCtx {
   bool(v: unknown): boolean;
   exec(nodes: SubActionNode[] | undefined): Promise<Flow>;
   engine: AutomationEngine;
-  /** Passi eseguiti (condivisa con "Esegui azione" in linea e con le macro). */
+  /** Nodi eseguiti (condivisa con "Esegui azione" in linea e con le macro). */
   trace: TraceEntry[];
+  /** Voce della traccia per profondità e nodo: le ripetizioni si sommano invece di aggiungere voci. */
+  traceIndex: Map<string, TraceEntry>;
   /** Inizio dell'esecuzione principale (per i tempi relativi della traccia). */
   t0: number;
   /** Debug: chiamata prima di ogni nodo (punti di interruzione, passo-passo). */
@@ -56,6 +58,14 @@ export interface RunCtx {
 export type SubActionHandler = (ctx: RunCtx, params: Record<string, unknown>, node: SubActionNode) => Promise<Flow> | Flow;
 
 export class BreakSignal extends Error {}
+
+/** Tipo del nodo in cui è nato un errore (il più interno), per %lastErrorType% di "Prova / In caso di errore". */
+export const failedNodeType = new WeakMap<Error, string>();
+
+const OUTCOME_RANK: Record<TraceEntry['outcome'], number> = { ok: 0, flow: 1, simulated: 2, caught: 3, error: 4 };
+function setOutcome(e: TraceEntry, o: TraceEntry['outcome']): void {
+  if (OUTCOME_RANK[o] > OUTCOME_RANK[e.outcome]) e.outcome = o;
+}
 
 const MAX_STEPS = 10_000;
 const MAX_DEPTH = 8;
@@ -619,6 +629,7 @@ export class AutomationEngine {
       steps: parent?.steps ?? 0,
       log: parent?.log ?? [],
       trace: parent?.trace ?? [],
+      traceIndex: parent?.traceIndex ?? new Map(),
       t0: parent?.t0 ?? Date.now(),
       beforeNode: parent?.beforeNode,
       clock: parent?.clock ?? { paused: 0 },
@@ -673,12 +684,18 @@ export class AutomationEngine {
     const h = this.handlers.get(node.type);
     const start = Date.now();
     const pausedAtStart = ctx.clock.paused;
-    // Traccia: un elemento per nodo, completato all'uscita (i contenitori durano quanto i figli).
-    // Tempi al netto delle pause del debugger.
-    const entry: TraceEntry | null = ctx.trace.length < MAX_TRACE ? { nodeId: node.id, type: node.type, at: start - ctx.t0 - pausedAtStart, ms: 0, outcome: 'ok', depth: ctx.depth } : null;
-    if (entry) ctx.trace.push(entry);
+    // Traccia: una voce per nodo (e profondità), completata all'uscita; le ripetizioni nei cicli si
+    // sommano nella stessa voce. I contenitori durano quanto i figli; tempi al netto delle pause del debugger.
+    const key = `${ctx.depth}:${node.id}`;
+    let entry = ctx.traceIndex.get(key) ?? null;
+    if (entry) entry.n = (entry.n ?? 1) + 1;
+    else if (ctx.trace.length < MAX_TRACE) {
+      entry = { nodeId: node.id, type: node.type, at: start - ctx.t0 - pausedAtStart, ms: 0, outcome: 'ok', depth: ctx.depth };
+      ctx.trace.push(entry);
+      ctx.traceIndex.set(key, entry);
+    }
     if (ctx.simulate && subActionEffect(node.type, node.params ?? {}, this.extraSub.get(node.type)) !== 'none') {
-      if (entry) entry.outcome = 'simulated';
+      if (entry) setOutcome(entry, 'simulated');
       ctx.log.push(`≈ ${node.type}: simulata, nessun effetto`);
       return;
     }
@@ -688,23 +705,25 @@ export class AutomationEngine {
         throw new Error(off ? `${off.reason} (sub-action ${node.type})` : `Sub-action sconosciuta o integrazione non disponibile: ${node.type}`);
       }
       const flow = await h(ctx, node.params ?? {}, node);
-      if (entry && flow) entry.outcome = 'flow';
+      if (entry && flow) setOutcome(entry, 'flow');
       return flow;
     } catch (e) {
       if (e instanceof BreakSignal) {
-        if (entry) entry.outcome = 'flow';
+        if (entry) setOutcome(entry, 'flow');
         throw e;
       }
       const msg = e instanceof Error ? e.message : String(e);
+      if (e instanceof Error && !failedNodeType.has(e)) failedNodeType.set(e, node.type);
       if (entry) {
-        entry.outcome = 'error';
+        // Dentro un blocco "Prova" l'errore (non un annullamento o un timeout) sarà intercettato.
+        setOutcome(entry, ctx.tryDepth > 0 && !ctx.signal.aborted ? 'caught' : 'error');
         entry.error = msg.slice(0, 300);
       }
       ctx.log.push(`✗ ${node.type}: ${msg}`);
       if (ctx.action.onError === 'continue' && ctx.tryDepth === 0 && !ctx.signal.aborted) return;
       throw e instanceof Error ? e : new Error(msg);
     } finally {
-      if (entry) entry.ms = Date.now() - start - (ctx.clock.paused - pausedAtStart);
+      if (entry) entry.ms += Date.now() - start - (ctx.clock.paused - pausedAtStart);
     }
   }
 

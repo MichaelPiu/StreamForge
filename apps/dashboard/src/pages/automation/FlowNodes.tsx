@@ -15,7 +15,7 @@ export type FlowNodeData = {
   unavailable: string | null;
   breakpoint: boolean;
   /** Esito dell'ultima prova o sessione di debug. */
-  trace: Pick<TraceEntry, 'outcome' | 'ms' | 'error'> | null;
+  trace: Pick<TraceEntry, 'outcome' | 'ms' | 'error' | 'n'> | null;
   paused: boolean;
   issue: string | null;
 };
@@ -69,7 +69,7 @@ function SubNodeView({ data, selected }: NodeProps<SubFlowNode>) {
         </div>
         {t && (
           <span className={cx('rounded px-1 text-[10px] font-medium', t.outcome === 'error' ? 'bg-bad/15 text-bad' : t.outcome === 'caught' ? 'bg-warn/15 text-warn' : t.outcome === 'simulated' ? 'bg-cyan/15 text-cyan' : 'bg-ok/15 text-ok')} title={t.outcome === 'simulated' ? 'Non eseguito: prova simulata' : t.error}>
-            {t.outcome === 'error' ? 'errore' : t.outcome === 'caught' ? 'intercettato' : t.outcome === 'simulated' ? 'simulato' : `${t.ms} ms`}
+            {t.outcome === 'error' ? 'errore' : t.outcome === 'caught' ? 'intercettato' : t.outcome === 'simulated' ? 'simulato' : `${t.n ? `${t.n}× · ` : ''}${t.ms} ms`}
           </span>
         )}
       </div>

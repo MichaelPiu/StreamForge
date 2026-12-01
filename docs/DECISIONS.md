@@ -298,3 +298,85 @@ Le code delle azioni (persistenti in SQLite, FIFO) e la coda degli effetti (in m
 - **In comune:** concorrenza, pausa, regole di avvio, backpressure e statistiche.
 - **Diverso:** solo il backlog.
 - **Backpressure delle azioni:** oltre 10 000 esecuzioni in attesa in una coda, le nuove vengono registrate come **fallite con motivo**, mai perse in silenzio.
+
+### D-24 — Editor visuale come vista dell'albero, non come secondo motore (M2)
+The tree of `SubActionNode`s stays the only executable format.
+- **The graph is a view of it**, converted both ways (`toGraph` / `toTree`) by pure functions in `packages/shared/src/automation-graph.ts`.
+- **Validation:** `toTree` rejects:
+  - nodes with two predecessors;
+  - cycles;
+  - detached pieces (only the root is reported);
+  - ports a type doesn't have;
+  - outputs that are already connected.
+- **Ports:** `next` (sequence), `body` (containers), `then`/`else` (If, Try), `trigger`.
+- **Positions:** go in the optional field `ActionDef.layout`, ignored by the engine.
+- **Exit criterion:** `toTree(toGraph(a)) ≡ a`, layout excluded. Verified on:
+  - 1,000 random trees;
+  - the templates;
+  - every action saved through the API.
+- **Anomalous trees:** the API accepts children on sub-actions that don't use them (imported data). The graph keeps them on their own ports, so the round-trip stays exact.
+- **Why:** two formats (graph and tree) executed separately would mean two engines to keep aligned. A view costs a conversion and nothing else.
+
+### D-25 — Il debugger esegue davvero, fuori dalle code (M2)
+A debug session runs the action's real sub-actions. There is no "simulation", because a dry run would give false results for chat, OBS and the network.
+- **Separate from the live queues:** the session runs outside the queues (pseudo-queue `__debug`), so a pause in the debugger doesn't block the live automations.
+- **Limits:**
+  - 3 open sessions;
+  - 10 minutes paused at most;
+  - no retries;
+  - no repetition after a restart.
+- **Trace:** durations are net of the pauses.
+- **Permissions:** debugging requires `automation:run` (moderator allowed); restoring versions and templates requires `automation:write`.
+
+### D-26 — Versioni a ogni salvataggio, bozze separate dall'azione attiva (M2)
+- **Versions:**
+  - every save through the API creates a version, but only if something changed;
+  - the last 50 are kept;
+  - restoring creates a new version;
+  - the last version of a deleted action stays for 30 days, so the action can be restored;
+  - an action created before versions existed (0.2.0) gets its previous state saved on the first save.
+- **Editor draft:**
+  - goes in `automation_action_drafts` and never touches the active action;
+  - saving deletes it;
+  - the server answers `null` when there is none.
+
+### D-27 — Macro con argomenti isolati (M2)
+A macro is an action with `kind: 'macro'`, declared inputs and outputs, and no triggers.
+- **Call:** `core.call_macro` runs it with **new** arguments (its inputs only).
+- **Return:** it copies back to the caller **only** the declared outputs, with an optional prefix.
+- **Why not "Esegui azione":** "Esegui azione" with wait shares the arguments; that would let a reused macro read or overwrite the caller's variables.
+- **Shared limits:** depth limit and trace shared with "Esegui azione"; calling a macro with "Esegui azione" is an explicit error.
+
+### D-28 — Priorità e cooldown delle azioni (M2)
+- **Priority:**
+  - 0–100 per action, plus an override per run (manual or API);
+  - the queue orders by priority, then by arrival;
+  - it's a column of `automation_runs` with an index, so it survives restarts.
+- **Cooldown (global and per user):**
+  - applies only to runs started by a trigger; a manual test always goes through;
+  - a skip is configured behaviour, not a loss: it is counted (`skipped` counter in the queue stats) but not written to the history, which a cooldown would otherwise flood.
+
+### D-29 — Tipi esposti dai moduli e tipi non più disponibili (M2)
+- **Registration by modules:** `engine.register(type, handler, descriptor?)` and `engine.registerTrigger(descriptor)` let a module or plugin add sub-actions and triggers to the catalog and to validation.
+- **Smart devices:** the "Smart Device" category appears only when a provider registers (M6). It is never simulated.
+- **Types that disappeared:** a type already present in a saved action stays saveable even if its module no longer registers it. At runtime it fails with a clear message, so an action doesn't become uneditable because a plugin was removed.
+
+### D-30 — Prova e debug simulati per impostazione (M2, verifica)
+Prova e Debug nell'editor non devono produrre effetti per errore durante un test.
+- **Fuori dalle code:** entrambi sono sessioni del debugger nella pseudo-coda `__debug`. Non occupano posti nelle lane, non vengono ripresi né ripetuti dopo un riavvio, e la pausa, lo svuotamento o lo stop di una coda live non li toccano (e viceversa).
+- **Simulazione predefinita:** ogni sub-action ha un effetto, `none`, `state` o `external` (`subActionEffect`).
+  - Con `simulate` (predefinito) si eseguono solo i nodi `none`: logica, argomenti, letture locali, attese, commenti, "Esegui azione" in linea e macro, i cui nodi sono valutati uno per uno.
+  - Gli altri compaiono nella traccia come `simulated`: globali, contatori, punti, file, code, stato di azioni e trigger, esecuzioni accodate, eventi personalizzati, chat, Twitch, OBS, overlay, effetti, rete, Desktop Bridge.
+- **Effetti reali:** servono una casella esplicita, che non viene ricordata. La sessione finisce nell'audit come `automation.debug_started_real_effects`.
+- **Tipi di integrazioni e plugin:** dichiarano `effect` nel descrittore. Senza dichiarazione valgono `external`, per prudenza.
+- **"Esegui" dell'elenco azioni:** resta l'esecuzione reale nella coda dell'azione, come nella 0.2.0.
+
+### D-31 — Traccia aggregata per nodo e compatta (M2, verifica)
+- **Il problema:** nel confronto a tre sulla stessa macchina (5 giri, mediane), il motore di M2 era più lento di M1 del 9% su amd64.
+  - Con la traccia disattivata, M2 è pari a M1: tutto il costo era la traccia.
+  - La traccia aveva una voce per ogni esecuzione di nodo: 106 per un'azione con un ciclo da 100, fino al limite di 500. Ogni voce veniva scritta, riletta e inviata alla dashboard.
+- **La correzione:**
+  - **una voce per nodo e profondità.** Le ripetizioni (cicli, macro richiamate) si sommano: `n` esecuzioni, durata totale, esito peggiore (errore > intercettato > simulato > flusso > ok), ultimo messaggio d'errore. Bastano all'editor, che mostra l'esito per nodo, e i cicli lunghi non si troncano più a 500 voci;
+  - **"intercettato" deciso quando l'errore nasce,** cioè dentro un blocco "Prova" e senza annullamento o timeout, invece di riscrivere le voci a posteriori. Il tipo del nodo fallito viaggia con l'errore e alimenta `%lastErrorType%`;
+  - **nel database la traccia è salvata come tuple;**
+  - **la notifica live, l'annullamento e l'elenco delle esecuzioni non leggono la traccia.**

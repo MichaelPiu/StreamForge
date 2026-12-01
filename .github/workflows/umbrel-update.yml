@@ -214,7 +214,7 @@ jobs:
           S "rm -rf '$PKG' && cp -a /root/pkg-from '$PKG'"
           U apps.stop.mutate --appId "$APP"
           wait_state stopped 300
-          SUM=$(db_sum prima); echo "database migrato: $SUM"; echo "DB_SUM=$SUM" >> "$GITHUB_ENV"
+          DB_SUM=$(db_sum prima); echo "database migrato: $DB_SUM"
           U apps.update.mutate --appId "$APP" || echo "::warning::apps.update verso la versione precedente ha restituito errore"
           sleep 45
           IMG=$(D inspect "$C" --format '{{.Config.Image}}' 2>/dev/null || true); echo "immagine: $IMG"

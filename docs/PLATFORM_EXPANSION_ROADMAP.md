@@ -1,9 +1,10 @@
 # StreamForge: roadmap tecnica di "Master Expansion & Complete Platform"
 
-> **Stato al 2026-11-29:**
+> **Stato al 2026-12-01:**
 > - fase 0 completata;
-> - **M1 completata** sul branch ([M1_REPORT.md](M1_REPORT.md)), in attesa dell'approvazione del proprietario;
-> - M2 non iniziata.
+> - **M1 approvata** dal proprietario il 2026-12-01 ([M1_REPORT.md](M1_REPORT.md), con lo scostamento RAM di +1 MB accettato e documentato);
+> - **M2 completata** sul branch ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)), in attesa dell'approvazione del proprietario;
+> - M3 non iniziata.
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
 >

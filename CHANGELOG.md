@@ -23,6 +23,35 @@ Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansi
 - **Dashboard più leggera:** le pagine si caricano quando si aprono. Il primo caricamento scende da ~600 KB a ~293 KB (92 KB compressi).
 - **Misure:** RAM per modulo e test prolungato (soak) in CI su amd64 e arm64.
 
+### M2 — Automation Center
+- **Editor visuale a nodi** (nuovo, nella pagina Automazioni):
+  - si apre su ogni azione esistente, che torna identica;
+  - palette con ricerca, clic o trascinamento;
+  - collegamenti validati (un solo predecessore, nessun ciclo, porte del tipo giusto);
+  - duplicazione, annulla/ripeti, riordino automatico, bozza salvata da sola.
+  L'editor a elenco resta disponibile.
+- **Prova e debugger:**
+  - la prova mostra su ogni nodo esito e durata;
+  - il debug si ferma ai punti di interruzione o procede passo-passo, mostra gli argomenti e si può continuare o fermare;
+  - entrambi girano fuori dalle code della live e, per impostazione, in **simulazione**: chat, Twitch, OBS, overlay, effetti, rete, globali, contatori, code e file non vengono toccati e i nodi compaiono come «simulato»;
+  - gli effetti reali vanno chiesti ogni volta con una casella e finiscono nell'audit.
+- **Versioni:** ogni salvataggio crea una versione (ultime 50), con confronto e ripristino; anche le azioni eliminate si ripristinano per 30 giorni.
+- **Template:** 9 template originali e template dell'utente (con le macro e i comandi che servono). Applicare un template crea sempre copie nuove.
+- **Macro:** azioni riutilizzabili con ingressi e uscite, chiamate con "Chiama macro", con argomenti isolati da quelli del chiamante.
+- **Priorità** nelle code delle azioni (0–100) e **cooldown** globale e per utente sulle azioni.
+- **Prova / In caso di errore:** nuovo blocco con `%lastError%` e `%lastErrorType%`.
+- **Traccia** di ogni esecuzione nella cronologia: per ogni nodo esito, durata e ripetizioni.
+- **Duplicazione** di un'azione (con i trigger della copia disattivati).
+- **Integrazioni e plugin** possono esporre al motore le proprie sub-action e i propri trigger.
+- **Corretto:**
+  - con una coda in pausa e azioni in attesa, la 0.2.0 riarmava un timer da 50 ms finché la coda restava in pausa;
+  - l'import in "copia" non aggiornava i riferimenti di "Esegui azione" verso le azioni copiate.
+  - le azioni salvate con la 0.2.0 risultano con priorità 50 anche nell'API (prima il campo mancava).
+- **Traccia leggera:** una voce per nodo, con il numero di ripetizioni nei cicli e la durata totale; un ciclo da 1000 giri non viene più troncato. Salvata in forma compatta e non inclusa nelle notifiche live.
+- **Dashboard:**
+  - primo caricamento a 290 KB (era 293 KB in M1);
+  - l'editor (con `@xyflow/react`, MIT) è un chunk separato che si scarica solo quando si apre.
+
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 
 Immagine pubblica `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, costruita dal commit `6c55b1a` (tag `v0.2.0`). Community App Store aggiornato. Aggiornamento dalla 0.1.0 e rollback verificati in umbrelOS containerizzato su amd64 e arm64. **Non** verificati: Umbrel reale, OBS Studio, Twitch e OBS WebSocket reali ([report](docs/RELEASE_MILESTONE_REPORT.md)).

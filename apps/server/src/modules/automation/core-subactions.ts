@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { OutboundHttp, isNonPublicAddress } from '../../core/net/outbound.ts';
-import { BreakSignal, weightedPick, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
+import { BreakSignal, failedNodeType, weightedPick, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
 import { stringify } from './vars.ts';
 import type { SubActionNode } from '@streamforge/shared';
 
@@ -71,7 +71,6 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     await engine.runMacro(ctx, ctx.sub(p.macroId), inputs, typeof p.prefix === 'string' ? p.prefix : '');
   });
   r('logic.try', async (ctx, _p, node) => {
-    const mark = ctx.trace.length;
     ctx.tryDepth++;
     let failed: unknown;
     try {
@@ -82,12 +81,9 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     } finally {
       ctx.tryDepth--;
     }
-    const inside = ctx.trace.slice(mark).filter((t) => t.outcome === 'error');
-    // Il nodo che ha fallito è l'ultimo registrato; i contenitori intorno risultano anch'essi intercettati.
-    const errEntry = inside.at(-1);
-    for (const t of inside) t.outcome = 'caught';
+    // Le voci della traccia dentro il blocco sono già "intercettate" (execNode con tryDepth > 0).
     ctx.args.set('lastError', failed instanceof Error ? failed.message : String(failed));
-    ctx.args.set('lastErrorType', errEntry?.type ?? '');
+    ctx.args.set('lastErrorType', failed instanceof Error ? (failedNodeType.get(failed) ?? '') : '');
     ctx.log.push(`↪ errore intercettato: ${failed instanceof Error ? failed.message : String(failed)}`);
     return ctx.exec(node.elseChildren);
   });

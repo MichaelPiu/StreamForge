@@ -234,6 +234,37 @@ describe('traccia delle esecuzioni', () => {
     expect(r!.trace![0]!.ms).toBeGreaterThanOrEqual(delay.ms);
     expect((await runs(a.id))[0]!.trace).toBeUndefined();
   });
+
+  it('le ripetizioni nei cicli si sommano in una voce per nodo: 1000 giri non troncano la traccia', async () => {
+    const body = setArg('i', '%loopIndex%');
+    const loop = node('logic.repeat', { count: '1000' }, { children: [body] });
+    const after = setArg('dopo', 'sì');
+    const a = await action({ name: 'traccia ciclo', subActions: [loop, after] });
+    await runNow(a.id);
+    const [r] = await finished(a.id);
+    expect(r!.status).toBe('done');
+    expect(r!.trace!.map((t) => [t.nodeId, t.n])).toEqual([
+      [loop.id, undefined],
+      [body.id, 1000],
+      [after.id, undefined],
+    ]);
+    expect(r!.steps).toBe(1002);
+  });
+
+  it('errore intercettato al secondo giro di un ciclo: la voce risulta "intercettato", il tipo arriva a %lastErrorType%', async () => {
+    const fail = node('logic.if', { left: '%loopIndex%', op: 'eq', right: '1' }, { children: [node('core.fail', { message: 'secondo giro' })] });
+    const tryNode = node('logic.try', {}, { children: [fail], elseChildren: [setArg('preso', '%lastError%|%lastErrorType%')] });
+    const a = await action({ name: 'try nel ciclo', subActions: [node('logic.repeat', { count: '3' }, { children: [tryNode] })] });
+    await runNow(a.id);
+    const [r] = await finished(a.id);
+    expect(r!.status).toBe('done');
+    expect(r!.args).toMatchObject({ preso: 'secondo giro|core.fail' });
+    const byType = new Map(r!.trace!.map((t) => [t.type, t]));
+    expect(byType.get('core.fail')).toMatchObject({ outcome: 'caught', error: 'secondo giro' });
+    expect(byType.get('logic.if')).toMatchObject({ outcome: 'caught', n: 3 });
+    expect(byType.get('logic.try')).toMatchObject({ outcome: 'ok', n: 3 });
+    expect(r!.trace!.some((t) => t.outcome === 'error')).toBe(false);
+  });
 });
 
 describe('versioni, ripristino, bozze, duplicazione', () => {
