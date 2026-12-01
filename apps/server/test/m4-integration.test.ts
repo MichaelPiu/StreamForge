@@ -136,6 +136,28 @@ describe('chat → comandi M2 → Community e Soundboard', () => {
     await waitUntil(async () => (await call<{ profile: { sounds: number; quests: number } }>(srv.base, s, 'GET', '/api/v1/community/profiles/twitch:anna')).body.profile.quests === 1, 5000);
   });
 
+  it('ricompensa Twitch collegata a un suono (evento simulato): suona senza addebitare punti virtuali, solo per quella ricompensa', async () => {
+    const sounds = (await call<{ sounds: { soundId: string; command: string }[] }>(srv.base, s, 'GET', '/api/v1/soundboard')).body.sounds;
+    const ding = sounds.find((x) => x.command === 'ding')!;
+    await call(srv.base, s, 'PUT', `/api/v1/soundboard/sounds/${ding.soundId}`, { ...ding, cost: 25 });
+    expect((await call(srv.base, s, 'POST', '/api/v1/soundboard/rewards', { soundId: ding.soundId })).status).toBe(400);
+    expect((await call(srv.base, s, 'POST', '/api/v1/soundboard/rewards', { soundId: 'nessuno', rewardId: 'r1' })).status).toBe(404);
+    const bound = await call<{ actionId: string }>(srv.base, s, 'POST', '/api/v1/soundboard/rewards', { soundId: ding.soundId, rewardId: 'rw-ding' });
+    expect(bound.status).toBe(201);
+    expect(srv.sf.ctx.db.all("SELECT 1 FROM audit_log WHERE action = 'soundboard.reward_bound' AND target = ?", [ding.soundId])).toHaveLength(1);
+    // Come lo pubblicherebbe l'adattatore Twitch dopo un riscatto EventSub (qui simulato).
+    const redeem = (login: string, rewardId: string, id: string) =>
+      srv.sf.ctx.bus.publish({ platform: 'twitch', type: 'channel_points', sourceId: id, user: { id: login, login, displayName: login }, message: null, data: { rewardId, rewardTitle: 'Ding', redemptionId: id } });
+    const fanPlays = async () => (await call<{ user: string }[]>(srv.base, s, 'GET', '/api/v1/soundboard/plays')).body.filter((p) => p.user === 'twitch:fan').length;
+    redeem('fan', 'altra-ricompensa', 'red-0');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(await fanPlays()).toBe(0); // un'altra ricompensa non fa suonare nulla
+    redeem('fan', 'rw-ding', 'red-1');
+    await waitUntil(async () => (await fanPlays()) === 1, 5000);
+    // Pagato con i punti canale di Twitch: nessun addebito sul saldo virtuale (che è zero).
+    expect(srv.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM points_ledger WHERE user = 'twitch:fan'")!.n).toBe(0);
+  });
+
   it('permessi: il moderatore gestisce riscatti e giveaway ma non corregge saldi né configura', async () => {
     await call(srv.base, s, 'POST', '/api/v1/auth/users', { username: 'mod-com', password: 'password-moderatore-c', role: 'moderator' });
     const m = await login(srv.base, 'mod-com', 'password-moderatore-c');
