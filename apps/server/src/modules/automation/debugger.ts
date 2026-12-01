@@ -5,8 +5,11 @@ import type { AutomationEngine, RunCtx } from './engine.ts';
 /**
  * Debugger passo-passo dell'Automation Center.
  *
- * Una sessione esegue davvero l'azione (le sub-action hanno effetti reali: nessuna simulazione)
- * ma fuori dalle code, così non blocca le automazioni della live. Prima di ogni nodo il motore
+ * Una sessione esegue l'azione fuori dalle code (pseudo-coda `__debug`): non occupa posti nelle
+ * lane, non blocca le automazioni della live e non viene ripresa né ripetuta dopo un riavvio.
+ * Modalità simulata (predefinita): i nodi con effetti (stato di StreamForge o servizi esterni:
+ * chat, OBS, rete, code, globali…) non vengono eseguiti; con `simulate: false` gli effetti sono reali.
+ * La "Prova" dell'editor è una sessione senza punti di interruzione. Prima di ogni nodo il motore
  * chiama `beforeNode`: se il nodo ha un punto di interruzione o si sta procedendo passo-passo,
  * l'esecuzione si ferma finché arriva un comando (continua, passo, ferma).
  *
@@ -64,14 +67,14 @@ export class AutomationDebugger {
   }
 
   /** Avvia una sessione: ritorna subito lo stato (l'esecuzione prosegue in background). */
-  start(actionId: string, args: Record<string, unknown>, opts: { breakpoints: string[]; step: boolean; user: string }): DebugSessionDto {
+  start(actionId: string, args: Record<string, unknown>, opts: { breakpoints: string[]; step: boolean; user: string; simulate: boolean }): DebugSessionDto {
     const a = this.engine.store.action(actionId);
     if (!a) throw new DebugError('not_found', 'Azione non trovata');
     const open = [...this.sessions.values()].filter((x) => x.dto.status === 'running' || x.dto.status === 'paused').length;
     if (open >= MAX_SESSIONS) throw new DebugError('too_many', `Già ${MAX_SESSIONS} sessioni di debug aperte: fermane una`);
     const runId = this.engine.createDebugRun(a, args, opts.user);
     const s: Session = {
-      dto: { runId, actionId: a.id, actionName: a.name, user: opts.user, status: 'running', pausedAt: null, breakpoints: [...new Set(opts.breakpoints)].slice(0, 200), stepping: opts.step, args: {}, trace: [], error: null, startedAt: Date.now() },
+      dto: { runId, actionId: a.id, actionName: a.name, user: opts.user, status: 'running', pausedAt: null, breakpoints: [...new Set(opts.breakpoints)].slice(0, 200), stepping: opts.step, args: {}, trace: [], error: null, startedAt: Date.now(), simulate: opts.simulate },
       ctx: null,
       resume: null,
       pauseTimer: null,
@@ -81,6 +84,7 @@ export class AutomationDebugger {
       .execute(runId, a.id, args, 1, {
         beforeNode: (ctx, node) => this.beforeNode(s, ctx, node),
         onCtx: (ctx) => (s.ctx = ctx),
+        simulate: opts.simulate,
       })
       .finally(() => this.finish(s));
     return this.state(runId);

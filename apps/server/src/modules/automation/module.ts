@@ -421,12 +421,12 @@ export function automationModule(ctx: AppContext): AutomationModule {
         throw e;
       };
       const NodeIds = Type.Array(Type.String({ maxLength: 40 }), { maxItems: 200 });
-      app.post('/api/v1/automation/actions/:id/debug', { preHandler: guards.mutate, schema: { ...IdParams, body: Type.Object({ args: Type.Optional(Type.Record(Type.String({ maxLength: 60 }), Type.Union([Type.String({ maxLength: 2000 }), Type.Number(), Type.Boolean()]))), breakpoints: Type.Optional(NodeIds), step: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req, reply) => {
-        const b = req.body as { args?: Record<string, unknown>; breakpoints?: string[]; step?: boolean };
+      app.post('/api/v1/automation/actions/:id/debug', { preHandler: guards.mutate, schema: { ...IdParams, body: Type.Object({ args: Type.Optional(Type.Record(Type.String({ maxLength: 60 }), Type.Union([Type.String({ maxLength: 2000 }), Type.Number(), Type.Boolean()]))), breakpoints: Type.Optional(NodeIds), step: Type.Optional(Type.Boolean()), simulate: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req, reply) => {
+        const b = req.body as { args?: Record<string, unknown>; breakpoints?: string[]; step?: boolean; simulate?: boolean };
         const user = req.session!.user.username;
         try {
-          const st = debug.start((req.params as { id: string }).id, { user, userLogin: user, platform: 'system', isTest: true, ...(b.args ?? {}) }, { breakpoints: b.breakpoints ?? [], step: b.step === true, user });
-          audit(req, 'automation.debug_started', st.runId);
+          const st = debug.start((req.params as { id: string }).id, { user, userLogin: user, platform: 'system', isTest: true, ...(b.args ?? {}) }, { breakpoints: b.breakpoints ?? [], step: b.step === true, user, simulate: b.simulate !== false });
+          audit(req, st.simulate ? 'automation.debug_started' : 'automation.debug_started_real_effects', st.runId);
           return reply.code(202).send(st);
         } catch (e) {
           return debugFail(e);

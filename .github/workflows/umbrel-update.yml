@@ -7,9 +7,13 @@ name: Prova di aggiornamento e rollback su umbrelOS
 #   2. copia il pacchetto candidato (deploy/umbrel di questo commit) nella copia locale dello store
 #      dentro umbrelOS e lancia l'aggiornamento di umbreld, come farebbe l'utente da Umbrel;
 #   3. verifica dati, migrazione con copia automatica, routing, login, overlay, API esterne;
+#      automazioni (scripts/upgrade-check.mjs): migrazioni applicate, integrità, azioni/trigger/code/
+#      esecuzioni in attesa della versione precedente identiche, poi versioni, bozze, macro e template
+#      creati sulla candidata e ritrovati dopo un riavvio;
 #   4. rollback: rimette il pacchetto precedente, verifica che la versione vecchia si fermi sul
 #      database migrato, riporta i dati alla copia pre-migration (ROLLBACK.md, punto B) e verifica
-#      che i dati scritti prima dell'aggiornamento ci siano tutti.
+#      che i dati scritti prima dell'aggiornamento ci siano tutti (automazioni comprese; le aggiunte
+#      fatte sulla candidata si recuperano con un'esportazione, se usano solo tipi della versione vecchia).
 # Immagine candidata: se `candidate_image` è vuoto, si costruisce da questo commit e si serve da un
 # registry locale al runner (nessuna pubblicazione); altrimenti si usa il riferimento dato
 # (es. l'immagine pubblicata su GHCR, prima di aggiornare lo store).
@@ -106,6 +110,10 @@ jobs:
           }
           image_label() { D image inspect "$(D inspect "$C" --format '{{.Image}}')" --format '{{index .Config.Labels "org.opencontainers.image.version"}}'; }
           in_app() { docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" "$@"; }
+          # Script di verifica delle automazioni nella cartella dati dell'app: c'è anche nelle immagini
+          # che non lo includono (la versione dello store) e sopravvive alla sostituzione del container.
+          put_check() { docker cp scripts/upgrade-check.mjs umbrelos-test:"$DATA/upgrade-check.mjs" && S "chown 1000:1000 '$DATA/upgrade-check.mjs'"; }
+          db_sum() { S "sha256sum '$DATA/streamforge.db' | cut -d' ' -f1"; }
           EOF
 
       - name: Avvio di umbrelOS ${{ inputs.umbrelos }}
@@ -141,6 +149,8 @@ jobs:
         run: |
           . "$RUNNER_TEMP/u.sh"
           in_app node persistence-check.mjs write /data/sf-before-update.json
+          put_check
+          in_app node /data/upgrade-check.mjs seed /data/sf-upgrade.json
           S "ls -la '$DATA'"
 
       - name: Aggiornamento alla candidata con umbreld (pacchetto di questo commit)
@@ -173,6 +183,8 @@ jobs:
           S "ls '$DATA'/backups/pre-migration-*.db" >/dev/null || { echo "::error::nessuna copia pre-migration"; exit 1; }
           echo "copia automatica pre-migration presente" >> "$GITHUB_STEP_SUMMARY"
           in_app node persistence-check.mjs verify /data/sf-before-update.json
+          in_app node /data/upgrade-check.mjs upgraded /data/sf-upgrade.json
+          echo "automazioni: migrazioni, dati della ${{ inputs.from_version }} e dati nuovi (versioni, bozza, macro, template) verificati" >> "$GITHUB_STEP_SUMMARY"
           in_app node smoke.mjs
           CHECK_EXT=1 node scripts/umbrel-e2e.mjs
           echo "$VERSION: dati della ${{ inputs.from_version }} presenti, smoke, gateway, overlay e API esterne superati" >> "$GITHUB_STEP_SUMMARY"
@@ -185,17 +197,24 @@ jobs:
           wait_state ready 300
           wait_healthy
           in_app node persistence-check.mjs verify /data/sf-after-update.json
+          in_app node /data/upgrade-check.mjs restarted /data/sf-upgrade.json
+          echo "dopo il riavvio: versioni, bozza, macro e template presenti" >> "$GITHUB_STEP_SUMMARY"
 
       - name: "Rollback, passo 1: la versione precedente si ferma sul database migrato"
         run: |
           . "$RUNNER_TEMP/u.sh"
           S "rm -rf '$PKG' && cp -a /root/pkg-from '$PKG'"
+          U apps.stop.mutate --appId "$APP"
+          wait_state stopped 300
+          SUM=$(db_sum); echo "database migrato: $SUM"; echo "DB_SUM=$SUM" >> "$GITHUB_ENV"
           U apps.update.mutate --appId "$APP" || echo "::warning::apps.update verso la versione precedente ha restituito errore"
           sleep 45
           IMG=$(D inspect "$C" --format '{{.Config.Image}}' 2>/dev/null || true); echo "immagine: $IMG"
           case "$IMG" in *":${{ inputs.from_version }}@"*) ;; *) echo "::error::umbreld non ha rimesso la ${{ inputs.from_version }} (immagine: ${IMG:-nessuna})"; exit 1 ;; esac
           if D logs "$C" 2>&1 | grep -q 'versione più recente'; then
             echo "la ${{ inputs.from_version }} si rifiuta di partire sul database migrato (atteso, ADR-033)" | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$(db_sum)" = "$DB_SUM" ] || { echo "::error::la ${{ inputs.from_version }} ha modificato il database migrato"; exit 1; }
+            echo "database migrato intatto (sha256)" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             D logs --tail 30 "$C" 2>&1 || true
             echo "::error::la ${{ inputs.from_version }} non ha segnalato il database più recente"; exit 1
@@ -212,6 +231,7 @@ jobs:
           wait_healthy
           [ "$(image_label)" = "${{ inputs.from_version }}" ]
           in_app node persistence-check.mjs verify /data/sf-before-update.json
+          in_app node /data/upgrade-check.mjs rolled-back /data/sf-upgrade.json
           in_app node smoke.mjs
           node scripts/umbrel-e2e.mjs
           echo "rollback alla ${{ inputs.from_version }}: dati di prima dell'aggiornamento presenti, smoke e gateway superati" >> "$GITHUB_STEP_SUMMARY"

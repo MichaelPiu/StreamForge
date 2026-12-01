@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AUTOMATION_TEMPLATES, diffActions, isEmptyDiff, sameAction, stableJson, toGraph, toTree, type ActionDef, type ActionRunDto, type DebugSessionDto, type TriggerDef } from '@streamforge/shared';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
@@ -481,6 +483,149 @@ describe('debugger passo-passo', () => {
     const list = await runs(a.id);
     expect(list.length).toBe(1);
     expect(['interrupted', 'cancelled']).toContain(list[0]!.status);
+  });
+});
+
+describe('isolamento di prova e debug dalla live', () => {
+  const dbg = (runId: string) => call<DebugSessionDto>(s.base, sess, 'GET', `/api/v1/automation/debug/${runId}`);
+  const cmd = (runId: string, command: string) => call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/debug/${runId}`, { command });
+  const startDbg = async (actionId: string, body: Record<string, unknown>) => {
+    const r = await call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/actions/${actionId}/debug`, body);
+    expect(r.status, JSON.stringify(r.body)).toBe(202);
+    return r.body;
+  };
+  const ended = async (runId: string) => {
+    await waitUntil(async () => !['running', 'paused'].includes((await dbg(runId)).body.status), 8000);
+    return (await dbg(runId)).body;
+  };
+  const global = async (name: string) => (await call<{ persisted: { name: string; value: unknown }[] }>(s.base, sess, 'GET', '/api/v1/automation/globals')).body.persisted.find((g) => g.name === name)?.value;
+  const queue = async (id: string) => (await call<{ id: string; paused: boolean; pending: number }[]>(s.base, sess, 'GET', '/api/v1/automation/queues')).body.find((q) => q.id === id)!;
+  const counter = async (name: string) => (await call<{ name: string; value: number }[]>(s.base, sess, 'GET', '/api/v1/automation/counters')).body.find((c) => c.name === name)?.value;
+  const eventCount = () => s.sf.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM events')!.n;
+  const calls = { esterno: 0, stato: 0, puro: 0 };
+  let fixture: { a: string; b: string; q: string; ids: Record<string, string> };
+
+  beforeAll(async () => {
+    const engine = s.sf.modules.automation.engine;
+    // Tipi di un'integrazione: uno senza dichiarazione (trattato come esterno), uno di stato, uno puro.
+    engine.register('isol.esterno', () => void calls.esterno++, { category: 'Isolamento', label: 'Esterno', params: [] });
+    engine.register('isol.stato', () => void calls.stato++, { category: 'Isolamento', label: 'Stato', params: [], effect: 'state' });
+    engine.register('isol.puro', (ctx) => void (calls.puro++, ctx.args.set('puro', 'sì')), { category: 'Isolamento', label: 'Puro', params: [], effect: 'none' });
+    const q = (await call<{ id: string }>(s.base, sess, 'PUT', '/api/v1/automation/queues/new', { name: 'live isolamento', blocking: true, paused: false })).body.id;
+    const b = await action({ name: 'accodata dal debug', queueId: q, subActions: [setArg('x', 'y')] });
+    const inlineChild = await action({ name: 'in linea isolamento', subActions: [node('core.global_set', { name: 'isol_inline', value: 'modificata', persisted: true, operation: 'set' }), setArg('dalInline', 'ok')] });
+    const macro = await action({ name: 'macro isolamento', kind: 'macro', inputs: [{ name: 'v' }], outputs: ['out'], subActions: [node('counter.update', { name: 'isol_cnt', operation: 'add', value: '5' }), setArg('out', '%v%!')] });
+    await call(s.base, sess, 'PUT', '/api/v1/automation/globals/isol_g', { value: 'prima', persisted: true });
+    await call(s.base, sess, 'PUT', '/api/v1/automation/globals/isol_inline', { value: 'prima', persisted: true });
+    await call(s.base, sess, 'PUT', '/api/v1/automation/counters/isol_cnt', { value: 1 });
+    const ids: Record<string, string> = {};
+    const n = (k: string, type: string, params: Record<string, unknown> = {}) => {
+      const x = node(type, params);
+      ids[k] = x.id;
+      return x;
+    };
+    const a = await action({
+      name: 'sotto prova',
+      onError: 'continue',
+      subActions: [
+        n('arg', 'core.set_argument', { name: 'calcolo', value: '$math(2 + 3)$' }),
+        n('if', 'logic.if', { left: '%calcolo%', op: 'eq', right: '5' }),
+        n('globalGet', 'core.global_get', { name: 'isol_g', into: 'letta' }),
+        n('globalSet', 'core.global_set', { name: 'isol_g', value: 'dopo', persisted: true, operation: 'set' }),
+        n('counter', 'counter.update', { name: 'isol_cnt', operation: 'add', value: '1' }),
+        n('pause', 'queue.pause', { queueId: q, paused: true }),
+        n('enqueue', 'core.run_action', { actionId: b.id, wait: false }),
+        n('inline', 'core.run_action', { actionId: inlineChild.id, wait: true }),
+        n('macro', 'core.call_macro', { macroId: macro.id, inputs: '{"v":"m"}', prefix: '' }),
+        n('custom', 'core.trigger_custom_event', { name: 'isolamento.prova', data: '{}' }),
+        n('fetch', 'net.fetch', { url: 'http://127.0.0.1:9/', method: 'GET', into: 'r' }),
+        n('chat', 'chat.send', { platform: 'twitch', message: 'non deve partire' }),
+        n('obs', 'obs.set_scene', { scene: 'Scena live' }),
+        n('fileWrite', 'file.write', { path: 'isolamento.txt', text: 'x' }),
+        n('esterno', 'isol.esterno'),
+        n('stato', 'isol.stato'),
+        n('puro', 'isol.puro'),
+      ],
+    });
+    fixture = { a: a.id, b: b.id, q, ids };
+  });
+
+  it('simulata (predefinita, anche per la Prova): nessun effetto su globali, contatori, code, eventi, file, chat, OBS, rete e integrazioni; logica e letture sì', async () => {
+    const events0 = eventCount();
+    const st = await startDbg(fixture.a, { breakpoints: [], step: false });
+    expect(st.simulate).toBe(true);
+    const end = await ended(st.runId);
+    expect(end.status, end.error ?? '').toBe('done');
+    // Stato di StreamForge invariato.
+    expect(await global('isol_g')).toBe('prima');
+    expect(await global('isol_inline')).toBe('prima');
+    expect(await counter('isol_cnt')).toBe(1);
+    expect((await queue(fixture.q)).paused).toBe(false);
+    expect(await runs(fixture.b)).toHaveLength(0);
+    expect(eventCount()).toBe(events0);
+    expect(existsSync(join(dir, 'files', 'isolamento.txt'))).toBe(false);
+    // Integrazioni: solo il tipo dichiarato "puro" è stato eseguito.
+    expect(calls).toEqual({ esterno: 0, stato: 0, puro: 1 });
+    // Esiti nella traccia: effetti simulati (anche dentro "in linea" e macro), il resto eseguito.
+    const byId = new Map(end.trace.map((t) => [t.nodeId, t]));
+    for (const k of ['globalSet', 'counter', 'pause', 'enqueue', 'custom', 'fetch', 'chat', 'obs', 'fileWrite', 'esterno', 'stato']) expect(byId.get(fixture.ids[k]!)?.outcome, k).toBe('simulated');
+    for (const k of ['arg', 'if', 'globalGet', 'inline', 'macro', 'puro']) expect(byId.get(fixture.ids[k]!)?.outcome, k).toBe('ok');
+    expect(end.trace.filter((t) => t.depth === 1 && t.outcome === 'simulated').map((t) => t.type).sort()).toEqual(['core.global_set', 'counter.update']);
+    expect(end.args).toMatchObject({ calcolo: 5, letta: 'prima', dalInline: 'ok', out: 'm!', puro: 'sì' });
+    expect(end.trace.some((t) => t.outcome === 'error')).toBe(false);
+  });
+
+  it('effetti reali solo su richiesta esplicita (simulate: false), registrati nell’audit', async () => {
+    const st = await startDbg(fixture.a, { simulate: false });
+    expect(st.simulate).toBe(false);
+    const end = await ended(st.runId);
+    expect(end.status).toBe('done'); // onError=continue: rete bloccata e chat/OBS non collegati falliscono senza fermare l'azione
+    expect(await global('isol_g')).toBe('dopo');
+    expect(await global('isol_inline')).toBe('modificata');
+    expect(await counter('isol_cnt')).toBe(1 + 1 + 5);
+    expect((await queue(fixture.q)).paused).toBe(true);
+    expect(calls).toEqual({ esterno: 1, stato: 1, puro: 2 });
+    expect(end.trace.some((t) => t.outcome === 'simulated')).toBe(false);
+    const audit = s.sf.ctx.db.all<{ action: string }>("SELECT action FROM audit_log WHERE action LIKE 'automation.debug_started%' ORDER BY at DESC, rowid DESC LIMIT 2");
+    expect(audit.map((r) => r.action)).toEqual(['automation.debug_started_real_effects', 'automation.debug_started']);
+    // Ripristino per i test successivi.
+    await call(s.base, sess, 'PUT', `/api/v1/automation/queues/${fixture.q}`, { name: 'live isolamento', blocking: true, paused: false });
+    await waitUntil(async () => (await queue(fixture.q)).pending === 0, 5000);
+  });
+
+  it('nessuna interferenza con le code live: la coda bloccante smaltisce gli eventi mentre il debug è in pausa; pausa, svuotamento e stop non si toccano a vicenda', async () => {
+    const q = fixture.q;
+    const first = setArg('dbg', 'uno');
+    const inQueue = await action({ name: 'debug nella coda live', queueId: q, subActions: [first, setArg('dbg2', 'due')] });
+    const live = await action({ name: 'live dalla coda', queueId: q, subActions: [node('core.delay', { ms: '5' })], triggers: [{ type: 'event.follow', criteria: {} }] });
+    const st = await startDbg(inQueue.id, { breakpoints: [first.id] });
+    await waitUntil(async () => (await dbg(st.runId)).body.status === 'paused');
+    const lane = () => s.sf.ctx.queues.stats().find((x) => x.name === `automation:${q}`);
+    // 20 eventi live nella stessa coda bloccante, con il debug fermo: tutti eseguiti, in ordine, nessuno saltato.
+    for (let i = 0; i < 20; i++) follow(`isol${i}`);
+    await waitUntil(async () => (await runs(live.id)).filter((r) => r.status === 'done').length === 20, 8000);
+    expect((await runs(live.id)).every((r) => r.status === 'done')).toBe(true);
+    // Il debug non compare tra le esecuzioni della lane né tra quelle in attesa della coda.
+    expect(lane()?.running ?? 0).toBe(0);
+    expect((await queue(q)).pending).toBe(0);
+    expect(s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM automation_runs WHERE id = ? AND queue_id = '__debug'", [st.runId])!.n).toBe(1);
+    // Pausa e svuotamento della coda live non toccano la sessione di debug.
+    await call(s.base, sess, 'PUT', `/api/v1/automation/queues/${q}`, { name: 'live isolamento', blocking: true, paused: true });
+    expect((await call<{ cancelled: number }>(s.base, sess, 'POST', `/api/v1/automation/queues/${q}/clear`)).body.cancelled).toBe(0);
+    expect((await dbg(st.runId)).body.status).toBe('paused');
+    await cmd(st.runId, 'continue');
+    const end = await ended(st.runId);
+    expect(end.status).toBe('done');
+    expect(end.args).toMatchObject({ dbg: 'uno', dbg2: 'due' });
+    // Fermare una sessione non annulla le esecuzioni live in attesa.
+    await runNow(live.id);
+    const st2 = await startDbg(inQueue.id, { breakpoints: [first.id] });
+    await waitUntil(async () => (await dbg(st2.runId)).body.status === 'paused');
+    await cmd(st2.runId, 'stop');
+    expect((await ended(st2.runId)).status).toBe('cancelled');
+    expect((await runs(live.id)).filter((r) => r.status === 'queued')).toHaveLength(1);
+    await call(s.base, sess, 'PUT', `/api/v1/automation/queues/${q}`, { name: 'live isolamento', blocking: true, paused: false });
+    await waitUntil(async () => (await runs(live.id)).filter((r) => r.status === 'done').length === 21, 5000);
   });
 });
 

@@ -205,6 +205,11 @@ const now = () => Date.now();
 export const clampPriority = (p: unknown): number => (typeof p === 'number' && Number.isFinite(p) ? Math.min(Math.max(Math.round(p), 0), 100) : DEFAULT_ACTION_PRIORITY);
 const iso = () => new Date().toISOString();
 
+/** Azioni salvate prima della M2 (0.2.0): la priorità mancante vale quella predefinita anche nell'API. */
+function withDefaults(a: ActionDef): ActionDef {
+  return a.priority === undefined ? { ...a, priority: DEFAULT_ACTION_PRIORITY } : a;
+}
+
 export class AutomationStore {
   private readonly db: Database;
   constructor(db: Database) {
@@ -233,11 +238,11 @@ export class AutomationStore {
 
   // --- Azioni e trigger -----------------------------------------------------
   actions(): ActionDef[] {
-    return this.db.all<{ def: string; enabled: number; created_at: string; updated_at: string }>('SELECT def, enabled, created_at, updated_at FROM automation_actions ORDER BY name').map((r) => ({ ...(JSON.parse(r.def) as ActionDef), enabled: r.enabled === 1, createdAt: r.created_at, updatedAt: r.updated_at }));
+    return this.db.all<{ def: string; enabled: number; created_at: string; updated_at: string }>('SELECT def, enabled, created_at, updated_at FROM automation_actions ORDER BY name').map((r) => ({ ...withDefaults(JSON.parse(r.def) as ActionDef), enabled: r.enabled === 1, createdAt: r.created_at, updatedAt: r.updated_at }));
   }
   action(id: string): ActionDef | null {
     const r = this.db.get<{ def: string; enabled: number; created_at: string; updated_at: string }>('SELECT def, enabled, created_at, updated_at FROM automation_actions WHERE id = ?', [id]);
-    return r ? { ...(JSON.parse(r.def) as ActionDef), enabled: r.enabled === 1, createdAt: r.created_at, updatedAt: r.updated_at } : null;
+    return r ? { ...withDefaults(JSON.parse(r.def) as ActionDef), enabled: r.enabled === 1, createdAt: r.created_at, updatedAt: r.updated_at } : null;
   }
   actionByName(name: string): ActionDef | null {
     const r = this.db.get<{ id: string }>('SELECT id FROM automation_actions WHERE name = ? COLLATE NOCASE', [name]);

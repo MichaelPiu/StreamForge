@@ -1,4 +1,4 @@
-import { SUBACTION_CATALOG, TRIGGER_CATALOG, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
+import { SUBACTION_CATALOG, TRIGGER_CATALOG, subActionEffect, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
 import type { AutomationStore } from './store.ts';
@@ -46,6 +46,11 @@ export interface RunCtx {
   clock: { paused: number };
   /** Blocchi "Prova" aperti: dentro un blocco gli errori risalgono al blocco anche con onError=continue. */
   tryDepth: number;
+  /**
+   * Prova o debug in modalità simulata: i nodi con effetti (stato di StreamForge o servizi esterni)
+   * non vengono eseguiti e restano nella traccia come "simulated". Ereditata da macro e azioni in linea.
+   */
+  simulate: boolean;
 }
 
 export type SubActionHandler = (ctx: RunCtx, params: Record<string, unknown>, node: SubActionNode) => Promise<Flow> | Flow;
@@ -492,7 +497,7 @@ export class AutomationEngine {
    * `beforeNode`); niente timeout dell'azione, perché il tempo in pausa non deve contare (il
    * debugger ha un suo limite), e niente nuovi tentativi.
    */
-  async execute(runId: string, actionId: string, rawArgs: Record<string, unknown>, attempt: number, debug?: { beforeNode: NonNullable<RunCtx['beforeNode']>; onCtx?: (ctx: RunCtx) => void }): Promise<void> {
+  async execute(runId: string, actionId: string, rawArgs: Record<string, unknown>, attempt: number, debug?: { beforeNode: NonNullable<RunCtx['beforeNode']>; onCtx?: (ctx: RunCtx) => void; simulate?: boolean }): Promise<void> {
     const action = this.store.action(actionId);
     if (!action) {
       this.store.finishRun(runId, 'failed', { error: 'Azione eliminata', steps: 0, log: [] });
@@ -509,6 +514,7 @@ export class AutomationEngine {
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
     if (debug) {
       ctx.beforeNode = debug.beforeNode;
+      ctx.simulate = debug.simulate === true;
       debug.onCtx?.(ctx);
     }
     let status: 'done' | 'failed' | 'cancelled' = 'done';
@@ -615,6 +621,7 @@ export class AutomationEngine {
       beforeNode: parent?.beforeNode,
       clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
+      simulate: parent?.simulate ?? false,
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),
@@ -668,6 +675,11 @@ export class AutomationEngine {
     // Tempi al netto delle pause del debugger.
     const entry: TraceEntry | null = ctx.trace.length < MAX_TRACE ? { nodeId: node.id, type: node.type, at: start - ctx.t0 - pausedAtStart, ms: 0, outcome: 'ok', depth: ctx.depth } : null;
     if (entry) ctx.trace.push(entry);
+    if (ctx.simulate && subActionEffect(node.type, node.params ?? {}, this.extraSub.get(node.type)) !== 'none') {
+      if (entry) entry.outcome = 'simulated';
+      ctx.log.push(`≈ ${node.type}: simulata, nessun effetto`);
+      return;
+    }
     try {
       if (!h) {
         const off = this.unavailable.find((u) => node.type.startsWith(u.prefix));

@@ -161,7 +161,8 @@ export interface TraceEntry {
   /** Millisecondi dall'inizio dell'esecuzione. */
   at: number;
   ms: number;
-  outcome: 'ok' | 'error' | 'caught' | 'flow';
+  /** simulated: nodo con effetti non eseguito (prova o debug in modalità simulata). */
+  outcome: 'ok' | 'error' | 'caught' | 'flow' | 'simulated';
   error?: string;
   /** Profondità di "Esegui azione"/macro (0 = azione principale). */
   depth: number;
@@ -283,7 +284,21 @@ export interface SubActionDescriptor {
   container?: 'children' | 'if';
   /** Richiede un'integrazione collegata per funzionare. */
   requires?: string;
+  /**
+   * Effetti fuori dall'esecuzione (vedi `subActionEffect`). Le integrazioni che registrano sub-action
+   * proprie lo dichiarano; se manca, il nodo è trattato come "external".
+   */
+  effect?: SubActionEffect;
 }
+
+/**
+ * Effetti di una sub-action, per prove e debug in modalità simulata:
+ * - none: solo argomenti dell'esecuzione, logica, letture locali, attese;
+ * - state: cambia dati di StreamForge (globali, contatori, punti, file, code, stato di azioni e trigger,
+ *   esecuzioni accodate, eventi personalizzati);
+ * - external: agisce o legge fuori (chat, Twitch, OBS, overlay, effetti, rete, Desktop Bridge).
+ */
+export type SubActionEffect = 'none' | 'state' | 'external';
 
 const OPERATORS = [
   { value: 'eq', label: '=' },
@@ -435,6 +450,30 @@ export function triggerDescriptor(type: string): TriggerDescriptor | undefined {
 
 export function subActionDescriptor(type: string): SubActionDescriptor | undefined {
   return SUBACTION_CATALOG.find((s) => s.type === type);
+}
+
+const EFFECT_NONE = new Set([
+  'logic.if', 'logic.while', 'logic.repeat', 'logic.group', 'logic.switch', 'logic.case', 'logic.try', 'logic.break', 'logic.loop_break', 'logic.loop_continue',
+  'core.delay', 'core.fail', 'core.set_argument', 'core.random_number', 'core.random_choice', 'core.global_get', 'core.user_var_get', 'core.call_macro',
+  'queue.pending_count', 'counter.get', 'quote.get', 'quote.count', 'points.get', 'points.leaderboard', 'file.read_lines', 'file.exists', 'core.log', 'core.comment',
+]);
+const EFFECT_STATE = new Set([
+  'core.global_set', 'core.global_delete', 'core.user_var_set', 'core.clear_temp_globals',
+  'core.set_action_state', 'core.set_trigger_state', 'core.set_command_state', 'core.set_timer_state', 'core.trigger_custom_event',
+  'queue.pause', 'queue.blocking', 'queue.clear', 'counter.update', 'quote.add', 'quote.delete', 'group.add_user', 'group.remove_user', 'group.clear',
+  'points.add', 'points.transfer', 'points.award_active', 'file.write',
+]);
+
+/**
+ * Effetto di un nodo. "Esegui azione" in linea non ha effetti propri (i suoi nodi sono valutati uno
+ * per uno); senza attesa accoda un'esecuzione in una coda live, quindi cambia lo stato.
+ * Tipi sconosciuti (integrazioni senza dichiarazione): "external", per prudenza.
+ */
+export function subActionEffect(type: string, params: Record<string, unknown> = {}, descriptor?: SubActionDescriptor): SubActionEffect {
+  if (type === 'core.run_action') return params.wait === false ? 'state' : 'none';
+  if (EFFECT_NONE.has(type)) return 'none';
+  if (EFFECT_STATE.has(type)) return 'state';
+  return (descriptor ?? subActionDescriptor(type))?.effect ?? 'external';
 }
 
 export const DEFAULT_QUEUE_ID = 'default';

@@ -406,11 +406,13 @@ function Loaded({ initial, catalog, refs, onReload }: { initial: ActionWithTrigg
   };
 
   // --- Prova e debug -------------------------------------------------------
-  const startTest = async (args: Record<string, string>) => {
+  // La prova è una sessione del debugger senza punti di interruzione: fuori dalle code della live,
+  // e simulata se non si chiedono esplicitamente gli effetti reali.
+  const startTest = async (args: Record<string, string>, simulate: boolean) => {
     if (!actionId) return;
     setTestOpen(null);
     setDebug(null);
-    const r = await run('test', () => api.post<{ runId: string }>(`/api/v1/automation/actions/${actionId}/run`, { args }), 'Prova accodata');
+    const r = await run('test', () => api.post<DebugSessionDto>(`/api/v1/automation/actions/${actionId}/debug`, { breakpoints: [], step: false, simulate, args }), simulate ? 'Prova simulata avviata' : 'Prova con effetti reali avviata');
     if (!r) return;
     // La traccia della prova si disegna sui nodi a esecuzione finita.
     const until = Date.now() + 120_000;
@@ -419,17 +421,18 @@ function Loaded({ initial, catalog, refs, onReload }: { initial: ActionWithTrigg
       const run = await api.get<ActionRunDto>(`/api/v1/automation/runs/${r.runId}`).catch(() => null);
       if (run && !['queued', 'running'].includes(run.status)) {
         setTrace(run.trace ?? []);
-        toast(run.status === 'done' ? 'ok' : 'bad', run.status === 'done' ? `Prova completata in ${run.steps} passi` : `Prova: ${run.error ?? run.status}`);
+        const sim = (run.trace ?? []).filter((t) => t.outcome === 'simulated').length;
+        toast(run.status === 'done' ? 'ok' : 'bad', run.status === 'done' ? `Prova completata in ${run.steps} passi${sim ? ` (${sim} simulati)` : ''}` : `Prova: ${run.error ?? run.status}`);
         return;
       }
     }
   };
-  const startDebug = async (args: Record<string, string>) => {
+  const startDebug = async (args: Record<string, string>, simulate: boolean) => {
     if (!actionId) return;
     setTestOpen(null);
     setTrace(null);
     // Senza punti di interruzione si procede passo-passo dal primo nodo.
-    const s = await run('debug', () => api.post<DebugSessionDto>(`/api/v1/automation/actions/${actionId}/debug`, { breakpoints: [...breakpoints], step: breakpoints.size === 0, args }));
+    const s = await run('debug', () => api.post<DebugSessionDto>(`/api/v1/automation/actions/${actionId}/debug`, { breakpoints: [...breakpoints], step: breakpoints.size === 0, simulate, args }));
     if (s) {
       setDebug(s);
       setPanel('debug');
@@ -586,7 +589,7 @@ function Loaded({ initial, catalog, refs, onReload }: { initial: ActionWithTrigg
           )}
         </aside>
       </div>
-      {testOpen && <TestModal mode={testOpen} breakpoints={breakpoints.size} onClose={() => setTestOpen(null)} onRun={(a) => void (testOpen === 'debug' ? startDebug(a) : startTest(a))} />}
+      {testOpen && <TestModal mode={testOpen} breakpoints={breakpoints.size} onClose={() => setTestOpen(null)} onRun={(a, sim) => void (testOpen === 'debug' ? startDebug(a, sim) : startTest(a, sim))} />}
       {templateOpen && actionId && <SaveTemplateModal actionId={actionId} name={start.action.name} onClose={() => setTemplateOpen(false)} />}
     </div>
   );
@@ -803,17 +806,25 @@ function Inspector({
 /** Argomenti di prova condivisi tra Prova e Debug (restano per la sessione dell'editor). */
 let lastArgs = 'user=Spettatore\nuserLogin=spettatore\nmessage=ciao';
 
-function TestModal({ mode, breakpoints, onClose, onRun }: { mode: 'test' | 'debug'; breakpoints: number; onClose: () => void; onRun: (args: Record<string, string>) => void }) {
+function TestModal({ mode, breakpoints, onClose, onRun }: { mode: 'test' | 'debug'; breakpoints: number; onClose: () => void; onRun: (args: Record<string, string>, simulate: boolean) => void }) {
   const [text, setText] = useState(lastArgs);
+  // Gli effetti reali si chiedono ogni volta: la scelta non viene ricordata.
+  const [real, setReal] = useState(false);
   return (
     <Modal title={mode === 'debug' ? 'Debug dell’azione' : 'Prova dell’azione'} onClose={onClose}>
       <p className="text-[12.5px] text-muted">
         {mode === 'debug'
-          ? `L’azione salvata viene eseguita davvero, fuori dalle code, ${breakpoints ? `fino al primo dei ${breakpoints} punti di interruzione` : 'passo-passo dal primo nodo'}.`
-          : 'L’azione salvata viene eseguita davvero, nella sua coda.'}{' '}
+          ? `L’azione salvata viene eseguita fuori dalle code della live, ${breakpoints ? `fino al primo dei ${breakpoints} punti di interruzione` : 'passo-passo dal primo nodo'}.`
+          : 'L’azione salvata viene eseguita fuori dalle code della live.'}{' '}
         Argomenti: uno per riga, nome=valore. Gli esiti compaiono sui nodi.
       </p>
       <Textarea rows={6} className="font-mono text-[12.5px]" value={text} onChange={(e) => setText(e.target.value)} />
+      <Toggle
+        checked={real}
+        onChange={setReal}
+        label="Esegui anche gli effetti reali"
+        hint={real ? 'Chat, Twitch, OBS, overlay, effetti, rete, Desktop Bridge, variabili globali, contatori, punti, file e code verranno modificati davvero.' : 'Simulazione: questi nodi non vengono eseguiti e compaiono come «simulato»; logica, argomenti e letture locali sì.'}
+      />
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onClose}>
           Annulla
@@ -831,6 +842,7 @@ function TestModal({ mode, breakpoints, onClose, onRun }: { mode: 'test' | 'debu
                   .map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1)])
                   .filter(([k]) => /^[A-Za-z_]\w{0,40}$/.test(k!)),
               ),
+              !real,
             );
           }}
         >
@@ -849,7 +861,9 @@ function DebugPanel({ s, onCmd, onClose, busy }: { s: DebugSessionDto; onCmd: (c
         <div className="text-[11px] font-semibold tracking-wider text-faint uppercase">Debug</div>
         <Badge tone={s.status === 'paused' ? 'warn' : s.status === 'done' ? 'ok' : s.status === 'running' ? 'violet' : 'bad'}>{s.status === 'paused' ? 'in pausa' : s.status === 'running' ? 'in corso' : s.status === 'done' ? 'completata' : s.status === 'cancelled' ? 'fermata' : 'errore'}</Badge>
       </div>
-      <p className="text-[11.5px] text-muted">Le sub-action vengono eseguite davvero, fuori dalle code della live. Una pausa senza comandi si ferma dopo 10 minuti.</p>
+      <p className="text-[11.5px] text-muted">
+        Fuori dalle code della live. {s.simulate ? 'Simulazione: i nodi con effetti (chat, OBS, rete, globali, code…) non vengono eseguiti.' : 'Effetti reali: le sub-action agiscono davvero.'} Una pausa senza comandi si ferma dopo 10 minuti.
+      </p>
       {s.pausedAt && <div className="rounded-md border border-warn/30 bg-warn/5 px-2 py-1 text-[12px] text-warn">Fermo prima di: {s.pausedAt.type}{s.pausedAt.depth ? ` (dentro una macro o azione, livello ${s.pausedAt.depth})` : ''}</div>}
       {s.error && <div className="rounded-md border border-bad/30 bg-bad/5 px-2 py-1 text-[12px] text-bad">{s.error}</div>}
       <div className="flex flex-wrap gap-2">

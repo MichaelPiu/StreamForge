@@ -68,8 +68,8 @@ function SubNodeView({ data, selected }: NodeProps<SubFlowNode>) {
           <div className="truncate text-[10.5px] text-faint">{data.category}</div>
         </div>
         {t && (
-          <span className={cx('rounded px-1 text-[10px] font-medium', t.outcome === 'error' ? 'bg-bad/15 text-bad' : t.outcome === 'caught' ? 'bg-warn/15 text-warn' : 'bg-ok/15 text-ok')} title={t.error}>
-            {t.outcome === 'error' ? 'errore' : t.outcome === 'caught' ? 'intercettato' : `${t.ms} ms`}
+          <span className={cx('rounded px-1 text-[10px] font-medium', t.outcome === 'error' ? 'bg-bad/15 text-bad' : t.outcome === 'caught' ? 'bg-warn/15 text-warn' : t.outcome === 'simulated' ? 'bg-cyan/15 text-cyan' : 'bg-ok/15 text-ok')} title={t.outcome === 'simulated' ? 'Non eseguito: prova simulata' : t.error}>
+            {t.outcome === 'error' ? 'errore' : t.outcome === 'caught' ? 'intercettato' : t.outcome === 'simulated' ? 'simulato' : `${t.ms} ms`}
           </span>
         )}
       </div>

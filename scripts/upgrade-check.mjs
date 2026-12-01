@@ -1,0 +1,230 @@
+// Automazioni attraverso aggiornamento e rollback: migrazioni del database, azioni, trigger, code,
+// esecuzioni in attesa, globali, contatori, versioni, bozze, macro e template.
+//
+//   SF_BASE=… SF_PASSWORD=… [SF_DB=/data/streamforge.db] node upgrade-check.mjs <fase> <file-stato>
+//
+// Fasi (usa solo l'API e, in sola lettura, il database):
+//   seed         sulla versione di partenza (0.2.0): azioni annidate con trigger, una coda in pausa con
+//                3 esecuzioni in attesa, una globale persistente, un contatore. Salva una fotografia.
+//   upgraded     sulla candidata appena aggiornata: migrazioni applicate, integrità del database, dati
+//                della 0.2.0 identici, esecuzioni in attesa che ripartono; poi crea dati nuovi della M2
+//                (versioni, bozza, macro, template, azione duplicata) e un'esportazione.
+//   restarted    sulla candidata dopo un riavvio: i dati nuovi della M2 ci sono tutti.
+//   rolled-back  sulla 0.2.0 dopo il rollback con la copia pre-migration (ROLLBACK.md, punto B): i dati
+//                di prima dell'aggiornamento sono identici; le aggiunte fatte dopo l'aggiornamento non ci
+//                sono (atteso: la copia è precedente); le azioni esportate dalla candidata si reimportano.
+//
+// Usato da umbrel-update.yml (dentro umbrelOS, amd64 e arm64) e da upgrade-local.sh (processi locali).
+
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+
+const [phase, stateFile] = process.argv.slice(2);
+const base = process.env.SF_BASE ?? 'http://127.0.0.1:3990';
+const password = process.env.SF_PASSWORD;
+const dbPath = process.env.SF_DB ?? '/data/streamforge.db';
+if (!password || !['seed', 'upgraded', 'restarted', 'rolled-back'].includes(phase) || !stateFile) {
+  console.error('Uso: SF_PASSWORD=… node upgrade-check.mjs seed|upgraded|restarted|rolled-back <file-stato>');
+  process.exit(2);
+}
+const ok = (m) => console.log(`✓ ${m}`);
+const fail = (m) => {
+  console.error(`✗ ${m}`);
+  process.exit(1);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stable = (v) => (Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${stable(v[k])}`).join(',')}}` : JSON.stringify(v));
+const until = async (pred, ms = 15_000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) if (await pred()) return true;
+  return false;
+};
+
+for (let i = 0; ; i++) {
+  try {
+    if ((await fetch(`${base}/healthz`)).ok) break;
+  } catch {
+    /* in avvio */
+  }
+  if (i > 300) fail('server non pronto dopo 30 s');
+  await sleep(100);
+}
+const res = await fetch(`${base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: process.env.SF_USERNAME ?? 'admin', password }) });
+if (res.status !== 200) fail(`login ${res.status}`);
+const cookie = res.headers.getSetCookie().find((c) => c.startsWith('sf_session=')).split(';')[0];
+const { csrfToken } = await res.json();
+const api = async (method, path, body) => {
+  const r = await fetch(`${base}${path}`, { method, headers: { cookie, 'x-csrf-token': csrfToken, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const text = await r.text();
+  let json;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = text;
+  }
+  return { status: r.status, body: json };
+};
+const must = async (method, path, body, expect = [200, 201, 202]) => {
+  const r = await api(method, path, body);
+  if (!expect.includes(r.status)) fail(`${method} ${path}: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}`);
+  return r.body;
+};
+const db = () => new DatabaseSync(dbPath, { readOnly: true });
+const migrations = () => {
+  const d = db();
+  try {
+    return d.prepare('SELECT id FROM schema_migrations ORDER BY id').all().map((r) => r.id);
+  } finally {
+    d.close();
+  }
+};
+const integrity = () => {
+  const d = db();
+  try {
+    return d.prepare('PRAGMA integrity_check').get().integrity_check;
+  } finally {
+    d.close();
+  }
+};
+// Campi di un'azione presenti già nella 0.2.0: devono restare identici in ogni fase.
+const CORE = ['id', 'name', 'group', 'enabled', 'queueId', 'alwaysRun', 'random', 'concurrent', 'onError', 'maxAttempts', 'retryDelayMs', 'timeoutMs', 'subActions'];
+const core = (a) => stable({ ...Object.fromEntries(CORE.map((k) => [k, a[k]])), triggers: (a.triggers ?? []).map((t) => ({ type: t.type, enabled: t.enabled, criteria: t.criteria })) });
+const action = (id) => must('GET', `/api/v1/automation/actions/${id}`);
+const runsOf = async (id) => must('GET', `/api/v1/automation/runs?actionId=${id}&limit=100`);
+const globalValue = async (name) => (await must('GET', '/api/v1/automation/globals')).persisted.find((g) => g.name === name)?.value;
+const counterValue = async (name) => (await must('GET', '/api/v1/automation/counters')).find((c) => c.name === name)?.value;
+const queueOf = async (id) => (await must('GET', '/api/v1/automation/queues')).find((q) => q.id === id);
+
+let k = 0;
+const n = (type, params, extra = {}) => ({ id: `u${++k}`, type, enabled: true, params, ...extra });
+
+if (phase === 'seed') {
+  const q = await must('PUT', '/api/v1/automation/queues/new', { name: 'Aggiornamento', blocking: true, paused: true });
+  const a = await must('POST', '/api/v1/automation/actions', {
+    name: 'Aggiornamento A',
+    queueId: q.id,
+    onError: 'continue',
+    subActions: [
+      n('core.set_argument', { name: 'saluto', value: 'Ciao %user%' }),
+      n('logic.if', { left: '%user%', op: 'not_empty', right: '' }, { children: [n('core.set_argument', { name: 'ramo', value: 'allora' })], elseChildren: [n('core.set_argument', { name: 'ramo', value: 'altrimenti' })] }),
+      n('logic.repeat', { count: '3' }, { children: [n('core.set_argument', { name: 'giro', value: '%loopIndex%' })] }),
+      n('core.global_set', { name: 'agg_g', value: 'dopo-esecuzione', persisted: true, operation: 'set' }),
+    ],
+    triggers: [{ type: 'event.follow', enabled: true, criteria: {} }],
+  });
+  const b = await must('POST', '/api/v1/automation/actions', { name: 'Aggiornamento B', queueId: 'default', subActions: [n('core.run_action', { actionId: a.id, wait: true })], triggers: [] });
+  await must('PUT', '/api/v1/automation/globals/agg_g', { value: 'v1', persisted: true });
+  await must('PUT', '/api/v1/automation/counters/agg_c', { value: 7 });
+  for (let i = 0; i < 3; i++) await must('POST', `/api/v1/automation/actions/${a.id}/run`, { args: { user: `Prima${i}` } });
+  const queued = (await runsOf(a.id)).filter((r) => r.status === 'queued').map((r) => r.id);
+  if (queued.length !== 3) fail(`attese 3 esecuzioni in coda, trovate ${queued.length}`);
+  const state = {
+    queueId: q.id,
+    a: a.id,
+    b: b.id,
+    snapshot: { [a.id]: core(await action(a.id)), [b.id]: core(await action(b.id)) },
+    actionIds: (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort(),
+    queued,
+    migrationsBefore: migrations(),
+  };
+  writeFileSync(stateFile, JSON.stringify(state));
+  ok(`0.2.0: 2 azioni con trigger e rami annidati, coda in pausa con 3 esecuzioni in attesa, globale e contatore (${state.migrationsBefore.length} migrazioni)`);
+  process.exit(0);
+}
+
+const st = JSON.parse(readFileSync(stateFile, 'utf8'));
+const save = () => writeFileSync(stateFile, JSON.stringify(st));
+async function sameAsBefore(label) {
+  for (const id of [st.a, st.b]) if (core(await action(id)) !== st.snapshot[id]) fail(`${label}: azione ${id} diversa da prima dell'aggiornamento`);
+  ok(`${label}: azioni, sub-action annidate e trigger identici a prima dell'aggiornamento`);
+}
+
+if (phase === 'upgraded') {
+  const m = migrations();
+  for (const id of st.migrationsBefore) if (!m.includes(id)) fail(`migrazione ${id} sparita`);
+  for (const id of ['automation/0003_priority_trace', 'automation/0004_versions_drafts_templates']) if (!m.includes(id)) fail(`migrazione ${id} non applicata`);
+  ok(`migrazioni: ${m.length - st.migrationsBefore.length} nuove applicate (${m.filter((x) => !st.migrationsBefore.includes(x)).join(', ')}), nessuna persa`);
+  if (integrity() !== 'ok') fail('integrity_check del database fallito');
+  ok('integrità del database: ok');
+  await sameAsBefore('dopo l’aggiornamento');
+  if ((await action(st.a)).priority !== 50) fail('priorità predefinita non applicata alle azioni esistenti');
+  ok('azioni della 0.2.0: priorità predefinita 50');
+  const actionIds = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
+  if (stable(actionIds) !== stable(st.actionIds)) fail('elenco delle azioni cambiato');
+  if ((await globalValue('agg_g')) !== 'v1' || (await counterValue('agg_c')) !== 7) fail('globale o contatore cambiati');
+  ok('globale e contatore invariati');
+  if (!(await queueOf(st.queueId))?.paused) fail('la coda non è più in pausa');
+  const still = (await runsOf(st.a)).filter((r) => r.status === 'queued').map((r) => r.id).sort();
+  if (stable(still) !== stable([...st.queued].sort())) fail(`esecuzioni in attesa cambiate: ${still.length}`);
+  ok('3 esecuzioni ancora in attesa nella coda in pausa');
+  await must('PUT', `/api/v1/automation/queues/${st.queueId}`, { name: 'Aggiornamento', blocking: true, paused: false });
+  if (!(await until(async () => (await runsOf(st.a)).filter((r) => r.status === 'done').length === 3))) fail('le esecuzioni in attesa non sono ripartite');
+  for (const r of await runsOf(st.a)) {
+    const full = await must('GET', `/api/v1/automation/runs/${r.id}`);
+    if (full.status !== 'done' || full.priority !== 50 || !Array.isArray(full.trace) || !full.trace.length) fail(`esecuzione ${r.id}: ${full.status}, priorità ${full.priority}, traccia ${full.trace?.length}`);
+  }
+  if ((await globalValue('agg_g')) !== 'dopo-esecuzione') fail('le esecuzioni riprese non hanno aggiornato la globale');
+  ok('esecuzioni in attesa riprese dopo l’aggiornamento: completate, con priorità e traccia');
+
+  // Dati nuovi della M2.
+  const a = await action(st.a);
+  await must('PUT', `/api/v1/automation/actions/${st.a}`, { ...a, name: 'Aggiornamento A v2', priority: 80 });
+  await must('PUT', `/api/v1/automation/actions/${st.a}`, { ...(await action(st.a)), layout: { start: { x: 0, y: 0 } } });
+  const versions = await must('GET', `/api/v1/automation/actions/${st.a}/versions`);
+  if (versions.length !== 3) fail(`versioni attese 3 (precedente + 2 salvataggi), trovate ${versions.length}`);
+  const v1 = await must('GET', `/api/v1/automation/actions/${st.a}/versions/1`);
+  if (core({ ...v1.def, triggers: v1.triggers }) !== st.snapshot[st.a]) fail('la prima versione non è lo stato della 0.2.0');
+  ok('versioni: la prima conserva l’azione della 0.2.0, poi 2 salvataggi');
+  const draftDef = { ...(await action(st.a)), name: 'Bozza non salvata' };
+  await must('PUT', `/api/v1/automation/drafts/${st.a}`, { def: draftDef });
+  const macro = await must('POST', '/api/v1/automation/actions', { name: 'Aggiornamento macro', kind: 'macro', inputs: [{ name: 'x', required: true }], outputs: ['y'], subActions: [n('core.set_argument', { name: 'y', value: '%x%-ok' })] });
+  const c = await must('POST', '/api/v1/automation/actions', { name: 'Aggiornamento C', subActions: [n('core.call_macro', { macroId: macro.id, inputs: '{"x":"m2"}', prefix: '' })] });
+  const run = await must('POST', `/api/v1/automation/actions/${c.id}/run`, {});
+  if (!(await until(async () => (await must('GET', `/api/v1/automation/runs/${run.runId}`)).status === 'done'))) fail('macro non eseguita');
+  const tpl = await must('POST', '/api/v1/automation/templates', { name: 'Aggiornamento template', actionIds: [c.id] });
+  const dup = await must('POST', `/api/v1/automation/actions/${st.b}/duplicate`);
+  st.m2 = { macro: macro.id, c: c.id, template: tpl.id, dup: dup.id, draftName: draftDef.name, versions: versions.length };
+  // Esportazioni per il rollback: azioni con soli tipi della 0.2.0, e una con la macro (tipo nuovo).
+  st.exportPlain = await must('POST', '/api/v1/automation/export', { actionIds: [st.a], name: 'Lavoro dopo l’aggiornamento' });
+  st.exportMacro = await must('POST', '/api/v1/automation/export', { actionIds: [c.id, macro.id], name: 'Macro dopo l’aggiornamento' });
+  save();
+  ok('dati M2 creati: 3 versioni, bozza, macro con azione che la chiama, template utente, duplicato, esportazione');
+} else if (phase === 'restarted') {
+  if (integrity() !== 'ok') fail('integrity_check del database fallito');
+  const a = await action(st.a);
+  if (a.name !== 'Aggiornamento A v2' || a.priority !== 80) fail('modifiche dopo l’aggiornamento perse');
+  if ((await must('GET', `/api/v1/automation/actions/${st.a}/versions`)).length !== st.m2.versions) fail('versioni perse al riavvio');
+  const draft = await must('GET', `/api/v1/automation/drafts/${st.a}`);
+  if (draft?.def?.name !== st.m2.draftName) fail('bozza persa al riavvio');
+  if ((await action(st.m2.macro)).kind !== 'macro' || !(await action(st.m2.dup)).id) fail('macro o duplicato persi');
+  if (!(await must('GET', '/api/v1/automation/templates')).user.some((t) => t.id === st.m2.template)) fail('template utente perso');
+  const run = await must('POST', `/api/v1/automation/actions/${st.m2.c}/run`, {});
+  if (!(await until(async () => (await must('GET', `/api/v1/automation/runs/${run.runId}`)).status === 'done'))) fail('macro non eseguita dopo il riavvio');
+  ok('dopo il riavvio: azione modificata, 3 versioni, bozza, macro, template e duplicato presenti; la macro si esegue');
+} else {
+  // Rollback alla 0.2.0 con la copia pre-migration.
+  const m = migrations();
+  if (stable(m) !== stable(st.migrationsBefore)) fail(`migrazioni dopo il rollback: ${m.join(', ')}`);
+  ok('database della 0.2.0: stesse migrazioni di prima dell’aggiornamento');
+  if (integrity() !== 'ok') fail('integrity_check del database fallito');
+  await sameAsBefore('dopo il rollback');
+  if ((await globalValue('agg_g')) !== 'v1' || (await counterValue('agg_c')) !== 7) fail('globale o contatore diversi da prima dell’aggiornamento');
+  if (!(await queueOf(st.queueId))?.paused || (await runsOf(st.a)).filter((r) => r.status === 'queued').length !== 3) fail('coda o esecuzioni in attesa diverse da prima dell’aggiornamento');
+  ok('globale, contatore, coda in pausa e 3 esecuzioni in attesa come prima dell’aggiornamento');
+  const ids = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
+  if (stable(ids) !== stable(st.actionIds)) fail('elenco delle azioni diverso da prima dell’aggiornamento');
+  ok('atteso: le aggiunte fatte dopo l’aggiornamento (versioni, bozza, macro, template) non sono nella copia pre-migration');
+  // Recupero del lavoro fatto sulla candidata con un'esportazione.
+  const bad = await api('POST', '/api/v1/automation/import', { bundle: st.exportMacro, mode: 'copy' });
+  const afterBad = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
+  if (bad.status !== 400 || stable(afterBad) !== stable(st.actionIds)) fail(`import con macro nella 0.2.0: HTTP ${bad.status}, azioni ${afterBad.length}`);
+  ok(`esportazione con macro: rifiutata dalla 0.2.0 senza scrivere nulla (${bad.body?.message ?? bad.status})`);
+  await must('POST', '/api/v1/automation/import', { bundle: st.exportPlain, mode: 'copy' });
+  const back = (await must('GET', '/api/v1/automation/actions')).find((x) => x.name.startsWith('Aggiornamento A v2'));
+  if (!back) fail('azione modificata dopo l’aggiornamento non reimportata');
+  const full = await action(back.id);
+  const noIds = (v) => (Array.isArray(v) ? v.map(noIds) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'id').map(([k, x]) => [k, noIds(x)])) : v);
+  if (stable(noIds(full.subActions)) !== stable(noIds(JSON.parse(st.snapshot[st.a]).subActions))) fail('sub-action reimportate diverse');
+  ok('esportazione con soli tipi della 0.2.0: reimportata nella 0.2.0 dopo il rollback (lavoro fatto sulla candidata recuperato)');
+  if (existsSync(dbPath) && integrity() !== 'ok') fail('integrity_check dopo l’import');
+}
+console.log(`Fase ${phase} superata`);

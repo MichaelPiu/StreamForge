@@ -168,6 +168,8 @@ export interface DebugSessionDto {
   trace: TraceEntry[];
   error: string | null;
   startedAt: number;
+  /** Modalità simulata: i nodi con effetti (stato o esterni) non vengono eseguiti. */
+  simulate: boolean;
 }
 
 export type AdminServerMessage =

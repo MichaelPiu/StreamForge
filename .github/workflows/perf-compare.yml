@@ -1,43 +1,39 @@
-name: Confronto prestazioni (0.2.0 e M1)
+name: Confronto prestazioni (0.2.0, M1, commit)
 
-# Stesso runner, stesso script, build alternati: il riferimento (tag v0.2.0, oppure M1 =
-# commit e25fdc1) e il commit corrente vengono misurati in sequenza A, B, A, B, sia con
-# measure.mjs (Event Bus, overlay, RAM) sia con measure-automation.mjs (motore delle azioni). I runner condivisi cambiano hardware da un'esecuzione
-# all'altra: solo un confronto sulla stessa macchina dice se c'è una regressione.
+# Stesso runner, stessi script, tre build: 0.2.0 (rollback), M1 (commit e25fdc1, approvato) e il
+# commit corrente. In ogni giro si misurano tutti e tre con measure.mjs (Event Bus, overlay, RAM a
+# riposo e sotto carico) e measure-automation.mjs (motore delle azioni), ruotando l'ordine a ogni
+# giro per non favorire nessuno; la tabella riporta mediana e min–max delle ripetizioni. I runner
+# condivisi cambiano hardware da un'esecuzione all'altra: solo il confronto sulla stessa macchina
+# dice se c'è una regressione. In coda, aggiornamento 0.2.0 → commit e rollback con processi locali.
 on:
-  # Su un branch di milestone parte da solo quando cambiano lo script o il workflow
+  # Su un branch di milestone parte da solo quando cambiano gli script o il workflow
   # (workflow_dispatch funziona solo dal branch principale).
   push:
     branches: ['milestone/**']
-    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-automation.mjs']
+    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs']
   workflow_dispatch:
     inputs:
-      baseline:
-        description: Tag della versione di riferimento
-        default: v0.2.0
       rounds:
-        description: Coppie di misure (A/B) per architettura
-        default: '2'
+        description: Ripetizioni per build e architettura
+        default: '5'
 
 permissions:
   contents: read
 
 jobs:
   compare:
-    name: ${{ inputs.baseline || matrix.baseline }} vs commit (${{ matrix.arch }})
+    name: 0.2.0 / M1 / commit (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
-        # Su push: 0.2.0 (rollback) e M1 (e25fdc1, codice approvato). Da dispatch: solo il tag indicato.
-        baseline: ${{ fromJSON(inputs.baseline && format('["{0}"]', inputs.baseline) || '["v0.2.0","e25fdc1"]') }}
-        arch: [amd64, arm64]
         include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      ROUNDS: ${{ inputs.rounds || '5' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,50 +44,41 @@ jobs:
           cache: npm
       - name: Build del commit corrente
         run: npm ci && npm run build
-      - name: Build della versione di riferimento (worktree)
+      - name: Build di 0.2.0 e M1 (worktree)
         run: |
-          git worktree add "$RUNNER_TEMP/base" "${{ inputs.baseline || matrix.baseline }}"
-          cd "$RUNNER_TEMP/base" && npm ci && npm run build
-      - name: Misure alternate
+          set -euo pipefail
+          for ref in v0.2.0:v020 e25fdc1:m1; do
+            git worktree add "$RUNNER_TEMP/${ref#*:}" "${ref%%:*}"
+            (cd "$RUNNER_TEMP/${ref#*:}" && npm ci && npm run build)
+          done
+      - name: Misure (${{ env.ROUNDS }} giri, ordine ruotato)
         env:
           SF_MEASURE_IDLE: '30'
         run: |
           set -euo pipefail
-          for i in $(seq 1 ${{ inputs.rounds || '2' }}); do
-            SF_SERVER_DIR="$RUNNER_TEMP/base/apps/server" node scripts/measure.mjs > "base-$i.json"
-            node scripts/measure.mjs > "head-$i.json"
-            SF_SERVER_DIR="$RUNNER_TEMP/base/apps/server" node scripts/measure-automation.mjs > "auto-base-$i.json"
-            node scripts/measure-automation.mjs > "auto-head-$i.json"
+          mkdir -p perf
+          dir_of() { case "$1" in v020) echo "$RUNNER_TEMP/v020/apps/server" ;; m1) echo "$RUNNER_TEMP/m1/apps/server" ;; m2) echo "$PWD/apps/server" ;; esac; }
+          order=(v020 m1 m2)
+          for i in $(seq 1 "$ROUNDS"); do
+            for j in 0 1 2; do
+              b=${order[$(( (i + j) % 3 ))]}
+              echo "giro $i: $b"
+              SF_SERVER_DIR="$(dir_of "$b")" node scripts/measure.mjs > "perf/$b-bus-$i.json"
+              SF_SERVER_DIR="$(dir_of "$b")" node scripts/measure-automation.mjs > "perf/$b-auto-$i.json"
+            done
           done
-          node -e '
-            const fs=require("fs"); const n=Number(process.argv[1]);
-            const load=(p)=>Array.from({length:n},(_,i)=>JSON.parse(fs.readFileSync(`${p}-${i+1}.json`)));
-            const med=(a)=>{const s=[...a].sort((x,y)=>x-y);return s.length%2?s[(s.length-1)/2]:(s[s.length/2-1]+s[s.length/2])/2};
-            const B=load("base"),H=load("head");
-            const row=(k,f)=>`| ${k} | ${med(B.map(f)).toFixed(1)} | ${med(H.map(f)).toFixed(1)} |`;
-            const out=["| Misura (mediana) | riferimento | commit |","|---|---:|---:|",
-              row("RSS a riposo (MB)",o=>o.idle.rssMb),row("CPU a riposo (%)",o=>o.idle.cpuPercentAvg),
-              row("Latenza p50 (ms)",o=>o.latencySteady.p50Ms),row("Latenza p95 (ms)",o=>o.latencySteady.p95Ms),
-              ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: eventi/s`,o=>o.bursts[j].eventsPerSec)),
-              ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: p95 (ms)`,o=>o.bursts[j].latency.p95Ms)),
-              ...B[0].bursts.map((b,j)=>row(`Raffica ${b.events}: RSS di picco (MB)`,o=>o.bursts[j].peakRssMb)),
-              row("RSS dopo le raffiche (MB)",o=>o.afterBurstsRssMb)];
-            const AB=load("auto-base"),AH=load("auto-head");
-            const arow=(k,f)=>`| ${k} | ${med(AB.map(f)).toFixed(1)} | ${med(AH.map(f)).toFixed(1)} |`;
-            out.push("","**Motore di automazione** ("+AH[0].events+" eventi, "+AH[0].stepsPerRun+" passi per esecuzione)","","| Misura (mediana) | riferimento | commit |","|---|---:|---:|",
-              arow("Esecuzioni/s",o=>o.runsPerSec),arow("Tempo totale (ms)",o=>o.totalMs),
-              arow("Durata esecuzione p50 (ms)",o=>o.runMs.p50),arow("Durata esecuzione p95 (ms)",o=>o.runMs.p95),
-              arow("Attesa in coda p95 (ms)",o=>o.queueWaitMs.p95),arow("RSS di picco (MB)",o=>o.rssPeakMb),arow("RSS dopo (MB)",o=>o.rssAfterMb));
-            const ok=[...B,...H].every(o=>o.final.ok&&o.recovery.ok&&o.bursts.every(b=>b.check.ok))&&[...AB,...AH].every(o=>o.ok);
-            out.push("",`Eventi persi o duplicati: ${ok?"nessuno":"SÌ"}`, `CPU: ${H[0].host.cpuModel}`);
-            fs.writeFileSync("compare.md",out.join("\n")); console.log(out.join("\n")); if(!ok) process.exit(1);
-          ' "${{ inputs.rounds || '2' }}"
+          node scripts/perf-table.mjs perf v020 m1 m2 | tee compare.md
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Aggiornamento 0.2.0 → commit e rollback (processi locali)
+        run: |
+          set -o pipefail
+          SF_BASE_SERVER_DIR="$RUNNER_TEMP/v020/apps/server" node scripts/upgrade-local.mjs | tee upgrade.log
+          { echo; echo '**Aggiornamento 0.2.0 → commit e rollback (processi locali)**'; echo; echo '```'; cat upgrade.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: perf-compare-${{ inputs.baseline || matrix.baseline }}-${{ matrix.arch }}
+          name: perf-compare-${{ matrix.arch }}
           path: |
-            base-*.json
-            head-*.json
-            auto-*.json
+            perf/
             compare.md
+            upgrade.log
