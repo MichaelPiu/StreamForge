@@ -5,7 +5,7 @@
 > - **M1 approvata** dal proprietario il 2026-12-01 ([M1_REPORT.md](M1_REPORT.md), con lo scostamento RAM di +1 MB accettato e documentato);
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
 > - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
-> - **M4 completata, in attesa dell’approvazione del proprietario** ([M4_REPORT.md](M4_REPORT.md), architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md)). Codice verificato: commit `7b23725` (CI, confronto prestazioni e prova umbrelOS fatti su questo commit). Quiz, trivia, sfide, battaglie di squadra e ducking della riga M4 non sono implementati (M4_REPORT.md § 8, Q5);
+> - **M4 approvata e chiusa** dal proprietario il 2026-12-01 ([M4_REPORT.md](M4_REPORT.md), architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md)), con le deviazioni documentate: due obiettivi prestazionali non raggiunti e accettati, funzioni della riga M4 non implementate e rimaste nel backlog (§ 9). Codice verificato: commit `7b23725`; report e misure: commit `0d08fa7`. Decisioni Q1–Q5: D-45 in [DECISIONS.md](DECISIONS.md);
 > - M5 non iniziata: serve l’autorizzazione esplicita del proprietario;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
@@ -276,7 +276,7 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 | Aggiornamento dal Community App Store (solo con la release 0.3.0) | R4 |
 | Azioni sui singoli messaggi nella pagina Chat con messaggi Twitch reali e test E2E nel browser | R3, R5 |
 
-**Integrazioni reali di M4 non verificate** (dettaglio in [M4_REPORT.md § 8.1](M4_REPORT.md)). Restano nel backlog e "non verificate" finché il proprietario non le esegue; se M4 viene approvata così:
+**Integrazioni reali di M4 non verificate** (chieste dal proprietario all'approvazione di M4, 2026-12-01; dettaglio in [M4_REPORT.md § 8.1](M4_REPORT.md)). Restano nel backlog e "non verificate" finché il proprietario non le esegue:
 
 | Integrazione | Rientra in |
 |---|---|
@@ -286,3 +286,31 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 | Audio della soundboard in OBS reale (volume, sovrapposizione, kill switch) | R3 |
 | umbrelOS sul Mac Pro reale (aggiornamento, riavvio e rollback con dati M4; `measure-community.mjs`) | R4 |
 | Aggiornamento dal Community App Store (solo con la release 0.3.0) | R4 |
+
+**Funzioni della riga M4 non implementate** (Q5, decisione del proprietario all'approvazione di M4: non eliminarle). Restano nel backlog; non sono implementate e non vanno dichiarate tali. M4 non viene ampliata: la milestone in cui farle la decide il proprietario.
+
+| Funzione | Stato |
+|---|---|
+| Quiz e trivia | non implementati |
+| Sfide | non implementate |
+| Battaglie di squadra | non implementate |
+| Audio ducking | non implementato (la soundboard ha dissolvenza e politiche di sovrapposizione, non abbassa altro audio) |
+| Pacchetti audio originali aggiuntivi | non prodotti (c'è solo il pacchetto sintetico della 0.2.0; i pacchetti si possono importare) |
+
+**Obiettivi prestazionali di M4 non raggiunti** (deviazioni accettate dal proprietario il 2026-12-01; gli obiettivi restano quelli originali e restano **non raggiunti**; misure in [M4_REPORT.md § 4.3](M4_REPORT.md)):
+
+| Obiettivo originale | Misurato | Causa |
+|---|---|---|
+| Community: p99 per messaggio di chat sotto 0,1 ms | 2–14 ms sui runner CI (amd64 e arm64), 1,6 ms sul Mac di sviluppo | code dovute ai checkpoint del WAL di SQLite (verificato sul Mac; causa probabile sui runner). Q4: nessuna modifica globale al WAL ora; ottimizzazione rinviata a M8, misurata sull'intera applicazione |
+| RAM a riposo: meno di +2 MB per modulo | +1,4 MB (amd64) e +2,7 MB (arm64) con entrambi i moduli attivi; **+4,7 MB sul Mac** con entrambi i moduli attivi | non attribuita con certezza (M4_REPORT.md § 4.3) |
+
+**Soundboard web remota: verifica prima dell'esposizione** (richiesta del proprietario all'approvazione di M4). La funzione remota resta **disattivata per impostazione predefinita** (`remote.enabled: false` in `packages/shared/src/soundboard.ts`; i link non si creano finché non è attivata e non c'è un URL pubblico). Prima di consentirne l'esposizione tramite tunnel o reverse proxy vanno verificati tutti i punti seguenti; finché non lo sono, la guida non deve proporre l'esposizione. La colonna "Stato attuale" descrive il codice, **non è una verifica**.
+
+| # | Da verificare | Stato attuale (dal codice, non verificato end-to-end) | Chiuso quando |
+|---|---|---|---|
+| S1 | Configurazione esplicita dei proxy attendibili | `TRUST_PROXY` vuoto per impostazione predefinita: nessun proxy è fidato. Se impostato, Fastify riceve solo l'elenco di indirizzi indicato; la fiducia "a numero di hop" non è usata | test che avvia il server con e senza `TRUST_PROXY` e controlla l'indirizzo client risultante; guida che spiega il valore da impostare per tunnel e reverse proxy |
+| S2 | Identificazione corretta dei client | il limite per IP usa l'indirizzo calcolato da Fastify; senza `TRUST_PROXY`, dietro un proxy tutti gli spettatori risultano un solo client | test con richieste da un proxy fidato che inoltra indirizzi diversi: ciascuno ha il proprio limite |
+| S3 | Rate limit per spettatore | esistono il limite per link (6/min predefinito) e per IP (30/min); non c'è un limite per spettatore distinto dal link | definito cosa identifica uno spettatore (link personale o IP fidato), con test |
+| S4 | Protezione contro lo spoofing di `X-Forwarded-For` | senza `TRUST_PROXY` l'header è ignorato; con `TRUST_PROXY` conta solo se la richiesta arriva da un indirizzo fidato. **Non c'è ancora un test** | test: una richiesta diretta con `X-Forwarded-For` falso non cambia l'IP né aggira il limite, con e senza `TRUST_PROXY` |
+| S5 | Separazione completa dalle API amministrative | la soundboard web usa solo `/sb/` e `/api/sb/v1` con token propri; il token non apre una sessione amministrativa. Non c'è un test che lo dimostri su tutte le rotte | test: un token della soundboard web ottiene 401 su ogni rotta `/api/v1`; il tunnel può esporre solo `/sb/` e `/api/sb/v1` (configurazione documentata) |
+

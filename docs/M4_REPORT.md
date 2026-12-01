@@ -1,11 +1,12 @@
 # M4 report: Community & Soundboard
 
-> **Status:** M4 is complete on the branch `milestone/platform-expansion` and **waits for the owner's approval**.
+> **Status:** **approved and closed by the owner on 2026-12-01**, with the deviations documented below (two performance targets missed and accepted, § 4.3; features of the M4 row not implemented and kept in the backlog, § 8). The owner's decisions on Q1–Q5 are D-45 in [DECISIONS.md](DECISIONS.md); the backlog is in [PLATFORM_EXPANSION_ROADMAP.md § 9](PLATFORM_EXPANSION_ROADMAP.md).
 > - **Final commit: `7b23725`.** CI, the five-way performance comparison and the umbrelOS upgrade/rollback all ran on this commit (§ 6.2).
 >   - This report and the measurement files are in the commit after `7b23725`, which changes only documentation.
 > - Nothing has been published: no image, no tag, no intermediate release, no change to the Umbrel Community App Store.
 > - 0.2.0 stays the rollback point. The release backlog R1–R5 and the unverified M3 integrations stay open: M4 does not close any of them.
 > - **M5 has not started** and needs the owner's explicit go-ahead.
+> - The original targets are unchanged and stay **not met**: Community p99 under 0.1 ms per message (measured 2–14 ms on CI runners) and under +2 MB of RAM per module (measured +4.7 MB on the Mac with both modules on).
 
 Every result below says what kind of evidence it is:
 
@@ -393,7 +394,7 @@ The fix in `7b23725` touches only the web soundboard route, not the dashboard. T
 5. **umbrelOS on the real Mac Pro**: first the pending 0.2.0 hardware test; then the upgrade, restart and rollback with M4 data; then `measure-community.mjs`.
 6. **Update through the Community App Store**: only with the 0.3.0 release.
 
-**Open questions for the owner** (Q1–Q3 in [M4_ARCHITECTURE.md § 9](M4_ARCHITECTURE.md); work proceeded with the proposals):
+**Owner's decisions (2026-12-01, D-45).** Q1 approved: keep the whole ledger and transaction history. Q2 approved: 0.2.0 points give no retroactive XP. Q3 approved: transfers only through M2 automations, with permissions, limits and audit. Q4 deferred to M8: no global WAL change now; any later optimisation measured on the whole app. Q5: do not drop; quiz, trivia, challenges, team battles, ducking and extra original sound packs stay in the backlog, not implemented, and M4 is not extended. The questions as they were asked:
 - **Q1:** ledger retention. Proposal: keep everything for now (about 2.2 rows per earning chat message in the benchmark). Optional pruning with a summary row in M8.
 - **Q2:** do 0.2.0 points count for XP? Done as proposed: no. XP starts at 0; balances are kept.
 - **Q3:** viewer-to-viewer transfer. Done as proposed: only through an M2 action (`points.transfer`), now atomic and in the ledger.

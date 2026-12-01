@@ -471,3 +471,13 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 - **Web soundboard:** a refused play (cooldown, kill switch, sound not allowed) gives back the play it counted against the link's maximum.
 - **Tests added** for the Twitch reward binding (simulated redemption) and for link expiry and maximum plays.
 - **Benchmark:** idle RAM with the modules off and on measured with the same start procedure.
+
+### D-45 — Approvazione di M4 e decisioni Q1–Q5 (proprietario, 2026-12-01)
+- **M4 approvata e chiusa.** Codice verificato `7b23725`; report e misure `0d08fa7`.
+- **Q1:** il registro dei punti e lo storico delle transazioni si conservano per intero.
+- **Q2:** i punti della 0.2.0 non generano XP retroattivi.
+- **Q3:** trasferimenti tra spettatori solo tramite automazioni M2, con permessi, limiti e audit.
+- **Q4:** rinviata a M8. Nessuna modifica globale alla configurazione WAL ora; l'ottimizzazione futura va misurata sull'intera applicazione.
+- **Q5:** quiz e trivia, sfide, battaglie di squadra, audio ducking e pacchetti audio originali aggiuntivi restano nel backlog. Non sono implementati, non vanno dichiarati tali, e M4 non si amplia.
+- **Deviazioni accettate:** Community p99 2–14 ms sui runner CI (obiettivo < 0,1 ms); RAM +4,7 MB sul Mac con entrambi i moduli (obiettivo < 2 MB per modulo). Gli obiettivi restano quelli originali e risultano non raggiunti.
+- **Soundboard web:** resta disattivata per impostazione predefinita. Prima di esporla tramite tunnel o reverse proxy vanno verificati i punti S1–S5 della roadmap § 9 (proxy fidati espliciti, identificazione dei client, limite per spettatore, spoofing di `X-Forwarded-For`, separazione dalle API amministrative). Non ci si fida indiscriminatamente di `X-Forwarded-For`.
