@@ -420,7 +420,11 @@ export function soundboardModule(ctx: AppContext, deps: { automation: Automation
         const sound = (req.body as { sound: string }).sound;
         const user = t.userKey ? { key: t.userKey, name: t.userKey.split(':').pop()!, roles: [] } : null;
         const r = engine.play({ ref: sound, user, source: `remote:${t.id}`, checks: true, allowed: t.sounds.length ? t.sounds : null, remote: true });
-        if (!r.ok) return reply.code(409).send({ statusCode: 409, error: 'not_played', message: r.reason });
+        if (!r.ok) {
+          // Un suono rifiutato (cooldown, kill switch, non consentito…) non consuma le riproduzioni del link.
+          store.releaseToken(t.id);
+          return reply.code(409).send({ statusCode: 409, error: 'not_played', message: r.reason });
+        }
         return { ok: true, sound: r.play.soundName };
       });
     },

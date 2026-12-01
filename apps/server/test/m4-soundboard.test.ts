@@ -341,6 +341,23 @@ describe('modulo Soundboard dall’API', () => {
     expect((await play('synth-ding')).status).toBe(409);
     expect((await play('synth-pop')).status).toBe(200);
     expect((await play('synth-pop')).status).toBe(429);
+    // Riproduzioni massime: un suono rifiutato non le consuma; poi il link è esaurito. Poi la scadenza.
+    await call(srv.base, s, 'PUT', '/api/v1/soundboard/settings', { globalCooldownSec: 0, maxPerMinute: 0, remote: { perTokenPerMinute: 10 } });
+    const one = await call<{ id: string; token: string }>(srv.base, s, 'POST', '/api/v1/soundboard/remote/tokens', { label: 'Uno', days: 1, maxPlays: 1, sounds: ['synth-pop'] });
+    const H1 = { authorization: `Bearer ${one.body.token}`, 'content-type': 'application/json' };
+    const play1 = (sound: string) => fetch(`${srv.base}/api/sb/v1/play`, { method: 'POST', headers: H1, body: JSON.stringify({ sound }) });
+    expect((await play1('synth-ding')).status).toBe(409);
+    expect((await play1('synth-pop')).status).toBe(200);
+    await call(srv.base, s, 'POST', '/api/v1/soundboard/control/stop_all');
+    const third = await play1('synth-pop');
+    expect(third.status).toBe(403);
+    expect(await third.json()).toMatchObject({ error: 'exhausted' });
+    expect(srv.sf.ctx.db.get<{ plays: number }>('SELECT plays FROM soundboard_tokens WHERE id = ?', [one.body.id])!.plays).toBe(1);
+    const late = await call<{ id: string; token: string }>(srv.base, s, 'POST', '/api/v1/soundboard/remote/tokens', { label: 'Scade', days: 1 });
+    expect((await fetch(`${srv.base}/api/sb/v1/sounds`, { headers: { authorization: `Bearer ${late.body.token}` } })).status).toBe(200);
+    srv.sf.ctx.db.run('UPDATE soundboard_tokens SET expires_at = ? WHERE id = ?', [Date.now() - 1000, late.body.id]);
+    expect((await fetch(`${srv.base}/api/sb/v1/sounds`, { headers: { authorization: `Bearer ${late.body.token}` } })).status).toBe(401);
+    expect((await call(srv.base, s, 'POST', '/api/v1/soundboard/remote/tokens', { label: 'Troppo lungo', days: 31 })).status).toBe(400);
     await call(srv.base, s, 'DELETE', `/api/v1/soundboard/remote/tokens/${tk.body.id}`);
     expect((await fetch(`${srv.base}/api/sb/v1/sounds`, { headers: H })).status).toBe(401);
     await call(srv.base, s, 'PUT', '/api/v1/soundboard/settings', { remote: { enabled: false } });

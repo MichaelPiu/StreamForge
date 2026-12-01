@@ -172,6 +172,10 @@ export class SoundboardStore {
   useToken(id: string, now: number): boolean {
     return this.db.run('UPDATE soundboard_tokens SET plays = plays + 1, last_used_at = ? WHERE id = ? AND revoked_at IS NULL AND expires_at > ? AND (max_plays = 0 OR plays < max_plays)', [now, id, now]).changes > 0;
   }
+  /** Restituisce la riproduzione contata da `useToken` quando il suono poi non parte (rifiutato dai controlli). */
+  releaseToken(id: string): void {
+    this.db.run('UPDATE soundboard_tokens SET plays = plays - 1 WHERE id = ? AND plays > 0', [id]);
+  }
   countActiveTokens(now: number): number {
     return this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM soundboard_tokens WHERE revoked_at IS NULL AND expires_at > ?', [now])?.n ?? 0;
   }
