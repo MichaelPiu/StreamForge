@@ -4,7 +4,7 @@
 > - fase 0 completata;
 > - **M1 approvata** dal proprietario il 2026-12-01 ([M1_REPORT.md](M1_REPORT.md), con lo scostamento RAM di +1 MB accettato e documentato);
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
-> - **M3 completata e verificata, in attesa di approvazione** ([M3_REPORT.md](M3_REPORT.md)). Commit finale `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS);
+> - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
 > - M4 non iniziata: serve l'autorizzazione esplicita del proprietario;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
@@ -263,3 +263,14 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 | R3 | **Pianificare i test reali OBS e Twitch** (Prova e Debug con effetti reali attivi, azioni OBS, chat, punti canale) | da pianificare | piano di prova scritto, da eseguire nell'ambiente del proprietario; finché non è eseguito i test restano "non verificati" |
 | R4 | **Pianificare la validazione su umbrelOS reale e Mac Pro amd64** (installazione, aggiornamento 0.2.0 → 0.3.0, rollback) | da pianificare | piano scritto, collegato al collaudo 0.2.0 di [MACPRO_REAL_HARDWARE_TEST.md](MACPRO_REAL_HARDWARE_TEST.md) (§ 8), da eseguire dal proprietario |
 | R5 | **Test browser automatizzati per l'editor visuale**, quando possibile | da fare | test in CI che aprono l'editor, convertono un'azione avanti e indietro, eseguono Prova in simulazione e controllano che non parta nessuna richiesta esterna |
+
+**Integrazioni reali di M3 non verificate** (chieste dal proprietario all'approvazione di M3, 2026-12-01; dettaglio in [M3_REPORT.md § 8.1](M3_REPORT.md)). Restano nel backlog e "non verificate" finché il proprietario non le esegue:
+
+| Integrazione | Rientra in |
+|---|---|
+| Moderazione Twitch su un canale reale (nuovo scope `moderator:manage:warnings`; elimina, avvisa, timeout, ban, unban, annulla; prima osservazione, poi applicazione) | R3 |
+| YouTube su una live reale (progetto Google Cloud e client OAuth del proprietario, lettura chat entro la quota, azioni di moderazione, costo reale della quota) | R3 |
+| Falsi positivi nella chat reale (modalità osservazione con registro prima di passare ad applicazione) | R3 |
+| umbrelOS sul Mac Pro reale (aggiornamento, riavvio e rollback con dati M3; benchmark con 20, 100 e 200 regole) | R4 |
+| Aggiornamento dal Community App Store (solo con la release 0.3.0) | R4 |
+| Azioni sui singoli messaggi nella pagina Chat con messaggi Twitch reali e test E2E nel browser | R3, R5 |
