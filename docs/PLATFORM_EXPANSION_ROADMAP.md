@@ -6,7 +6,7 @@
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
 > - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
 > - **M4 approvata e chiusa** dal proprietario il 2026-12-01 ([M4_REPORT.md](M4_REPORT.md), architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md)), con le deviazioni documentate: due obiettivi prestazionali non raggiunti e accettati, funzioni della riga M4 non implementate e rimaste nel backlog (§ 9). Codice verificato: commit `7b23725`; report e misure: commit `0d08fa7`. Decisioni Q1–Q5: D-45 in [DECISIONS.md](DECISIONS.md);
-> - M5 non iniziata: serve l’autorizzazione esplicita del proprietario;
+> - **M5 autorizzata** dal proprietario il 2026-12-01 per la sola fase di analisi: architettura e perimetro proposti in [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md), **in attesa di approvazione**. Nessun codice M5 finché il proprietario non approva architettura e perimetro;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
