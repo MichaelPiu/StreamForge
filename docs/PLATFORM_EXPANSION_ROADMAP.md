@@ -3,8 +3,9 @@
 > **Stato al 2026-12-01:**
 > - fase 0 completata;
 > - **M1 approvata** dal proprietario il 2026-12-01 ([M1_REPORT.md](M1_REPORT.md), con lo scostamento RAM di +1 MB accettato e documentato);
-> - **M2 completata e verificata** sul branch: CI amd64/arm64, confronto a tre con 0.2.0 e M1 sulla stessa macchina, aggiornamento e rollback in umbrelOS, isolamento di prova e debug ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). In attesa dell'approvazione del proprietario: M3 non è iniziata;
-> - M3 non iniziata.
+> - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
+> - M3 non iniziata: serve l'autorizzazione esplicita del proprietario;
+> - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
 >
@@ -247,3 +248,17 @@ Finché non c'è risposta si procede con le proposte, che restano reversibili pr
 ## 8. Collaudo 0.2.0 in corso
 
 Il collaudo sul Mac Pro della 0.2.0 pubblicata ([MACPRO_REAL_HARDWARE_TEST.md](MACPRO_REAL_HARDWARE_TEST.md)) è indipendente da questo branch e prosegue in parallelo. I problemi trovati lì vengono segnalati prima di qualsiasi correzione. Se servisse, una correzione andrebbe su `main` come 0.2.x, solo con il consenso esplicito del proprietario.
+
+---
+
+## 9. Backlog di rilascio 0.3.0
+
+Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno chiuse prima della release 0.3.0; nessuna autorizza da sola l'avvio di una milestone, la pubblicazione di immagini GHCR, modifiche allo store o release intermedie.
+
+| # | Attività | Stato | Chiusa quando |
+|---|---|---|---|
+| R1 | **Rollback compatibile con 0.2.0, soprattutto per le automazioni con macro.** Oggi la 0.2.0 rifiuta per intero un'esportazione che contiene macro (risposta 400, nessuna scrittura), ma l'esportazione della 0.3.0 non lo segnala. Non deve essere possibile creare un'esportazione apparentemente valida che la versione precedente non sa importare | da fare | esiste un'esportazione "per 0.2.0" che la 0.2.0 importa sempre, oppure l'esportazione dichiara in modo esplicito e bloccante che non è importabile dalla 0.2.0; un test in `umbrel-update.yml` e in `upgrade-local.mjs` lo verifica su amd64 e arm64 |
+| R2 | **Documentare che il rollback ripristina il database precedente** e che versioni, bozze, macro, template e ogni altra modifica successiva all'aggiornamento vanno perse | da fare | [ROLLBACK.md](ROLLBACK.md) § B e le note di rilascio 0.3.0 lo dicono prima dei comandi, con il rimedio di R1 |
+| R3 | **Pianificare i test reali OBS e Twitch** (Prova e Debug con effetti reali attivi, azioni OBS, chat, punti canale) | da pianificare | piano di prova scritto, da eseguire nell'ambiente del proprietario; finché non è eseguito i test restano "non verificati" |
+| R4 | **Pianificare la validazione su umbrelOS reale e Mac Pro amd64** (installazione, aggiornamento 0.2.0 → 0.3.0, rollback) | da pianificare | piano scritto, collegato al collaudo 0.2.0 di [MACPRO_REAL_HARDWARE_TEST.md](MACPRO_REAL_HARDWARE_TEST.md) (§ 8), da eseguire dal proprietario |
+| R5 | **Test browser automatizzati per l'editor visuale**, quando possibile | da fare | test in CI che aprono l'editor, convertono un'azione avanti e indietro, eseguono Prova in simulazione e controllano che non parta nessuna richiesta esterna |

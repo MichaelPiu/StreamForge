@@ -1,9 +1,9 @@
 # M2 report: Automation Center
 
-> **Status:** M2 is complete on the branch `milestone/platform-expansion` (commit `2ac8ce9`). It is **waiting for the owner's approval**.
+> **Status:** M2 is complete on the branch `milestone/platform-expansion` (commit `2ac8ce9`). **Approved by the owner on 2026-12-01.** Report and measurements: commit `be1fa75`. Follow-up work for the 0.3.0 release is tracked in the [release backlog](PLATFORM_EXPANSION_ROADMAP.md#9-backlog-di-rilascio-030) (R1–R5).
 > - Nothing has been published: no image, no tag, no intermediate release, no change to the Umbrel Community App Store.
 > - 0.2.0 stays the rollback point.
-> - **M3 has not started.**
+> - **M3 has not started** and needs the owner's explicit go-ahead.
 
 Every result below says what kind of evidence it is:
 
