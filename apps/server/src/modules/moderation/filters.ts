@@ -74,39 +74,72 @@ function escapeRe(s: string): string {
 }
 
 const termCache = new Map<string, RegExp>();
-function termRegex(term: string, whole: boolean): RegExp {
-  const k = `${whole ? 'w' : 's'}:${term}`;
+function termRegex(term: string, whole: boolean, flags: string): RegExp {
+  const k = `${whole ? 'w' : 's'}${flags}:${term}`;
   let re = termCache.get(k);
   if (!re) {
     if (termCache.size > 5000) termCache.clear();
-    re = new RegExp(whole ? `(?<![\\p{L}\\p{N}])${escapeRe(term)}(?![\\p{L}\\p{N}])` : escapeRe(term), 'u');
+    re = new RegExp(whole ? `(?<![\\p{L}\\p{N}])${escapeRe(term)}(?![\\p{L}\\p{N}])` : escapeRe(term), `u${flags}`);
     termCache.set(k, re);
   }
+  if (re.global) re.lastIndex = 0;
   return re;
+}
+
+/**
+ * Compiled form of a word list, cached per params object: the rules list is cached by the store
+ * until a rule changes, so terms are normalised once, not for every message.
+ */
+const wordsCache = new WeakMap<object, { terms: string[]; whole: boolean; exceptions: Set<string>; re: RegExp }>();
+function wordsOf(params: Record<string, unknown>) {
+  let w = wordsCache.get(params);
+  if (!w) {
+    const terms = [...new Set(list(params.terms).map((t) => normalize(t)).filter(Boolean))];
+    const whole = params.wholeWord !== false;
+    const exceptions = new Set(list(params.exceptions).map((t) => normalize(t)));
+    const usable = terms.filter((t) => !exceptions.has(t));
+    const alt = usable.map(escapeRe).sort((a, b) => b.length - a.length).join('|');
+    const re = new RegExp(alt ? (whole ? `(?<![\\p{L}\\p{N}])(?:${alt})(?![\\p{L}\\p{N}])` : `(?:${alt})`) : '(?!)', 'u');
+    w = { terms: usable, whole, exceptions, re };
+    wordsCache.set(params, w);
+  }
+  return w;
+}
+
+/** Normalised text, separators inside words removed ("br.u.t.t.o"), single spaced letters joined. */
+const hayCache = new WeakMap<object, string[]>();
+function haystacks(m: MessageView): string[] {
+  let h = hayCache.get(m);
+  if (!h) {
+    const joined = m.normalized.replace(/(?<=\p{L})[._*-]+(?=\p{L})/gu, '');
+    h = [...new Set([m.normalized, joined, squeezeSpaced(m.normalized)])];
+    hayCache.set(m, h);
+  }
+  return h;
 }
 
 /** Returns a short description of what matched, or null. */
 export function checkFilter(filter: ModFilter, params: Record<string, unknown>, m: MessageView): string | null {
   switch (filter) {
     case 'words': {
-      const terms = list(params.terms).map((t) => normalize(t)).filter(Boolean);
-      if (!terms.length) return null;
-      const whole = params.wholeWord !== false;
-      const exceptions = new Set(list(params.exceptions).map((t) => normalize(t)));
-      // Also with separators inside words removed ("br.u.t.t.o") and single spaced letters joined.
-      const joined = m.normalized.replace(/(?<=\p{L})[._*-]+(?=\p{L})/gu, '');
-      const hay = [m.normalized, joined, squeezeSpaced(m.normalized)];
-      for (const term of terms) {
-        if (exceptions.has(term)) continue;
-        const re = termRegex(term, whole);
-        for (const h of hay) {
-          const hit = re.exec(h);
-          if (!hit) continue;
-          // An exception that contains the match at that position wins ("assassin" vs "ass").
-          const word = h.slice(Math.max(0, h.lastIndexOf(' ', hit.index) + 1)).split(' ')[0]!;
-          if (exceptions.has(word)) continue;
-          return `parola vietata «${term}»`;
+      const w = wordsOf(params);
+      if (!w.terms.length) return null;
+      for (const h of haystacks(m)) {
+        const hit = w.re.exec(h);
+        if (!hit) continue;
+        // Report the term; an exception containing the match at that position wins ("assassin" vs "ass").
+        const word = h.slice(Math.max(0, h.lastIndexOf(' ', hit.index) + 1)).split(' ')[0]!;
+        if (w.exceptions.has(word)) {
+          // Rare: check the remaining terms one by one, skipping excepted words.
+          for (const term of w.terms) {
+            for (const x of h.matchAll(termRegex(term, w.whole, 'g'))) {
+              const wd = h.slice(Math.max(0, h.lastIndexOf(' ', x.index) + 1)).split(' ')[0]!;
+              if (!w.exceptions.has(wd)) return `parola vietata «${term}»`;
+            }
+          }
+          continue;
         }
+        return `parola vietata «${w.terms.find((t) => termRegex(t, w.whole, '').test(hit[0])) ?? hit[0]}»`;
       }
       return null;
     }

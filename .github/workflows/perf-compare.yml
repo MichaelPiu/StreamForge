@@ -1,6 +1,6 @@
-name: Confronto prestazioni (0.2.0, M1, commit)
+name: Confronto prestazioni (0.2.0, M2, commit)
 
-# Stesso runner, stessi script, tre build: 0.2.0 (rollback), M1 (commit e25fdc1, approvato) e il
+# Stesso runner, stessi script, tre build: 0.2.0 (rollback), M2 (commit 2ac8ce9, approvata) e il
 # commit corrente. In ogni giro si misurano tutti e tre con measure.mjs (Event Bus, overlay, RAM a
 # riposo e sotto carico) e measure-automation.mjs (motore delle azioni), ruotando l'ordine a ogni
 # giro per non favorire nessuno; la tabella riporta mediana e min–max delle ripetizioni. I runner
@@ -11,7 +11,7 @@ on:
   # condiviso, gli script di misura o il workflow (workflow_dispatch funziona solo dal branch principale).
   push:
     branches: ['milestone/**']
-    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs', 'apps/server/src/**', 'packages/shared/src/**']
+    paths: ['.github/workflows/perf-compare.yml', 'scripts/measure.mjs', 'scripts/measure-moderation.mjs', 'scripts/measure-automation.mjs', 'scripts/perf-table.mjs', 'scripts/upgrade-check.mjs', 'scripts/upgrade-local.mjs', 'apps/server/src/**', 'packages/shared/src/**']
   workflow_dispatch:
     inputs:
       rounds:
@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   compare:
-    name: 0.2.0 / M1 / commit (${{ matrix.arch }})
+    name: 0.2.0 / M2 / commit (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -44,10 +44,10 @@ jobs:
           cache: npm
       - name: Build del commit corrente
         run: npm ci && npm run build
-      - name: Build di 0.2.0 e M1 (worktree)
+      - name: Build di 0.2.0 e M2 (worktree)
         run: |
           set -euo pipefail
-          for ref in v0.2.0:v020 e25fdc1:m1; do
+          for ref in v0.2.0:v020 2ac8ce9:m2; do
             git worktree add "$RUNNER_TEMP/${ref#*:}" "${ref%%:*}"
             (cd "$RUNNER_TEMP/${ref#*:}" && npm ci && npm run build)
           done
@@ -57,8 +57,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p perf
-          dir_of() { case "$1" in v020) echo "$RUNNER_TEMP/v020/apps/server" ;; m1) echo "$RUNNER_TEMP/m1/apps/server" ;; m2) echo "$PWD/apps/server" ;; esac; }
-          order=(v020 m1 m2)
+          dir_of() { case "$1" in v020) echo "$RUNNER_TEMP/v020/apps/server" ;; m2) echo "$RUNNER_TEMP/m2/apps/server" ;; m3) echo "$PWD/apps/server" ;; esac; }
+          order=(v020 m2 m3)
           for i in $(seq 1 "$ROUNDS"); do
             for j in 0 1 2; do
               b=${order[$(( (i + j) % 3 ))]}
@@ -67,8 +67,20 @@ jobs:
               SF_SERVER_DIR="$(dir_of "$b")" node scripts/measure-automation.mjs > "perf/$b-auto-$i.json"
             done
           done
-          node scripts/perf-table.mjs perf v020 m1 m2 | tee compare.md
+          node scripts/perf-table.mjs perf v020 m2 m3 | tee compare.md
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Costo della moderazione per messaggio (solo commit, ${{ env.ROUNDS }} giri)
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 "$ROUNDS"); do node --disable-warning=ExperimentalWarning --expose-gc scripts/measure-moderation.mjs > "perf/moderation-$i.json"; done
+          node -e '
+            const fs = require("fs"); const runs = fs.readdirSync("perf").filter((f) => f.startsWith("moderation-")).map((f) => JSON.parse(fs.readFileSync("perf/" + f)));
+            const med = (a) => { const s = [...a].sort((x, y) => x - y); return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2; };
+            const rows = runs[0].results.map((r, j) => { const v = (f) => runs.map((x) => f(x.results[j])); const p50 = v((x) => x.perMessageMs.p50), p95 = v((x) => x.perMessageMs.p95), mps = v((x) => x.messagesPerSec);
+              return `| ${r.scenario} | ${med(p50).toFixed(4)} <sub>${Math.min(...p50).toFixed(4)}–${Math.max(...p50).toFixed(4)}</sub> | ${med(p95).toFixed(4)} | ${Math.round(med(mps))} | ${r.logRows} | ${r.dbWrites} | ${r.invoked} |`; });
+            const out = ["", `**Moderazione** (measure-moderation.mjs: ${runs[0].results[0].messages} messaggi, ${runs[0].results[0].users} utenti, mediana di ${runs.length})`, "", "| Scenario | ms/messaggio p50 (min–max) | p95 | messaggi/s | righe di registro | scritture DB | azioni inviate |", "|---|---:|---:|---:|---:|---:|---:|", ...rows].join("\n");
+            fs.appendFileSync("compare.md", out + "\n"); console.log(out);'
+          tail -n 8 compare.md >> "$GITHUB_STEP_SUMMARY"
       - name: Aggiornamento 0.2.0 → commit e rollback (processi locali)
         run: |
           set -o pipefail

@@ -1,5 +1,5 @@
 // Automazioni attraverso aggiornamento e rollback: migrazioni del database, azioni, trigger, code,
-// esecuzioni in attesa, globali, contatori, versioni, bozze, macro e template.
+// esecuzioni in attesa, globali, contatori, versioni, bozze, macro e template; dati della moderazione (M3).
 //
 //   SF_BASE=… SF_PASSWORD=… [SF_DB=/data/streamforge.db] node upgrade-check.mjs <fase> <file-stato>
 //
@@ -9,7 +9,8 @@
 //   upgraded     sulla candidata appena aggiornata: migrazioni applicate, integrità del database, dati
 //                della 0.2.0 identici, esecuzioni in attesa che ripartono; poi crea dati nuovi della M2
 //                (versioni, bozza, macro, template, azione duplicata) e un'esportazione.
-//   restarted    sulla candidata dopo un riavvio: i dati nuovi della M2 ci sono tutti.
+//                Poi la moderazione (M3): parte in osservazione, una regola e un livello di fiducia.
+//   restarted    sulla candidata dopo un riavvio: i dati nuovi della M2 e della M3 ci sono tutti.
 //   rolled-back  sulla 0.2.0 dopo il rollback con la copia pre-migration (ROLLBACK.md, punto B): i dati
 //                di prima dell'aggiornamento sono identici; le aggiunte fatte dopo l'aggiornamento non ci
 //                sono (atteso: la copia è precedente); le azioni esportate dalla candidata si reimportano.
@@ -73,6 +74,14 @@ const migrations = () => {
   const d = db();
   try {
     return d.prepare('SELECT id FROM schema_migrations ORDER BY id').all().map((r) => r.id);
+  } finally {
+    d.close();
+  }
+};
+const tableExists = (name) => {
+  const d = db();
+  try {
+    return !!d.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
   } finally {
     d.close();
   }
@@ -188,6 +197,20 @@ if (phase === 'upgraded') {
   st.exportMacro = await must('POST', '/api/v1/automation/export', { actionIds: [c.id, macro.id], name: 'Macro dopo l’aggiornamento' });
   save();
   ok('dati M2 creati: 3 versioni, bozza, macro con azione che la chiama, template utente, duplicato, esportazione');
+
+  // Moderazione (M3): migrazione additiva, osservazione di default, regola e livello di fiducia.
+  if (!m.includes('moderation/0001_init')) fail('migrazione moderation/0001_init non applicata');
+  const mod = await must('GET', '/api/v1/moderation');
+  if (mod.settings.mode !== 'observe' || mod.rules.length !== 0) fail(`moderazione dopo l'aggiornamento: modalità ${mod.settings.mode}, ${mod.rules.length} regole`);
+  ok('moderazione: in osservazione, nessuna regola (nessuna azione reale dopo l’aggiornamento)');
+  const rule = await must('POST', '/api/v1/moderation/rules', { name: 'Aggiornamento parole', filter: 'words', params: { terms: ['parolaccia'] }, steps: [{ kind: 'delete' }, { kind: 'timeout', seconds: 60 }] });
+  if (rule.mode !== 'observe') fail('una regola nuova deve partire in osservazione');
+  await must('PUT', '/api/v1/moderation/users/twitch/aggiornamento_troll', { trust: 'blocked', note: 'prova di aggiornamento' });
+  const test = await must('POST', '/api/v1/moderation/test', { message: 'p4r0laccia', login: 'qualcuno' });
+  if (test.decision?.ruleId !== rule.id || test.decision.mode !== 'observe') fail('la prova della regola non dà il risultato atteso');
+  st.m3 = { rule: rule.id };
+  save();
+  ok('dati M3 creati: regola in osservazione, utente bloccato; la prova della regola risponde');
 } else if (phase === 'restarted') {
   if (integrity() !== 'ok') fail('integrity_check del database fallito');
   const a = await action(st.a);
@@ -200,6 +223,10 @@ if (phase === 'upgraded') {
   const run = await must('POST', `/api/v1/automation/actions/${st.m2.c}/run`, {});
   if (!(await until(async () => (await must('GET', `/api/v1/automation/runs/${run.runId}`)).status === 'done'))) fail('macro non eseguita dopo il riavvio');
   ok('dopo il riavvio: azione modificata, 3 versioni, bozza, macro, template e duplicato presenti; la macro si esegue');
+  const mod = await must('GET', '/api/v1/moderation');
+  if (!mod.rules.some((r) => r.id === st.m3.rule) || mod.settings.mode !== 'observe') fail('regola di moderazione persa o modalità cambiata al riavvio');
+  if (!(await must('GET', '/api/v1/moderation/users')).some((u) => u.login === 'aggiornamento_troll' && u.trust === 'blocked')) fail('livello di fiducia perso al riavvio');
+  ok('dopo il riavvio: regola di moderazione, modalità osservazione e utente bloccato presenti');
 } else {
   // Rollback alla 0.2.0 con la copia pre-migration.
   const m = migrations();
@@ -213,6 +240,9 @@ if (phase === 'upgraded') {
   const ids = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
   if (stable(ids) !== stable(st.actionIds)) fail('elenco delle azioni diverso da prima dell’aggiornamento');
   ok('atteso: le aggiunte fatte dopo l’aggiornamento (versioni, bozza, macro, template) non sono nella copia pre-migration');
+  if (tableExists('mod_rules') || tableExists('mod_log')) fail('tabelle della moderazione presenti nel database della 0.2.0');
+  if ((await api('GET', '/api/v1/moderation')).status !== 404) fail('la 0.2.0 risponde su /api/v1/moderation');
+  ok('atteso: regole, livelli di fiducia e registro della moderazione non sono nella copia pre-migration (la 0.2.0 non li conosce)');
   // Recupero del lavoro fatto sulla candidata con un'esportazione.
   const bad = await api('POST', '/api/v1/automation/import', { bundle: st.exportMacro, mode: 'copy' });
   const afterBad = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
