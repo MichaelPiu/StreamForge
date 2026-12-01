@@ -362,6 +362,7 @@ export class AutomationEngine {
       }
     }
     this.store.pruneRuns(HISTORY_MS);
+    this.store.pruneDeletedVersions();
     this.pump();
   }
 

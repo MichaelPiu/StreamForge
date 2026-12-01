@@ -152,7 +152,54 @@ export const AUTOMATION_MIGRATIONS: Migration[] = [
       CREATE INDEX automation_runs_queue ON automation_runs(queue_id, status, priority DESC, not_before, id);
     `,
   },
+  {
+    // M2: versioni delle azioni (con restore anche dopo l'eliminazione), bozze dell'editor, template utente.
+    id: 'automation/0004_versions_drafts_templates',
+    sql: `
+      CREATE TABLE automation_action_versions (
+        action_id  TEXT NOT NULL,
+        n          INTEGER NOT NULL,
+        name       TEXT NOT NULL,
+        def        TEXT NOT NULL CHECK (json_valid(def)),
+        triggers   TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(triggers)),
+        reason     TEXT NOT NULL,
+        author     TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (action_id, n)
+      );
+      CREATE INDEX automation_action_versions_created ON automation_action_versions(created_at);
+      -- Bozza dell'editor: non tocca l'azione attiva finché non viene salvata.
+      CREATE TABLE automation_action_drafts (
+        key        TEXT PRIMARY KEY,
+        def        TEXT NOT NULL CHECK (json_valid(def)),
+        author     TEXT,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE automation_templates (
+        id          TEXT PRIMARY KEY,
+        name        TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        category    TEXT NOT NULL DEFAULT '',
+        bundle      TEXT NOT NULL CHECK (json_valid(bundle)),
+        author      TEXT,
+        created_at  INTEGER NOT NULL
+      );
+    `,
+  },
 ];
+
+/** Versioni conservate per azione; quelle delle azioni eliminate restano 30 giorni. */
+export const MAX_VERSIONS = 50;
+export const DELETED_VERSIONS_MS = 30 * 86_400_000;
+
+export interface ActionVersionRow {
+  actionId: string;
+  n: number;
+  name: string;
+  reason: string;
+  author: string | null;
+  createdAt: number;
+}
 
 const now = () => Date.now();
 export const clampPriority = (p: unknown): number => (typeof p === 'number' && Number.isFinite(p) ? Math.min(Math.max(Math.round(p), 0), 100) : DEFAULT_ACTION_PRIORITY);
@@ -384,6 +431,82 @@ export class AutomationStore {
   }
   pruneRuns(olderThanMs: number): number {
     return this.db.run("DELETE FROM automation_runs WHERE status IN ('done','failed','cancelled','interrupted') AND finished_at < ?", [now() - olderThanMs]).changes;
+  }
+
+  // --- Versioni, bozze, template ----------------------------------------------
+  /**
+   * Fotografa l'azione salvata (definizione e trigger). Non crea una versione se nulla è
+   * cambiato rispetto all'ultima; tiene le ultime MAX_VERSIONS. Ritorna il numero di versione.
+   */
+  saveVersion(actionId: string, reason: string, author: string | null): number | null {
+    const a = this.action(actionId);
+    if (!a) return null;
+    const { createdAt: _c, updatedAt: _u, ...def } = a;
+    const defJson = JSON.stringify(def);
+    const trJson = JSON.stringify(this.triggers(actionId).map(({ actionId: _a, ...t }) => t));
+    return this.db.transaction(() => {
+      const last = this.db.get<{ n: number; def: string; triggers: string }>('SELECT n, def, triggers FROM automation_action_versions WHERE action_id = ? ORDER BY n DESC LIMIT 1', [actionId]);
+      if (last && last.def === defJson && last.triggers === trJson) return last.n;
+      const n = (last?.n ?? 0) + 1;
+      this.db.run('INSERT INTO automation_action_versions (action_id, n, name, def, triggers, reason, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [actionId, n, a.name, defJson, trJson, reason.slice(0, 60), author, now()]);
+      this.db.run('DELETE FROM automation_action_versions WHERE action_id = ? AND n <= ?', [actionId, n - MAX_VERSIONS]);
+      return n;
+    });
+  }
+  versions(actionId: string): ActionVersionRow[] {
+    return this.db
+      .all<{ action_id: string; n: number; name: string; reason: string; author: string | null; created_at: number }>('SELECT action_id, n, name, reason, author, created_at FROM automation_action_versions WHERE action_id = ? ORDER BY n DESC', [actionId])
+      .map((r) => ({ actionId: r.action_id, n: r.n, name: r.name, reason: r.reason, author: r.author, createdAt: r.created_at }));
+  }
+  version(actionId: string, n: number): { def: ActionDef; triggers: Omit<TriggerDef, 'actionId'>[]; meta: ActionVersionRow } | null {
+    const r = this.db.get<{ action_id: string; n: number; name: string; def: string; triggers: string; reason: string; author: string | null; created_at: number }>('SELECT * FROM automation_action_versions WHERE action_id = ? AND n = ?', [actionId, n]);
+    if (!r) return null;
+    return { def: JSON.parse(r.def) as ActionDef, triggers: JSON.parse(r.triggers) as Omit<TriggerDef, 'actionId'>[], meta: { actionId: r.action_id, n: r.n, name: r.name, reason: r.reason, author: r.author, createdAt: r.created_at } };
+  }
+  /** Azioni eliminate di cui resta almeno una versione (per il ripristino). */
+  deletedWithVersions(): ActionVersionRow[] {
+    return this.db
+      .all<{ action_id: string; n: number; name: string; reason: string; author: string | null; created_at: number }>(
+        `SELECT v.action_id, v.n, v.name, v.reason, v.author, v.created_at FROM automation_action_versions v
+         WHERE v.action_id NOT IN (SELECT id FROM automation_actions)
+           AND v.n = (SELECT MAX(n) FROM automation_action_versions WHERE action_id = v.action_id)
+         ORDER BY v.created_at DESC LIMIT 200`,
+      )
+      .map((r) => ({ actionId: r.action_id, n: r.n, name: r.name, reason: r.reason, author: r.author, createdAt: r.created_at }));
+  }
+  /** Le versioni delle azioni eliminate da più di DELETED_VERSIONS_MS vengono cancellate. */
+  pruneDeletedVersions(): number {
+    return this.db.run(
+      `DELETE FROM automation_action_versions WHERE action_id NOT IN (SELECT id FROM automation_actions)
+       AND action_id IN (SELECT action_id FROM automation_action_versions GROUP BY action_id HAVING MAX(created_at) < ?)`,
+      [now() - DELETED_VERSIONS_MS],
+    ).changes;
+  }
+
+  draft(key: string): { def: unknown; author: string | null; updatedAt: number } | null {
+    const r = this.db.get<{ def: string; author: string | null; updated_at: number }>('SELECT def, author, updated_at FROM automation_action_drafts WHERE key = ?', [key]);
+    return r ? { def: JSON.parse(r.def) as unknown, author: r.author, updatedAt: r.updated_at } : null;
+  }
+  saveDraft(key: string, def: unknown, author: string | null): number {
+    const t = now();
+    this.db.run('INSERT INTO automation_action_drafts (key, def, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET def = excluded.def, author = excluded.author, updated_at = excluded.updated_at', [key, JSON.stringify(def), author, t]);
+    return t;
+  }
+  deleteDraft(key: string): boolean {
+    return this.db.run('DELETE FROM automation_action_drafts WHERE key = ?', [key]).changes > 0;
+  }
+  drafts(): { key: string; updatedAt: number; name: string }[] {
+    return this.db.all<{ key: string; updated_at: number; name: string | null }>("SELECT key, updated_at, json_extract(def, '$.name') AS name FROM automation_action_drafts ORDER BY updated_at DESC LIMIT 200").map((r) => ({ key: r.key, updatedAt: r.updated_at, name: r.name ?? '' }));
+  }
+
+  userTemplates(): { id: string; name: string; description: string; category: string; bundle: unknown; author: string | null; createdAt: number }[] {
+    return this.db.all<{ id: string; name: string; description: string; category: string; bundle: string; author: string | null; created_at: number }>('SELECT * FROM automation_templates ORDER BY name').map((r) => ({ id: r.id, name: r.name, description: r.description, category: r.category, bundle: JSON.parse(r.bundle) as unknown, author: r.author, createdAt: r.created_at }));
+  }
+  saveUserTemplate(t: { id: string; name: string; description: string; category: string; bundle: unknown; author: string | null }): void {
+    this.db.run('INSERT INTO automation_templates (id, name, description, category, bundle, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, category = excluded.category, bundle = excluded.bundle', [t.id, t.name, t.description, t.category, JSON.stringify(t.bundle), t.author, now()]);
+  }
+  deleteUserTemplate(id: string): boolean {
+    return this.db.run('DELETE FROM automation_templates WHERE id = ?', [id]).changes > 0;
   }
 
   // --- Variabili globali e utente -------------------------------------------

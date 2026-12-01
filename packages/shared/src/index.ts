@@ -4,6 +4,7 @@
 export const APP_NAME = 'StreamForge';
 
 export * from './automation.ts';
+export * from './automation-tools.ts';
 export * from './overlay-doc.ts';
 export * from './effects.ts';
 export * from './modules.ts';

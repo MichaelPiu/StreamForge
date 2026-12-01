@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ActionRunDto } from '@streamforge/shared';
+import { AUTOMATION_TEMPLATES, diffActions, isEmptyDiff, type ActionDef, type ActionRunDto, type TriggerDef } from '@streamforge/shared';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
 // M2 — Automation Center, incremento 1: priorità, cooldown, Prova/Errore, macro, registro dei
@@ -186,7 +186,7 @@ describe('registro: le integrazioni espongono sub-action e trigger al motore', (
     const engine = s.sf.modules.automation.engine;
     expect((await call(s.base, sess, 'POST', '/api/v1/automation/actions', { name: 'x', subActions: [node('prova.eco', { testo: 'a' })] })).status).toBe(400);
     engine.register('prova.eco', (ctx, p) => void ctx.args.set('eco', ctx.sub(p.testo)), { category: 'Prova', label: 'Eco', params: [{ key: 'testo', label: 'Testo', kind: 'text' }] });
-    engine.registerTrigger({ type: 'prova.evento', category: 'Prova', label: 'Evento di prova', match: { platform: 'prova', type: 'ping' }, params: [], source: 'api' });
+    engine.registerTrigger({ type: 'prova.evento', category: 'Prova', label: 'Evento di prova', match: { platform: 'plugin:prova', type: 'ping' }, params: [], source: 'api' });
     const cat = await call<{ subActions: { type: string }[]; triggers: { type: string }[]; available: string[] }>(s.base, sess, 'GET', '/api/v1/automation/catalog');
     expect(cat.body.subActions.some((d) => d.type === 'prova.eco')).toBe(true);
     expect(cat.body.triggers.some((d) => d.type === 'prova.evento')).toBe(true);
@@ -194,7 +194,7 @@ describe('registro: le integrazioni espongono sub-action e trigger al motore', (
     expect(() => engine.register('prova.senza', () => {})).toThrow(/senza descrittore/);
 
     const a = await action({ name: 'eco', subActions: [node('prova.eco', { testo: '%user%' })], triggers: [{ type: 'prova.evento', criteria: {} }] });
-    s.sf.ctx.bus.publish({ platform: 'prova', type: 'ping', sourceId: 'p1', user: { id: 'z', login: 'zeta', displayName: 'Zeta' }, data: {} });
+    s.sf.ctx.bus.publish({ platform: 'plugin:prova', type: 'ping', sourceId: 'p1', user: { id: 'z', login: 'zeta', displayName: 'Zeta' }, data: {} });
     const [r] = await finished(a.id);
     expect(r!.args).toMatchObject({ eco: 'Zeta', triggerType: 'prova.evento' });
   });
@@ -231,5 +231,135 @@ describe('traccia delle esecuzioni', () => {
     expect(delay.ms).toBeGreaterThanOrEqual(25);
     expect(r!.trace![0]!.ms).toBeGreaterThanOrEqual(delay.ms);
     expect((await runs(a.id))[0]!.trace).toBeUndefined();
+  });
+});
+
+describe('versioni, ripristino, bozze, duplicazione', () => {
+  it('ogni salvataggio crea una versione (nessuna se nulla cambia); diff e ripristino', async () => {
+    const a = await action({ name: 'versionata', subActions: [setArg('x', 'uno')], triggers: [{ type: 'event.follow', criteria: {} }] });
+    const v1 = await call<{ n: number; reason: string }[]>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions`);
+    expect(v1.body.map((v) => [v.n, v.reason])).toEqual([[1, 'creazione']]);
+    const full = (await call<ActionDef & { triggers: TriggerDef[] }>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}`)).body;
+    // Salvataggio identico: nessuna nuova versione.
+    await call(s.base, sess, 'PUT', `/api/v1/automation/actions/${a.id}`, full);
+    expect((await call<unknown[]>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions`)).body.length).toBe(1);
+    // Modifica: parametro cambiato, nodo aggiunto, priorità, trigger rimosso.
+    const edited = { ...full, priority: 70, subActions: [{ ...full.subActions[0]!, params: { name: 'x', value: 'due' } }, setArg('y', 'nuovo')], triggers: [] };
+    await call(s.base, sess, 'PUT', `/api/v1/automation/actions/${a.id}`, edited);
+    const list = (await call<{ n: number; reason: string }[]>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions`)).body;
+    expect(list.map((v) => v.n)).toEqual([2, 1]);
+    const old = (await call<{ def: ActionDef; triggers: TriggerDef[] }>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions/1`)).body;
+    const cur = (await call<{ def: ActionDef; triggers: TriggerDef[] }>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions/2`)).body;
+    const d = diffActions(old.def, cur.def, old.triggers, cur.triggers);
+    expect(d.props).toEqual([{ key: 'priority', from: 50, to: 70 }]);
+    expect(d.changed).toEqual([{ id: full.subActions[0]!.id, type: 'core.set_argument', fields: [{ key: 'params.value', from: 'uno', to: 'due' }] }]);
+    expect(d.added.map((x) => x.type)).toEqual(['core.set_argument']);
+    expect(d.triggers.removed.length).toBe(1);
+    expect(isEmptyDiff(diffActions(old.def, old.def, old.triggers, old.triggers))).toBe(true);
+
+    // Ripristino della v1: torna identica (trigger compreso) e crea la v3.
+    const r = await call<ActionDef & { triggers: TriggerDef[] }>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/versions/1/restore`);
+    expect(r.status).toBe(200);
+    expect(r.body.priority).toBe(50);
+    expect(r.body.triggers.map((t) => t.type)).toEqual(['event.follow']);
+    const after = (await call<{ n: number; reason: string }[]>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions`)).body;
+    expect(after[0]).toMatchObject({ n: 3, reason: 'ripristino v1' });
+    const v3 = (await call<{ def: ActionDef }>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions/3`)).body;
+    expect(isEmptyDiff(diffActions(old.def, v3.def))).toBe(true);
+  });
+
+  it('limite di 50 versioni per azione', async () => {
+    const a = await action({ name: 'tante', subActions: [] });
+    const full = (await call<ActionDef>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}`)).body;
+    for (let i = 0; i < 55; i++) await call(s.base, sess, 'PUT', `/api/v1/automation/actions/${a.id}`, { ...full, timeoutMs: 10_000 + i * 1000 });
+    const list = (await call<{ n: number }[]>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions`)).body;
+    expect(list.length).toBe(50);
+    expect(list[0]!.n).toBe(56);
+    expect(list.at(-1)!.n).toBe(7);
+  });
+
+  it('azione eliminata: resta nell’elenco delle eliminate e si ripristina', async () => {
+    const a = await action({ name: 'da eliminare', subActions: [setArg('k', 'v')], triggers: [{ type: 'event.raid', criteria: {} }] });
+    expect((await call(s.base, sess, 'DELETE', `/api/v1/automation/actions/${a.id}`)).status).toBe(200);
+    const del = (await call<{ actionId: string; n: number; name: string }[]>(s.base, sess, 'GET', '/api/v1/automation/deleted')).body.find((x) => x.actionId === a.id)!;
+    expect(del.name).toBe('da eliminare');
+    const r = await call<ActionDef & { triggers: TriggerDef[] }>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/versions/${del.n}/restore`);
+    expect(r.status).toBe(200);
+    expect(r.body.subActions[0]!.params).toMatchObject({ name: 'k', value: 'v' });
+    expect(r.body.triggers.map((t) => t.type)).toEqual(['event.raid']);
+    expect((await call<{ actionId: string }[]>(s.base, sess, 'GET', '/api/v1/automation/deleted')).body.some((x) => x.actionId === a.id)).toBe(false);
+  });
+
+  it('azione nata prima delle versioni (0.2.0): il primo salvataggio conserva lo stato precedente', async () => {
+    const a = await action({ name: 'vecchia', subActions: [setArg('v', 'originale')] });
+    // Simula un'azione della 0.2.0: nessuna versione nel database.
+    s.sf.ctx.db.run('DELETE FROM automation_action_versions WHERE action_id = ?', [a.id]);
+    const full = (await call<ActionDef>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}`)).body;
+    await call(s.base, sess, 'PUT', `/api/v1/automation/actions/${a.id}`, { ...full, subActions: [setArg('v', 'nuovo')] });
+    const list = (await call<{ n: number; reason: string }[]>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions`)).body;
+    expect(list.map((v) => v.reason)).toEqual(['salvataggio', 'precedente']);
+    const first = (await call<{ def: ActionDef }>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}/versions/1`)).body;
+    expect(first.def.subActions[0]!.params.value).toBe('originale');
+  });
+
+  it('la bozza non tocca l’azione attiva; il salvataggio la cancella', async () => {
+    const a = await action({ name: 'con bozza', subActions: [setArg('v', 'attiva')] });
+    const draft = { name: 'con bozza', subActions: [node('core.fail', { message: 'mezza modifica' })] };
+    expect((await call(s.base, sess, 'PUT', `/api/v1/automation/drafts/${a.id}`, { def: draft })).status).toBe(200);
+    expect((await call<{ def: unknown }>(s.base, sess, 'GET', `/api/v1/automation/drafts/${a.id}`)).body.def).toEqual(draft);
+    await runNow(a.id);
+    const [r] = await finished(a.id);
+    expect(r!.status).toBe('done'); // gira la versione attiva, non la bozza
+    const full = (await call<ActionDef>(s.base, sess, 'GET', `/api/v1/automation/actions/${a.id}`)).body;
+    await call(s.base, sess, 'PUT', `/api/v1/automation/actions/${a.id}`, full);
+    expect((await call(s.base, sess, 'GET', `/api/v1/automation/drafts/${a.id}`)).status).toBe(404);
+    // Bozza di un'azione nuova: chiave libera, cancellata alla creazione.
+    await call(s.base, sess, 'PUT', '/api/v1/automation/drafts/new-abc123', { def: { name: 'nuova' } });
+    await action({ name: 'nuova', subActions: [], draftKey: 'new-abc123' });
+    expect((await call(s.base, sess, 'GET', '/api/v1/automation/drafts/new-abc123')).status).toBe(404);
+  });
+
+  it('duplicazione: copia con trigger disattivati', async () => {
+    const a = await action({ name: 'originale', subActions: [setArg('a', 'b')], triggers: [{ type: 'event.follow', criteria: {} }] });
+    const d = await call<ActionDef & { triggers: TriggerDef[] }>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/duplicate`);
+    expect(d.status).toBe(201);
+    expect(d.body.name).toBe('originale (copia)');
+    expect(d.body.id).not.toBe(a.id);
+    expect(d.body.triggers.map((t) => [t.type, t.enabled])).toEqual([['event.follow', false]]);
+  });
+});
+
+describe('template', () => {
+  it('ogni template originale si applica, è valido e crea azioni con i riferimenti corretti', async () => {
+    const list = (await call<{ builtin: { id: string; actions: number }[] }>(s.base, sess, 'GET', '/api/v1/automation/templates')).body.builtin;
+    expect(list.length).toBe(AUTOMATION_TEMPLATES.length);
+    for (const t of AUTOMATION_TEMPLATES) {
+      const r = await call<{ actionIds: string[]; actions: number; commands: number; timers: number }>(s.base, sess, 'POST', `/api/v1/automation/templates/${t.id}/apply`);
+      expect(r.status, `${t.id}: ${JSON.stringify(r.body)}`).toBe(201);
+      expect(r.body.actionIds.length).toBe(t.bundle.actions.length);
+      expect(r.body.commands).toBe(t.bundle.commands?.length ?? 0);
+    }
+    // Macro e azione di esempio: "Chiama macro" punta al nuovo id della macro, e funziona.
+    const r = await call<{ actionIds: string[] }>(s.base, sess, 'POST', '/api/v1/automation/templates/tpl-announce-macro/apply');
+    const [macroId, exampleId] = r.body.actionIds;
+    const ex = (await call<ActionDef>(s.base, sess, 'GET', `/api/v1/automation/actions/${exampleId}`)).body;
+    expect(ex.subActions[0]!.params.macroId).toBe(macroId);
+    // Il dado: il trigger del comando punta al comando copiato.
+    const dice = await call<{ actionIds: string[] }>(s.base, sess, 'POST', '/api/v1/automation/templates/tpl-dice/apply');
+    const trig = (await call<{ triggers: TriggerDef[] }>(s.base, sess, 'GET', `/api/v1/automation/actions/${dice.body.actionIds[0]}`)).body.triggers[0]!;
+    const cmds = (await call<{ id: string }[]>(s.base, sess, 'GET', '/api/v1/automation/commands')).body;
+    expect(cmds.some((c) => c.id === trig.criteria.commandId)).toBe(true);
+  });
+
+  it('template dell’utente: include le macro chiamate e i comandi, si applica come copia', async () => {
+    const m = await action({ name: 'macro del template', kind: 'macro', inputs: [{ name: 'x' }], outputs: ['y'], subActions: [setArg('y', '%x%')] });
+    const a = await action({ name: 'usa la macro', subActions: [node('core.call_macro', { macroId: m.id, inputs: '{"x":"1"}' })] });
+    const t = await call<{ id: string; actions: number }>(s.base, sess, 'POST', '/api/v1/automation/templates', { name: 'Mio template', actionIds: [a.id] });
+    expect(t.status).toBe(201);
+    expect(t.body.actions).toBe(2);
+    const applied = await call<{ actionIds: string[] }>(s.base, sess, 'POST', `/api/v1/automation/templates/${t.body.id}/apply`);
+    expect(applied.status).toBe(201);
+    expect(applied.body.actionIds.every((x) => x !== a.id && x !== m.id)).toBe(true);
+    expect((await call(s.base, sess, 'DELETE', `/api/v1/automation/templates/${t.body.id}`)).status).toBe(200);
   });
 });

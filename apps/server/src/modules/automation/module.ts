@@ -2,8 +2,10 @@ import { Type } from 'typebox';
 import {
   type ActionDef,
   type AutomationBundle,
+  type SubActionNode,
   type StreamEvent,
   type TriggerDef,
+  AUTOMATION_TEMPLATES,
 } from '@streamforge/shared';
 import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
@@ -110,6 +112,102 @@ export function automationModule(ctx: AppContext): AutomationModule {
     return extra;
   };
 
+  /**
+   * Importa un bundle (file, template). In "copia" ogni elemento riceve un id nuovo e i
+   * riferimenti interni (trigger → comandi/timer, Esegui azione/Chiama macro → azioni) seguono.
+   */
+  const importBundle = (raw: unknown, mode: 'merge' | 'copy', author: string | null, reason: string) => {
+    const b = raw as Partial<AutomationBundle>;
+    if (!b || b.format !== 'streamforge.automation' || b.version !== 1) throw new HttpError(400, 'invalid_input', 'Non è un file di automazioni StreamForge (formato o versione non riconosciuti)');
+    const lists = ['actions', 'triggers', 'queues', 'commands', 'timers', 'schedules'] as const;
+    for (const k of lists) if (b[k] !== undefined && !Array.isArray(b[k])) throw new HttpError(400, 'invalid_input', `Sezione ${k} non valida`);
+    if ((b.actions?.length ?? 0) > 1000 || (b.triggers?.length ?? 0) > 5000) throw new HttpError(400, 'invalid_input', 'Bundle troppo grande');
+    // In "copia" ogni elemento riceve un nuovo id (nessuna sovrascrittura); in "unisci" gli id esistenti vengono aggiornati.
+    const remap = new Map<string, string>();
+    const newId = (old: string) => {
+      if (mode === 'merge') return old;
+      if (!remap.has(old)) remap.set(old, ulid());
+      return remap.get(old)!;
+    };
+    const result = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0 };
+    const actionIds: string[] = [];
+    ctx.db.transaction(() => {
+      for (const q of b.queues ?? []) {
+        const id = typeof q.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(q.id) ? q.id : 'imported';
+        if (!store.queue(id)) {
+          store.saveQueue({ id, name: String(q.name ?? id).slice(0, 60), blocking: q.blocking === true, paused: false });
+          result.queues++;
+        }
+      }
+      const qids = store.queues().map((q) => q.id);
+      for (const a of b.actions ?? []) {
+        const clean = cleanAction({ ...a, id: newId(String(a.id)) }, qids);
+        store.saveAction(clean);
+        store.replaceTriggers(clean.id, []);
+        actionIds.push(clean.id);
+        result.actions++;
+      }
+      for (const t of b.triggers ?? []) {
+        const actionId = mode === 'merge' ? String(t.actionId) : remap.get(String(t.actionId));
+        if (!actionId || !store.action(actionId)) continue;
+        store.saveTrigger(cleanTrigger({ ...t, id: mode === 'merge' ? t.id : ulid() }, actionId));
+        result.triggers++;
+      }
+      for (const c of b.commands ?? []) {
+        store.saveCommand(cleanCommand({ ...c, id: newId(String(c.id)) }));
+        result.commands++;
+      }
+      for (const t of b.timers ?? []) {
+        store.saveTimer(cleanTimer({ ...t, id: newId(String(t.id)) }));
+        result.timers++;
+      }
+      for (const s of b.schedules ?? []) {
+        store.saveSchedule(cleanSchedule({ ...s, id: newId(String(s.id)) }));
+        result.schedules++;
+      }
+    });
+    // In copia anche i riferimenti tra azioni (Esegui azione, Chiama macro) seguono i nuovi id.
+    if (mode === 'copy') {
+      for (const id of actionIds) {
+        const a = store.action(id)!;
+        let changed = false;
+        const fix = (nodes: SubActionNode[]) => {
+          for (const nd of nodes) {
+            for (const k of ['actionId', 'macroId']) {
+              const v = nd.params[k];
+              if (typeof v === 'string' && remap.has(v)) {
+                nd.params[k] = remap.get(v);
+                changed = true;
+              }
+            }
+            if (nd.children) fix(nd.children);
+            if (nd.elseChildren) fix(nd.elseChildren);
+          }
+        };
+        fix(a.subActions);
+        if (changed) store.saveAction(a);
+      }
+    }
+    for (const id of actionIds) store.saveVersion(id, reason, author);
+    // I trigger con riferimenti a comandi/timer copiati seguono i nuovi id.
+    if (mode === 'copy') {
+      for (const t of store.triggers()) {
+        let changed = false;
+        const criteria = { ...t.criteria };
+        for (const k of ['commandId', 'timerId', 'scheduleId']) {
+          const v = criteria[k];
+          if (typeof v === 'string' && remap.has(v)) {
+            criteria[k] = remap.get(v);
+            changed = true;
+          }
+        }
+        if (changed) store.saveTrigger({ ...t, criteria });
+      }
+    }
+    scheduler.reload();
+    return { result, actionIds };
+  };
+
   const audit = (req: { session: { user: { id: string } } | null; ip: string }, action: string, target?: string) =>
     ctx.audit.record({ actorType: 'user', actorId: req.session?.user.id ?? null, action, target: target ?? null, ip: req.ip });
 
@@ -155,9 +253,14 @@ export function automationModule(ctx: AppContext): AutomationModule {
         const body = req.body as Record<string, unknown>;
         const a = cleanAction({ ...body, id: (req.params as { id: string }).id }, queueIds());
         const triggers: TriggerDef[] = Array.isArray(body.triggers) && a.kind !== 'macro' ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id)) : a.kind === 'macro' ? [] : store.triggers(a.id);
+        const who = req.session!.user.username;
         ctx.db.transaction(() => {
+          // Prima versione per le azioni nate prima delle versioni (0.2.0): lo stato precedente non va perso.
+          store.saveVersion(a.id, 'precedente', who);
           store.saveAction(a);
           store.replaceTriggers(a.id, triggers);
+          store.saveVersion(a.id, 'salvataggio', who);
+          store.deleteDraft(a.id);
         });
         audit(req, 'automation.action_saved', a.id);
         return { ...store.action(a.id), triggers: store.triggers(a.id) };
@@ -166,16 +269,22 @@ export function automationModule(ctx: AppContext): AutomationModule {
         const body = req.body as Record<string, unknown>;
         const a = cleanAction({ ...body, id: ulid() }, queueIds());
         const triggers = Array.isArray(body.triggers) && a.kind !== 'macro' ? (body.triggers as unknown[]).slice(0, 50).map((t) => cleanTrigger(t, a.id)) : [];
+        const draftKey = typeof body.draftKey === 'string' ? body.draftKey : null;
         ctx.db.transaction(() => {
           store.saveAction(a);
           store.replaceTriggers(a.id, triggers);
+          store.saveVersion(a.id, 'creazione', req.session!.user.username);
+          if (draftKey) store.deleteDraft(draftKey);
         });
         audit(req, 'automation.action_created', a.id);
         return reply.code(201).send({ ...store.action(a.id), triggers: store.triggers(a.id) });
       });
       app.delete('/api/v1/automation/actions/:id', { preHandler: guards.mutate, schema: IdParams }, async (req) => {
         const { id } = req.params as { id: string };
+        // L'ultima versione resta 30 giorni: l'azione eliminata si può ripristinare.
+        store.saveVersion(id, 'eliminazione', req.session!.user.username);
         if (!store.deleteAction(id)) throw new HttpError(404, 'not_found', 'Azione non trovata');
+        store.deleteDraft(id);
         audit(req, 'automation.action_deleted', id);
         return { ok: true };
       });
@@ -186,6 +295,118 @@ export function automationModule(ctx: AppContext): AutomationModule {
         const runId = engine.enqueue(id, { user: req.session!.user.username, userLogin: req.session!.user.username, platform: 'system', isTest: true, ...args }, `manual:${req.session!.user.username}`, body?.priority);
         if (!runId) throw new HttpError(404, 'not_found', 'Azione non trovata');
         return reply.code(202).send({ runId });
+      });
+
+      // --- Versioni, bozze, duplicazione, template -----------------------------------
+      const VersionParams = { params: Type.Object({ id: Type.String({ maxLength: 40 }), n: Type.Integer({ minimum: 1 }) }) };
+      app.get('/api/v1/automation/actions/:id/versions', { preHandler: guards.auth, schema: IdParams }, async (req) => store.versions((req.params as { id: string }).id));
+      app.get('/api/v1/automation/actions/:id/versions/:n', { preHandler: guards.auth, schema: VersionParams }, async (req) => {
+        const { id, n } = req.params as { id: string; n: number };
+        const v = store.version(id, n);
+        if (!v) throw new HttpError(404, 'not_found', 'Versione non trovata');
+        return v;
+      });
+      app.post('/api/v1/automation/actions/:id/versions/:n/restore', { preHandler: guards.mutate, schema: VersionParams }, async (req) => {
+        const { id, n } = req.params as { id: string; n: number };
+        const v = store.version(id, n);
+        if (!v) throw new HttpError(404, 'not_found', 'Versione non trovata');
+        // Validata con il catalogo e le code di oggi: una coda eliminata nel frattempo diventa quella predefinita.
+        const a = cleanAction({ ...v.def, id }, queueIds());
+        const triggers = a.kind === 'macro' ? [] : v.triggers.map((t) => cleanTrigger(t, id));
+        const who = req.session!.user.username;
+        ctx.db.transaction(() => {
+          if (store.action(id)) store.saveVersion(id, 'precedente', who);
+          store.saveAction(a);
+          store.replaceTriggers(id, triggers);
+          store.saveVersion(id, `ripristino v${n}`, who);
+        });
+        scheduler.reload();
+        audit(req, 'automation.action_restored', `${id}@${n}`);
+        return { ...store.action(id), triggers: store.triggers(id) };
+      });
+      app.get('/api/v1/automation/deleted', { preHandler: guards.auth }, async () => store.deletedWithVersions());
+      app.post('/api/v1/automation/actions/:id/duplicate', { preHandler: guards.mutate, schema: IdParams }, async (req, reply) => {
+        const src = store.action((req.params as { id: string }).id);
+        if (!src) throw new HttpError(404, 'not_found', 'Azione non trovata');
+        const { createdAt: _c, updatedAt: _u, ...def } = src;
+        const a = cleanAction({ ...def, id: ulid(), name: `${src.name} (copia)`.slice(0, 100) }, queueIds());
+        // I trigger della copia nascono disattivati: un evento non deve avviare due azioni uguali.
+        const triggers = store.triggers(src.id).map((t) => ({ ...t, id: ulid(), actionId: a.id, enabled: false }));
+        ctx.db.transaction(() => {
+          store.saveAction(a);
+          store.replaceTriggers(a.id, triggers);
+          store.saveVersion(a.id, `copia di ${src.name}`.slice(0, 60), req.session!.user.username);
+        });
+        audit(req, 'automation.action_duplicated', a.id);
+        return reply.code(201).send({ ...store.action(a.id), triggers: store.triggers(a.id) });
+      });
+
+      // Bozze dell'editor: salvataggio automatico senza toccare l'azione attiva.
+      const DraftParams = { params: Type.Object({ key: Type.String({ pattern: '^[A-Za-z0-9_:-]{1,60}$' }) }) };
+      app.get('/api/v1/automation/drafts', { preHandler: guards.auth }, async () => store.drafts());
+      app.get('/api/v1/automation/drafts/:key', { preHandler: guards.auth, schema: DraftParams }, async (req) => {
+        const d = store.draft((req.params as { key: string }).key);
+        if (!d) throw new HttpError(404, 'not_found', 'Nessuna bozza');
+        return d;
+      });
+      app.put('/api/v1/automation/drafts/:key', { preHandler: guards.mutate, bodyLimit: 1_048_576, schema: { ...DraftParams, body: Type.Object({ def: Type.Record(Type.String(), Type.Unknown()) }, { additionalProperties: false }) } }, async (req) => {
+        const { key } = req.params as { key: string };
+        if (store.drafts().length >= 200 && !store.draft(key)) throw new HttpError(409, 'too_many_drafts', 'Troppe bozze aperte: salva o scarta quelle vecchie');
+        return { updatedAt: store.saveDraft(key, (req.body as { def: unknown }).def, req.session!.user.username) };
+      });
+      app.delete('/api/v1/automation/drafts/:key', { preHandler: guards.mutate, schema: DraftParams }, async (req) => ({ ok: store.deleteDraft((req.params as { key: string }).key) }));
+
+      // Template: libreria originale (shared) e template salvati dall'utente.
+      app.get('/api/v1/automation/templates', { preHandler: guards.auth }, async () => ({
+        builtin: AUTOMATION_TEMPLATES.map((t) => ({ id: t.id, name: t.name, category: t.category, description: t.description, requires: t.requires, actions: t.bundle.actions.length })),
+        user: store.userTemplates().map((t) => ({ id: t.id, name: t.name, category: t.category, description: t.description, author: t.author, createdAt: t.createdAt })),
+      }));
+      app.post('/api/v1/automation/templates/:id/apply', { preHandler: guards.mutate, schema: IdParams }, async (req, reply) => {
+        const { id } = req.params as { id: string };
+        const builtin = AUTOMATION_TEMPLATES.find((t) => t.id === id);
+        const user = builtin ? null : store.userTemplates().find((t) => t.id === id);
+        if (!builtin && !user) throw new HttpError(404, 'not_found', 'Template non trovato');
+        const bundle = builtin ? { format: 'streamforge.automation', version: 1, queues: [], schedules: [], commands: [], timers: [], ...builtin.bundle } : user!.bundle;
+        const { result, actionIds } = importBundle(bundle, 'copy', req.session!.user.username, `template ${builtin?.name ?? user!.name}`.slice(0, 60));
+        audit(req, 'automation.template_applied', id);
+        return reply.code(201).send({ ...result, actionIds });
+      });
+      app.post('/api/v1/automation/templates', { preHandler: guards.mutate, schema: { body: Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }), description: Type.Optional(Type.String({ maxLength: 1000 })), category: Type.Optional(Type.String({ maxLength: 60 })), actionIds: Type.Array(Type.String({ maxLength: 40 }), { minItems: 1, maxItems: 50 }) }, { additionalProperties: false }) } }, async (req, reply) => {
+        const b = req.body as { name: string; description?: string; category?: string; actionIds: string[] };
+        // Le macro chiamate e i comandi usati dai trigger entrano nel template, così si applica da solo.
+        const ids = new Set(b.actionIds.filter((x) => store.action(x)));
+        if (!ids.size) throw new HttpError(404, 'not_found', 'Nessuna azione trovata');
+        const queue = [...ids];
+        while (queue.length) {
+          const a = store.action(queue.pop()!)!;
+          const visit = (nodes: SubActionNode[]) => {
+            for (const nd of nodes) {
+              for (const k of ['actionId', 'macroId']) {
+                const v = nd.params[k];
+                if (typeof v === 'string' && !ids.has(v) && store.action(v)) {
+                  ids.add(v);
+                  queue.push(v);
+                }
+              }
+              if (nd.children) visit(nd.children);
+              if (nd.elseChildren) visit(nd.elseChildren);
+            }
+          };
+          visit(a.subActions);
+        }
+        const actions = [...ids].map((x) => store.action(x)!).map(({ createdAt: _c, updatedAt: _u, ...a }) => a as ActionDef);
+        const triggers = store.triggers().filter((t) => ids.has(t.actionId));
+        const cmdIds = new Set(triggers.map((t) => t.criteria.commandId).filter((x): x is string => typeof x === 'string'));
+        const timerIds = new Set(triggers.map((t) => t.criteria.timerId).filter((x): x is string => typeof x === 'string'));
+        const bundle: AutomationBundle = { format: 'streamforge.automation', version: 1, exportedAt: new Date().toISOString(), name: b.name, author: req.session!.user.username, description: b.description ?? '', actions, triggers, queues: [], commands: store.commands().filter((c) => cmdIds.has(c.id)), timers: store.timers().filter((t) => timerIds.has(t.id)), schedules: [] };
+        const id = ulid();
+        store.saveUserTemplate({ id, name: b.name, description: b.description ?? '', category: b.category ?? 'I miei template', bundle, author: req.session!.user.username });
+        audit(req, 'automation.template_saved', id);
+        return reply.code(201).send({ id, actions: actions.length });
+      });
+      app.delete('/api/v1/automation/templates/:id', { preHandler: guards.mutate, schema: IdParams }, async (req) => {
+        if (!store.deleteUserTemplate((req.params as { id: string }).id)) throw new HttpError(404, 'not_found', 'Template non trovato');
+        return { ok: true };
       });
 
       // --- Esecuzioni -------------------------------------------------------------
@@ -326,69 +547,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       });
       app.post('/api/v1/automation/import', { preHandler: guards.mutate, schema: { body: Type.Object({ bundle: Type.Unknown(), mode: Type.Union([Type.Literal('merge'), Type.Literal('copy')]) }, { additionalProperties: false }) } }, async (req) => {
         const { bundle: raw, mode } = req.body as { bundle: unknown; mode: 'merge' | 'copy' };
-        const b = raw as Partial<AutomationBundle>;
-        if (!b || b.format !== 'streamforge.automation' || b.version !== 1) throw new HttpError(400, 'invalid_input', 'Non è un file di automazioni StreamForge (formato o versione non riconosciuti)');
-        const lists = ['actions', 'triggers', 'queues', 'commands', 'timers', 'schedules'] as const;
-        for (const k of lists) if (b[k] !== undefined && !Array.isArray(b[k])) throw new HttpError(400, 'invalid_input', `Sezione ${k} non valida`);
-        if ((b.actions?.length ?? 0) > 1000 || (b.triggers?.length ?? 0) > 5000) throw new HttpError(400, 'invalid_input', 'Bundle troppo grande');
-        // In "copia" ogni elemento riceve un nuovo id (nessuna sovrascrittura); in "unisci" gli id esistenti vengono aggiornati.
-        const remap = new Map<string, string>();
-        const newId = (old: string) => {
-          if (mode === 'merge') return old;
-          if (!remap.has(old)) remap.set(old, ulid());
-          return remap.get(old)!;
-        };
-        const result = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0 };
-        ctx.db.transaction(() => {
-          for (const q of b.queues ?? []) {
-            const id = typeof q.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(q.id) ? q.id : 'imported';
-            if (!store.queue(id)) {
-              store.saveQueue({ id, name: String(q.name ?? id).slice(0, 60), blocking: q.blocking === true, paused: false });
-              result.queues++;
-            }
-          }
-          const qids = queueIds();
-          for (const a of b.actions ?? []) {
-            const clean = cleanAction({ ...a, id: newId(String(a.id)) }, qids);
-            store.saveAction(clean);
-            store.replaceTriggers(clean.id, []);
-            result.actions++;
-          }
-          for (const t of b.triggers ?? []) {
-            const actionId = mode === 'merge' ? String(t.actionId) : remap.get(String(t.actionId));
-            if (!actionId || !store.action(actionId)) continue;
-            store.saveTrigger(cleanTrigger({ ...t, id: mode === 'merge' ? t.id : ulid() }, actionId));
-            result.triggers++;
-          }
-          for (const c of b.commands ?? []) {
-            store.saveCommand(cleanCommand({ ...c, id: newId(String(c.id)) }));
-            result.commands++;
-          }
-          for (const t of b.timers ?? []) {
-            store.saveTimer(cleanTimer({ ...t, id: newId(String(t.id)) }));
-            result.timers++;
-          }
-          for (const s of b.schedules ?? []) {
-            store.saveSchedule(cleanSchedule({ ...s, id: newId(String(s.id)) }));
-            result.schedules++;
-          }
-        });
-        // I trigger con riferimenti a comandi/timer copiati seguono i nuovi id.
-        if (mode === 'copy') {
-          for (const t of store.triggers()) {
-            let changed = false;
-            const criteria = { ...t.criteria };
-            for (const k of ['commandId', 'timerId', 'scheduleId']) {
-              const v = criteria[k];
-              if (typeof v === 'string' && remap.has(v)) {
-                criteria[k] = remap.get(v);
-                changed = true;
-              }
-            }
-            if (changed) store.saveTrigger({ ...t, criteria });
-          }
-        }
-        scheduler.reload();
+        const { result } = importBundle(raw, mode, req.session!.user.username, 'import');
         audit(req, 'automation.imported');
         return result;
       });
