@@ -35,6 +35,10 @@ import { EffectQueue } from './queue.ts';
 export interface EffectsModule extends AppModule {
   store: EffectsStore;
   queue: EffectQueue;
+  /** Consegna diretta agli overlay effetti (Soundboard, M4): ritorna quanti client l'hanno ricevuta. */
+  deliver(cmd: EffectCommand): number;
+  /** Ack di job che non sono della coda effetti (Soundboard): il gestore ritorna true se è suo. */
+  onForeignAck(fn: (eventId: string) => boolean): () => void;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -119,6 +123,12 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     return { op: 'config', mixer: s.mixer, mode: s.mode, providers: { giphy: s.providers.giphy.enabled ? providerKey('giphy') : null, tenor: s.providers.tenor.enabled ? providerKey('tenor') : null } };
   };
 
+  const foreignAck = new Set<(eventId: string) => boolean>();
+  const deliverCmd = (cmd: EffectCommand): number => {
+    let clients = 0;
+    for (const id of overlays.overlaysWithMode('effects')) clients += overlays.command(id, { eventId: cmd.op === 'play' ? cmd.job.id : `fx-${ulid()}`, type: 'sf.effect', effect: cmd });
+    return clients;
+  };
   const queue = new EffectQueue({
     queues: ctx.queues,
     settings: () => store.settings(),
@@ -127,18 +137,15 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
       ctx.adminHub.broadcast({ type: 'effect_job', job: j });
       if (j.status === 'done') automation.engine.publish({ platform: 'system', type: 'effect_played', sourceId: `effect:${j.id}`, user: j.user ? { id: j.user, login: j.user, displayName: j.vars.user ?? j.user } : null, data: { effectId: j.effectId, effectName: j.effectName, jobId: j.id } });
     },
-    deliver: (cmd) => {
-      let clients = 0;
-      for (const id of overlays.overlaysWithMode('effects')) clients += overlays.command(id, { eventId: cmd.op === 'play' ? cmd.job.id : `fx-${ulid()}`, type: 'sf.effect', effect: cmd });
-      return clients;
-    },
+    deliver: (cmd) => deliverCmd(cmd),
   });
 
   overlays.setEffectsHooks({
     config: (): OverlayServerMessage => ({ type: 'config', mode: 'effects', doc: null, state: { counts: { follows: 0, subs: 0, donations: 0, bits: 0 }, session: { follows: 0, subs: 0, donations: 0, bits: 0 }, recent: [], topDonor: null, leaderboard: [], vars: {} }, effects: configCommand() }),
     mixer: () => store.settings().mixer,
     onAck: (_overlayId, eventId) => {
-      queue.complete(eventId, 'done');
+      if (queue.complete(eventId, 'done')) return;
+      for (const h of foreignAck) if (h(eventId)) return;
     },
   });
 
@@ -298,6 +305,11 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     migrations: EFFECTS_MIGRATIONS,
     store,
     queue,
+    deliver: deliverCmd,
+    onForeignAck(fn) {
+      foreignAck.add(fn);
+      return () => foreignAck.delete(fn);
+    },
 
     init() {
       const { app, guards } = ctx;

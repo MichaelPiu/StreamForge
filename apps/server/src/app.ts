@@ -28,6 +28,7 @@ import { integrationsModule, registerIntegrationSubActions, type IntegrationsMod
 import { EXTAPI_MIGRATIONS } from './modules/extapi/migrations.ts';
 import { MODERATION_MIGRATIONS } from './modules/moderation/store.ts';
 import { COMMUNITY_MIGRATIONS } from './modules/community/store.ts';
+import { SOUNDBOARD_MIGRATIONS } from './modules/soundboard/store.ts';
 import { MODULE_REGISTRY_MIGRATIONS, ModuleRegistry, parseDisabledEnv } from './core/module-registry.ts';
 import { Scheduler } from './core/scheduler.ts';
 import { QueueManager } from './core/queue.ts';
@@ -118,7 +119,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   host.add(systemModule(ctx, { overlayClients: () => overlays.gateway.count() }));
   // Schema di tutti i moduli, anche di quelli disattivati: il database resta coerente e i dati di
   // un modulo spento tornano disponibili quando lo si riattiva.
-  const optionalMigrations = [...EFFECTS_MIGRATIONS, ...EXTAPI_MIGRATIONS, ...MODERATION_MIGRATIONS, ...COMMUNITY_MIGRATIONS];
+  const optionalMigrations = [...EFFECTS_MIGRATIONS, ...EXTAPI_MIGRATIONS, ...MODERATION_MIGRATIONS, ...COMMUNITY_MIGRATIONS, ...SOUNDBOARD_MIGRATIONS];
   const allMigrations = () => [...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...MODULE_REGISTRY_MIGRATIONS, ...host.migrations(), ...optionalMigrations];
   host.add(securityModule(ctx, { knownMigrations: () => new Set(allMigrations().map((m) => m.id)) }));
 
@@ -141,8 +142,10 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     const { communityModule } = await import('./modules/community/module.ts');
     host.add(communityModule(ctx, { automation }));
   } else automation.engine.markUnavailable('community.', 'Il modulo «Community» è disattivato');
-  // Soundboard: il modulo arriva nell'incremento 5; finché non è attivo le sue sub-action non sono disponibili.
-  if (!registry.isEnabled('soundboard')) automation.engine.markUnavailable('soundboard.', 'Il modulo «Soundboard» è disattivato');
+  if (registry.isEnabled('soundboard') && effects) {
+    const { soundboardModule } = await import('./modules/soundboard/module.ts');
+    host.add(soundboardModule(ctx, { automation, effects, overlays }));
+  } else automation.engine.markUnavailable('soundboard.', 'Il modulo «Soundboard» è disattivato');
   if (registry.isEnabled('youtube')) {
     const { youtubeModule } = await import('./modules/youtube/module.ts');
     host.add(youtubeModule(ctx, { config: integrationsMod.config }));

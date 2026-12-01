@@ -12,6 +12,7 @@ export * from './effects.ts';
 export * from './modules.ts';
 export * from './moderation.ts';
 export * from './community.ts';
+export * from './soundboard.ts';
 import type { OverlayDoc, OverlayState } from './overlay-doc.ts';
 import type { EffectCommand, EffectJob } from './effects.ts';
 import type { ActionRunDto } from './automation.ts';
