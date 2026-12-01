@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AUTOMATION_TEMPLATES, diffActions, isEmptyDiff, type ActionDef, type ActionRunDto, type TriggerDef } from '@streamforge/shared';
+import { AUTOMATION_TEMPLATES, diffActions, isEmptyDiff, type ActionDef, type ActionRunDto, type DebugSessionDto, type TriggerDef } from '@streamforge/shared';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
 // M2 — Automation Center, incremento 1: priorità, cooldown, Prova/Errore, macro, registro dei
@@ -361,5 +361,123 @@ describe('template', () => {
     expect(applied.status).toBe(201);
     expect(applied.body.actionIds.every((x) => x !== a.id && x !== m.id)).toBe(true);
     expect((await call(s.base, sess, 'DELETE', `/api/v1/automation/templates/${t.body.id}`)).status).toBe(200);
+  });
+});
+
+describe('debugger passo-passo', () => {
+  const dbg = (runId: string) => call<DebugSessionDto>(s.base, sess, 'GET', `/api/v1/automation/debug/${runId}`);
+  const cmd = (runId: string, command: string, extra: Record<string, unknown> = {}) => call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/debug/${runId}`, { command, ...extra });
+  const pausedAt = async (runId: string, nodeId: string) => {
+    await waitUntil(async () => (await dbg(runId)).body.pausedAt?.nodeId === nodeId);
+    return (await dbg(runId)).body;
+  };
+  const ended = async (runId: string) => {
+    await waitUntil(async () => !['running', 'paused'].includes((await dbg(runId)).body.status), 5000);
+    return (await dbg(runId)).body;
+  };
+
+  it('punto di interruzione: pausa prima del nodo con gli argomenti di quel momento, poi continua', async () => {
+    const n1 = setArg('primo', 'A');
+    const n2 = setArg('secondo', '%primo%B');
+    const n3 = setArg('terzo', 'C');
+    const a = await action({ name: 'debug bp', subActions: [n1, n2, n3] });
+    const st = await call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/debug`, { breakpoints: [n2.id], args: { extra: 'x' } });
+    expect(st.status).toBe(202);
+    const p = await pausedAt(st.body.runId, n2.id);
+    expect(p.status).toBe('paused');
+    expect(p.args).toMatchObject({ primo: 'A', extra: 'x' });
+    expect(p.args.secondo).toBeUndefined();
+    expect(p.trace.map((t) => t.nodeId)).toEqual([n1.id]);
+    await cmd(st.body.runId, 'continue');
+    const end = await ended(st.body.runId);
+    expect(end.status).toBe('done');
+    expect(end.args).toMatchObject({ secondo: 'AB', terzo: 'C' });
+    // Nella cronologia come le altre esecuzioni, con la traccia.
+    const run = (await call<ActionRunDto>(s.base, sess, 'GET', `/api/v1/automation/runs/${st.body.runId}`)).body;
+    expect(run.source).toBe('debug:admin');
+    expect(run.trace!.length).toBe(3);
+  });
+
+  it('passo-passo dentro i contenitori; "ferma" annulla e il nodo successivo non parte', async () => {
+    const inner = setArg('dentro', '1x');
+    const iff = node('logic.if', { left: '1', op: 'eq', right: '1' }, { children: [inner] });
+    const last = setArg('ultimo', 'no');
+    const a = await action({ name: 'debug step', subActions: [iff, last] });
+    const st = (await call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/debug`, { step: true })).body;
+    await pausedAt(st.runId, iff.id);
+    await cmd(st.runId, 'step');
+    const p2 = await pausedAt(st.runId, inner.id);
+    expect(p2.pausedAt!.type).toBe('core.set_argument');
+    await cmd(st.runId, 'step');
+    await pausedAt(st.runId, last.id);
+    await cmd(st.runId, 'stop');
+    const end = await ended(st.runId);
+    expect(end.status).toBe('cancelled');
+    expect(end.args.dentro).toBe('1x');
+    expect(end.args.ultimo).toBeUndefined();
+  });
+
+  it('una sessione in pausa non blocca le code delle azioni', async () => {
+    const q = await call<{ id: string }>(s.base, sess, 'PUT', '/api/v1/automation/queues/new', { name: 'bloccante debug', blocking: true, paused: false });
+    const n1 = setArg('a', 'b');
+    const slow = await action({ name: 'in debug', queueId: q.body.id, subActions: [n1] });
+    const other = await action({ name: 'altra', queueId: q.body.id, subActions: [setArg('ok', 'sì')] });
+    const st = (await call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/actions/${slow.id}/debug`, { breakpoints: [n1.id] })).body;
+    await pausedAt(st.runId, n1.id);
+    await runNow(other.id);
+    const [r] = await finished(other.id);
+    expect(r!.status).toBe('done');
+    await cmd(st.runId, 'stop');
+    await ended(st.runId);
+  });
+
+  it('pausa troppo lunga: sessione fermata; massimo 3 sessioni aperte', async () => {
+    const d = s.sf.modules.automation.debug;
+    const n1 = setArg('a', 'b');
+    const a = await action({ name: 'debug limiti', subActions: [n1] });
+    const open: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const st = (await call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/debug`, { breakpoints: [n1.id] })).body;
+      await pausedAt(st.runId, n1.id);
+      open.push(st.runId);
+    }
+    const fourth = await call<{ error: { code: string } }>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/debug`, {});
+    expect(fourth.status).toBe(409);
+    for (const id of open.slice(1)) await cmd(id, 'stop');
+    d.pauseLimitMs = 200;
+    try {
+      const st = (await call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/debug`, { breakpoints: [n1.id] })).body;
+      const end = await ended(st.runId);
+      expect(end.status).toBe('cancelled');
+      expect(end.error).toMatch(/Pausa troppo lunga/);
+    } finally {
+      d.pauseLimitMs = 10 * 60_000;
+      await cmd(open[0]!, 'stop');
+    }
+  });
+
+  it('permessi: un moderatore può fare debug e test, non ripristinare versioni né salvare', async () => {
+    await call(s.base, sess, 'POST', '/api/v1/auth/users', { username: 'mod-debug', password: 'password-moderatore-9', role: 'moderator' });
+    const mod = await login(s.base, 'mod-debug', 'password-moderatore-9');
+    const a = await action({ name: 'per il moderatore', subActions: [setArg('x', 'y')] });
+    const st = await call<DebugSessionDto>(s.base, mod, 'POST', `/api/v1/automation/actions/${a.id}/debug`, {});
+    expect(st.status).toBe(202);
+    expect((await call(s.base, mod, 'POST', `/api/v1/automation/actions/${a.id}/versions/1/restore`)).status).toBe(403);
+    expect((await call(s.base, mod, 'PUT', `/api/v1/automation/drafts/${a.id}`, { def: {} })).status).toBe(403);
+    expect((await call(s.base, mod, 'POST', `/api/v1/automation/templates/tpl-dice/apply`)).status).toBe(403);
+  });
+
+  it('riavvio durante una pausa: l’esecuzione risulta interrotta e non viene ripetuta', async () => {
+    const n1 = setArg('a', 'b');
+    const a = await action({ name: 'debug riavvio', maxAttempts: 3, subActions: [n1] });
+    const st = (await call<DebugSessionDto>(s.base, sess, 'POST', `/api/v1/automation/actions/${a.id}/debug`, { breakpoints: [n1.id] })).body;
+    await pausedAt(st.runId, n1.id);
+    await s.close();
+    s = await startServer({ dataDir: dir });
+    sess = await login(s.base);
+    await new Promise((r) => setTimeout(r, 300));
+    const list = await runs(a.id);
+    expect(list.length).toBe(1);
+    expect(['interrupted', 'cancelled']).toContain(list[0]!.status);
   });
 });

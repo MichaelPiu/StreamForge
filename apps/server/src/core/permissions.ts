@@ -14,7 +14,8 @@ type Rule = { prefix: string; read: Capability; write: Capability; match?: RegEx
 const RULES: Rule[] = [
   { prefix: '/api/v1/auth/users', read: 'users:manage', write: 'users:manage' },
   { prefix: '/api/v1/auth/', read: 'dashboard:read', write: 'dashboard:read' },
-  { prefix: '/api/v1/automation/actions/', match: /\/run$/, read: 'automation:run', write: 'automation:run' },
+  { prefix: '/api/v1/automation/actions/', match: /\/(run|debug)$/, read: 'automation:run', write: 'automation:run' },
+  { prefix: '/api/v1/automation/debug', read: 'automation:run', write: 'automation:run' },
   { prefix: '/api/v1/automation/runs', read: 'automation:read', write: 'automation:run' },
   { prefix: '/api/v1/automation/export', read: 'content:transfer', write: 'content:transfer' },
   { prefix: '/api/v1/automation/import', read: 'content:transfer', write: 'content:transfer' },

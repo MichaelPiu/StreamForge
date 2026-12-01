@@ -13,6 +13,7 @@ import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
 import { AutomationEngine } from './engine.ts';
+import { AutomationDebugger, DebugError } from './debugger.ts';
 import { filesDirOf, registerCoreSubActions } from './core-subactions.ts';
 import { decide, matchCommand, userRoles } from './commands.ts';
 import { Scheduler } from './scheduler.ts';
@@ -25,6 +26,7 @@ export interface AutomationModule extends AppModule {
   store: AutomationStore;
   engine: AutomationEngine;
   scheduler: Scheduler;
+  debug: AutomationDebugger;
   /** Collegato dal modulo API esterna: invia un evento ai client WebSocket API. */
   setWsBroadcast(fn: (name: string, data: unknown) => void): void;
 }
@@ -33,6 +35,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
   const store = new AutomationStore(ctx.db);
   const engine = new AutomationEngine({ store, bus: ctx.bus, log: ctx.log, queues: ctx.queues, tasks: ctx.scheduler, onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined, trace: undefined } }) });
   setKnownTypes({ sub: (t) => engine.isKnownSubAction(t), trigger: (t) => engine.isKnownTrigger(t) });
+  const debug = new AutomationDebugger(engine, ctx.scheduler, (session) => ctx.adminHub.broadcast({ type: 'automation_debug', session }));
   let wsBroadcast: (name: string, data: unknown) => void = () => {};
   let sessionStart = Date.now();
   const bootId = ulid();
@@ -218,6 +221,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
     store,
     engine,
     scheduler,
+    debug,
     setWsBroadcast(fn) {
       wsBroadcast = fn;
     },
@@ -409,6 +413,40 @@ export function automationModule(ctx: AppContext): AutomationModule {
         return { ok: true };
       });
 
+      // --- Debugger ----------------------------------------------------------------
+      const debugFail = (e: unknown): never => {
+        if (e instanceof DebugError) throw new HttpError(e.code === 'not_found' ? 404 : 409, e.code, e.message);
+        throw e;
+      };
+      const NodeIds = Type.Array(Type.String({ maxLength: 40 }), { maxItems: 200 });
+      app.post('/api/v1/automation/actions/:id/debug', { preHandler: guards.mutate, schema: { ...IdParams, body: Type.Object({ args: Type.Optional(Type.Record(Type.String({ maxLength: 60 }), Type.Union([Type.String({ maxLength: 2000 }), Type.Number(), Type.Boolean()]))), breakpoints: Type.Optional(NodeIds), step: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req, reply) => {
+        const b = req.body as { args?: Record<string, unknown>; breakpoints?: string[]; step?: boolean };
+        const user = req.session!.user.username;
+        try {
+          const st = debug.start((req.params as { id: string }).id, { user, userLogin: user, platform: 'system', isTest: true, ...(b.args ?? {}) }, { breakpoints: b.breakpoints ?? [], step: b.step === true, user });
+          audit(req, 'automation.debug_started', st.runId);
+          return reply.code(202).send(st);
+        } catch (e) {
+          return debugFail(e);
+        }
+      });
+      app.get('/api/v1/automation/debug', { preHandler: guards.auth }, async () => debug.list());
+      app.get('/api/v1/automation/debug/:runId', { preHandler: guards.auth, schema: { params: Type.Object({ runId: Type.String({ maxLength: 40 }) }) } }, async (req) => {
+        try {
+          return debug.state((req.params as { runId: string }).runId);
+        } catch (e) {
+          return debugFail(e);
+        }
+      });
+      app.post('/api/v1/automation/debug/:runId', { preHandler: guards.mutate, schema: { params: Type.Object({ runId: Type.String({ maxLength: 40 }) }), body: Type.Object({ command: Type.Union([Type.Literal('continue'), Type.Literal('step'), Type.Literal('stop')]), breakpoints: Type.Optional(NodeIds) }, { additionalProperties: false }) } }, async (req) => {
+        const b = req.body as { command: 'continue' | 'step' | 'stop'; breakpoints?: string[] };
+        try {
+          return debug.command((req.params as { runId: string }).runId, b.command, b.breakpoints);
+        } catch (e) {
+          return debugFail(e);
+        }
+      });
+
       // --- Esecuzioni -------------------------------------------------------------
       app.get('/api/v1/automation/runs', { preHandler: guards.auth, schema: { querystring: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })), actionId: Type.Optional(Type.String({ maxLength: 40 })), status: Type.Optional(Type.String({ maxLength: 20 })) }) } }, async (req) => store.runs(req.query as { limit?: number; actionId?: string; status?: string }));
       app.get('/api/v1/automation/runs/:id', { preHandler: guards.auth, schema: IdParams }, async (req) => {
@@ -561,6 +599,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
 
     async stop() {
       scheduler.stop();
+      debug.stopAll();
       await engine.stop();
     },
   };

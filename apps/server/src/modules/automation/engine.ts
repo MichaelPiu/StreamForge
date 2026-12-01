@@ -61,6 +61,8 @@ export const MAX_TRACE = 500;
 const COOLDOWN_PRUNE_AT = 10_000;
 /** Backpressure: oltre questo numero di esecuzioni in attesa in una coda, le nuove vengono registrate come fallite (mai perse in silenzio). */
 export const MAX_QUEUED_PER_QUEUE = 10_000;
+/** Pseudo-coda delle sessioni di debug: nessuna lane la serve, le esecuzioni partono subito. */
+export const DEBUG_QUEUE_ID = '__debug';
 
 export function eventArgs(e: StreamEvent): Record<string, unknown> {
   const a: Record<string, unknown> = {
@@ -351,13 +353,22 @@ export class AutomationEngine {
     return this.store.createRun(r);
   }
 
+  /** Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). */
+  createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string): string {
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args, status: 'running', priority: a.priority });
+    if (!id) throw new Error('Esecuzione di debug non creata');
+    this.store.markRunning(id);
+    return id;
+  }
+
   // --- Queue manager ------------------------------------------------------
   start(): void {
     this.running = true;
     for (const r of this.store.recoverInterrupted()) {
       const a = this.store.action(r.action_id);
       // Un'azione interrotta a metà viene ripetuta solo se prevede nuovi tentativi (azioni idempotenti).
-      if (a && r.attempt < a.maxAttempts) {
+      // Le sessioni del debugger non si ripetono mai da sole.
+      if (a && r.attempt < a.maxAttempts && !r.source.startsWith('debug:')) {
         this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args: JSON.parse(r.args) as Record<string, unknown>, attempt: r.attempt + 1, priority: a.priority });
       }
     }
@@ -474,7 +485,12 @@ export class AutomationEngine {
   }
 
   // --- Executor -------------------------------------------------------------
-  private async execute(runId: string, actionId: string, rawArgs: Record<string, unknown>, attempt: number): Promise<void> {
+  /**
+   * Esegue un'esecuzione già creata. `debug`: sessione del debugger (pausa prima dei nodi tramite
+   * `beforeNode`); niente timeout dell'azione, perché il tempo in pausa non deve contare (il
+   * debugger ha un suo limite), e niente nuovi tentativi.
+   */
+  async execute(runId: string, actionId: string, rawArgs: Record<string, unknown>, attempt: number, debug?: { beforeNode: NonNullable<RunCtx['beforeNode']>; onCtx?: (ctx: RunCtx) => void }): Promise<void> {
     const action = this.store.action(actionId);
     if (!action) {
       this.store.finishRun(runId, 'failed', { error: 'Azione eliminata', steps: 0, log: [] });
@@ -482,13 +498,17 @@ export class AutomationEngine {
     }
     const ctl = new AbortController();
     this.controllers.set(runId, ctl);
-    const timeout = setTimeout(() => ctl.abort(new Error(`Timeout dopo ${action.timeoutMs} ms`)), Math.max(1000, action.timeoutMs));
+    const timeout = debug ? undefined : setTimeout(() => ctl.abort(new Error(`Timeout dopo ${action.timeoutMs} ms`)), Math.max(1000, action.timeoutMs));
     const args: Args = new Map(Object.entries(rawArgs));
     args.set('actionId', action.id);
     args.set('actionName', action.name);
     args.set('runId', runId);
     args.set('attempt', attempt);
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
+    if (debug) {
+      ctx.beforeNode = debug.beforeNode;
+      debug.onCtx?.(ctx);
+    }
     let status: 'done' | 'failed' | 'cancelled' = 'done';
     let error: string | null = null;
     try {
@@ -507,7 +527,7 @@ export class AutomationEngine {
     this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
-      if (attempt < action.maxAttempts) {
+      if (attempt < action.maxAttempts && !debug) {
         const delay = Math.min(action.retryDelayMs * 2 ** (attempt - 1), 300_000);
         this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: rawArgs, attempt: attempt + 1, notBefore: Date.now() + delay, priority: action.priority });
       }
@@ -631,7 +651,11 @@ export class AutomationEngine {
   async execNode(ctx: RunCtx, node: SubActionNode): Promise<Flow> {
     if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
     if (++ctx.steps > MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
-    if (ctx.beforeNode) await ctx.beforeNode(ctx, node);
+    if (ctx.beforeNode) {
+      await ctx.beforeNode(ctx, node);
+      // "Ferma" durante una pausa del debugger: il nodo non deve partire.
+      if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
+    }
     const h = this.handlers.get(node.type);
     const start = Date.now();
     // Traccia: un elemento per nodo, completato all'uscita (i contenitori durano quanto i figli).

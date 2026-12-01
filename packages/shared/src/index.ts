@@ -4,6 +4,7 @@
 export const APP_NAME = 'StreamForge';
 
 export * from './automation.ts';
+import type { TraceEntry } from './automation.ts';
 export * from './automation-tools.ts';
 export * from './overlay-doc.ts';
 export * from './effects.ts';
@@ -150,11 +151,30 @@ export type OverlayErrorCode = 'invalid_token' | 'revoked' | 'protocol' | 'rate_
 // WebSocket admin (dashboard)
 // ---------------------------------------------------------------------------
 
+/** Stato di una sessione del debugger dell'Automation Center. */
+export interface DebugSessionDto {
+  runId: string;
+  actionId: string;
+  actionName: string;
+  user: string;
+  status: 'running' | 'paused' | 'done' | 'failed' | 'cancelled';
+  /** Nodo su cui l'esecuzione è ferma (prima di eseguirlo). */
+  pausedAt: { nodeId: string; type: string; depth: number } | null;
+  breakpoints: string[];
+  stepping: boolean;
+  /** Argomenti al momento della pausa (valori lunghi accorciati). */
+  args: Record<string, unknown>;
+  trace: TraceEntry[];
+  error: string | null;
+  startedAt: number;
+}
+
 export type AdminServerMessage =
   | { type: 'event'; event: StreamEvent }
   | { type: 'overlay_clients'; overlayId: string; clients: number }
   | { type: 'delivery_stats'; stats: DeliveryStats }
   | { type: 'action_run'; run: ActionRunDto }
+  | { type: 'automation_debug'; session: DebugSessionDto }
   | { type: 'effect_job'; job: EffectJob }
   | { type: 'integration'; integration: IntegrationDto }
   /** Comando per la pagina Desktop Bridge aperta su un PC (notifiche, MIDI in uscita, sintesi vocale). */
