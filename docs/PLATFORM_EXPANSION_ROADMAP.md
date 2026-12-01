@@ -5,7 +5,8 @@
 > - **M1 approvata** dal proprietario il 2026-12-01 ([M1_REPORT.md](M1_REPORT.md), con lo scostamento RAM di +1 MB accettato e documentato);
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
 > - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
-> - **M4 in corso** (autorizzata dal proprietario il 2026-12-01): architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md). M5 non iniziata: serve l’autorizzazione esplicita del proprietario;
+> - **M4 completata, in attesa dell’approvazione del proprietario** ([M4_REPORT.md](M4_REPORT.md), architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md)). Codice verificato: commit `7b23725` (CI, confronto prestazioni e prova umbrelOS fatti su questo commit). Quiz, trivia, sfide, battaglie di squadra e ducking della riga M4 non sono implementati (M4_REPORT.md § 8, Q5);
+> - M5 non iniziata: serve l’autorizzazione esplicita del proprietario;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
@@ -274,3 +275,14 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 | umbrelOS sul Mac Pro reale (aggiornamento, riavvio e rollback con dati M3; benchmark con 20, 100 e 200 regole) | R4 |
 | Aggiornamento dal Community App Store (solo con la release 0.3.0) | R4 |
 | Azioni sui singoli messaggi nella pagina Chat con messaggi Twitch reali e test E2E nel browser | R3, R5 |
+
+**Integrazioni reali di M4 non verificate** (dettaglio in [M4_REPORT.md § 8.1](M4_REPORT.md)). Restano nel backlog e "non verificate" finché il proprietario non le esegue; se M4 viene approvata così:
+
+| Integrazione | Rientra in |
+|---|---|
+| Punti canale Twitch collegati ai suoni su un canale reale (Affiliate o Partner): riscatto, suono, stato del riscatto | R3 |
+| Guadagno di punti dalla chat su una live reale, con le impostazioni anti-farming | R3 |
+| Soundboard web tramite il tunnel o il reverse proxy del proprietario, aperta da un'altra rete (con `TRUST_PROXY`) | R3 |
+| Audio della soundboard in OBS reale (volume, sovrapposizione, kill switch) | R3 |
+| umbrelOS sul Mac Pro reale (aggiornamento, riavvio e rollback con dati M4; `measure-community.mjs`) | R4 |
+| Aggiornamento dal Community App Store (solo con la release 0.3.0) | R4 |

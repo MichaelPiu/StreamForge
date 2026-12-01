@@ -438,3 +438,36 @@ Prova and Debug in the editor must not cause effects by accident during a test.
   - **Effect:** p95 with 1,000 rules drops from 3.3 to 1.2 ms (Mac).
 - **Rule limit unchanged at 200:** 500 and 1,000 rules are measured only as a stress test past the limit.
 
+
+### D-38 — Registro dei punti nel core, append-only e idempotente (M4)
+- **Choice:** `points_ledger` in the automation core, with one row per change and a UNIQUE idempotency key. `automation_points` stays the materialised balance, written in the same transaction, so the 0.2.0 sub-actions, the command cost and the overlay leaderboard are unchanged.
+- **Migration:** one `opening` row per existing balance; `SUM(delta) = balance` from then on, checked by `/api/v1/automation/points/verify`.
+- **Corrections:** never an edit or a delete. A `reversal` row points at the original, at most once per row, never below zero. A reset writes `reset` rows.
+- **Fix:** the command cost uses the key `cmd:<event>:<command>`, so an at-least-once re-delivery no longer charges twice.
+
+### D-39 — Community: modulo facoltativo, spento, guadagno idempotente (M4)
+- **Choice:** optional module `community`, off by default, depending on automation. Earning runs in one durable Event Bus subscriber, idempotent per event and rule; events are published only after the transaction commits.
+- **No money:** no bonus proportional to bits or donations (0 by default, never multiplied); points can't be bought or converted.
+- **No timers:** quest periods are computed when needed; the scheduler is used only while a timed poll or giveaway is open.
+
+### D-40 — Giochi solo con punti virtuali (M4)
+- **Choice:** dice and roulette only, off by default, with minimum and maximum bet, per-user cooldown and a daily loss cap. Every result is a `game` ledger row.
+- **Never:** real money, deposits, withdrawals or any cash-out.
+
+### D-41 — Soundboard sulla lane comune e sul canale overlay degli effetti (M4)
+- **Choice:** optional module `soundboard`, off by default, depending on effects. It uses lane `soundboard` of the shared Queue Manager and the effects overlay channel (`sf.effect`), with two small hooks in effects (`deliver`, `onForeignAck`). No second queue system and no overlay change.
+- **Costs:** charged through the ledger and refunded when a sound never plays (kill switch, no overlay, restart).
+- **Limit:** cooldowns are in memory and start over after a restart.
+
+### D-42 — Soundboard web spenta, con URL pubblico esplicito e token con hash (M4)
+- **Choice:** off by default; it answers only with `remote.enabled` and an explicit public URL (https, or http for localhost/.local). Links carry a 32-byte token in the URL fragment; only its SHA-256 is stored. Expiry ≤ 30 days, optional maximum plays, allowed sounds and viewer binding, revocation.
+- **Isolation:** own routes `/sb/` and `/api/sb/v1/`; a token opens nothing under `/api/v1` and never uses the dashboard session.
+- **Limits:** per link and per IP. Behind a proxy the per-IP limit needs `TRUST_PROXY`.
+
+### D-43 — Audio caricato: magic bytes e durata misurata (M4)
+- **Choice:** WAV, MP3, OGG (Vorbis/Opus), M4A recognised from the magic bytes; the duration is measured from the container headers, and a file whose duration can't be measured is refused. Stored as assets by generated id, never executed. Pack import is all or nothing.
+
+### D-44 — Modifiche dalla verifica di M4 (M4)
+- **Web soundboard:** a refused play (cooldown, kill switch, sound not allowed) gives back the play it counted against the link's maximum.
+- **Tests added** for the Twitch reward binding (simulated redemption) and for link expiry and maximum plays.
+- **Benchmark:** idle RAM with the modules off and on measured with the same start procedure.
