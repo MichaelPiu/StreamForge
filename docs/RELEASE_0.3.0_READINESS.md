@@ -111,11 +111,11 @@ Riferimento: codice `b4fd8bf` (= codice di `a0350b5`). "Ultima prova" indica il 
 | **Cifratura e recovery key** | segreti cifrati, recovery key (formato, conferma, ripristino su altro server), token YouTube cifrati | automatica | `keys.test.ts`, `backup.test.ts`, `m3-youtube.test.ts` su `b4fd8bf` | ✅ | — (nessuna recovery key reale usata in questo audit) |
 | **Installazione pulita** | server su dati vuoti; container su dati vuoti | automatica | vitest; `container-test.sh` | ✅ | **installazione pulita della 0.3.0 dentro umbrelOS:** `umbrel-e2e.yml` prova solo la versione pubblicata nello store, quindi si esegue dopo la pubblicazione (§ 5, passo 9) |
 | **Upgrade da 0.2.0** | 0.2.0 dallo store in umbrelOS 2.0.2 → build del branch; dati di tutte le milestone; riavvio | reale (container) | umbrel-update 46934326620 su `a0350b5` | ✅ amd64 e arm64 (§ 3.1) | Mac Pro reale; store reale |
-| **Rollback e ripristino backup** | ritorno al pacchetto 0.2.0, la 0.2.0 rifiuta il database migrato senza modificarlo, ripristino della copia `pre-migration`; ripristino `.sfbak` con `pre-restore` | reale (container) + automatica | umbrel-update 46934326620; `backup.test.ts`, `restore-concurrency.test.ts` | ✅ amd64 e arm64: la 0.2.0 si ferma sul database migrato senza modificarlo; copia `pre-migration` ripristinata; dati, smoke e gateway ok | R1 (esportazione automazioni), R2 (documento); rollback dall'interfaccia di Umbrel mai verificato |
+| **Rollback e ripristino backup** | ritorno al pacchetto 0.2.0, la 0.2.0 rifiuta il database migrato senza modificarlo, ripristino della copia `pre-migration`; ripristino `.sfbak` con `pre-restore` | reale (container) + automatica | umbrel-update 46934326620; `backup.test.ts`, `restore-concurrency.test.ts` | ✅ amd64 e arm64: la 0.2.0 si ferma sul database migrato senza modificarlo; copia `pre-migration` ripristinata; dati, smoke e gateway ok | R2 provato (D-60, umbrel-update 46939942982: `.sfbak` dopo il rollback e copia mancante; vitest: rotazione chiave, recovery key sostituita); rollback dall'interfaccia di Umbrel mai verificato |
 | **Moduli disabilitati** | modulo spento = nessuna rotta, sottoscrittore, timer, compito; dati conservati; sotto-azioni non disponibili | automatica | `m1-core`, `m3-moderation`, `m4-integration`, `m5-creator` | ✅; RAM per modulo misurata in CI | — |
 | **Compatibilità `.sf-overlay`** | ogni funzione M5 contro il validatore reale della 0.2.0; perdite dichiarate, conferma obbligatoria, 409 senza file; import nella 0.2.0 in umbrelOS | automatica + reale (container) | `m5-overlay.test.ts`; umbrel-update | ✅ | — |
-| **Compatibilità automazioni → 0.2.0** | pacchetto con macro o tipi nuovi: rifiutato per intero (verificato); campi persi in silenzio, piattaforma della moderazione (analisi) | reale (container) per il rifiuto; lettura del codice per il resto | umbrel-update 46934326620 | ❌ **R1 aperta** | correzione + test (proposta R1) |
-| **Automazioni 0.2.0 → 0.3.0** | import nella 0.3.0 di un file prodotto dalla 0.2.0 | lettura del codice | — | ⚠️ compatibile secondo il codice, **nessun test** con un file della 0.2.0 reale | test proposto in R1 |
+| **Compatibilità automazioni → 0.2.0** | R1 (D-59): controllo, esportazione per 0.2.0 con conferma, completa `version: 2` | reale (container) + automatica | umbrel-update 46939942982 e CI 46939994608 su `1f39da8` | ✅ amd64 e arm64: v2 rifiutata senza scritture, file per 0.2.0 importato identico, esclusioni elencate | — |
+| **Automazioni 0.2.0 → 0.3.0** | file esportato dalla 0.2.0 vera importato nella 0.3.0; moderazione senza piattaforma fissata su Twitch | reale (container) + automatica | umbrel-update 46939942982; `r1-automation-compat.test.ts` | ✅ | — |
 | **Prestazioni e memoria** | confronto a sei (0.2.0, M1…M5) su amd64 e arm64, 5 ripetizioni; benchmark Creator e Community; RAM per modulo; soak 10 min | automatica (runner) | six-way 46754072031 su `65bd256`; confronto 46932390976 su `b4fd8bf` | ✅ RAM a riposo 156 / 153 MB (obiettivo ≤ 160), p95 a 20 eventi/s 3,1 / 3,5 ms (≤ 3,5); su `b4fd8bf` (D-57): RAM a riposo 156 / 153 MB, p95 3,4 / 3,4 ms, invariati rispetto a M5 (§ 3.1) | Mac Pro reale; deviazioni M4 accettate (§ 2.4) |
 | **Sicurezza API** | permessi per rotta e ruoli, CSRF e origine, chiavi API con scope, token dei webhook e degli overlay, revisione dei pacchetti importati, audit | automatica | `auth.test.ts`, `security-import.test.ts`, `m1-core.test.ts`, test di permesso M2–M5 | ✅ | revisione d'insieme (B5) |
 | **SSRF** | richieste in uscita centralizzate: IP privati, DNS rebinding, redirect, limiti | automatica | `m1-core.test.ts`, `m3-moderation.test.ts` | ✅ | — |
@@ -224,3 +224,34 @@ Motivi:
 Il lato tecnico invece è solido sul commit di riferimento: test e regressioni verdi su amd64 e arm64, immagini Docker costruite su entrambe, Node 26, migrazioni additive con copia automatica, rollback e compatibilità `.sf-overlay` verificati in umbrelOS (container), obiettivi di RAM e latenza della roadmap rispettati, nessuna vulnerabilità nelle dipendenze di produzione.
 
 **Ordine suggerito per chiudere i blocchi** (ognuno solo con la tua autorizzazione): B0 → B2, B3, B4 (solo documenti) → B1 e B6 (codice e test circoscritti) → B5 → poi la checklist § 5 dal passo 2. Le prove reali (R3, R4) possono procedere in parallelo; raccomando almeno R4-1…R4-3 prima dello store.
+
+
+---
+
+## 8. Aggiornamento R1/R2 (2026-12-02, autorizzazione del proprietario)
+
+- **B0 chiuso:** perimetro M1–M5 con D-57 (D-58).
+- **B1/R1 chiuso:** commit `0b8b4fd` (D-59).
+- **B2/R2 chiuso:** commit `1f39da8` (D-60). ROLLBACK.md § E e note di rilascio in bozza.
+- **Prove su `1f39da8`:**
+  - CI 46939994608: 8 job verdi (lint, typecheck, test, build, Node 26.0.0, Docker e browser amd64/arm64, prestazioni);
+  - umbrel-update 46939942982 (`from_version=0.2.0`): amd64 e arm64 verdi, compresi i passi R1 e R2;
+  - locale: 403 vitest, `upgrade-local.mjs` contro la 0.2.0 vera.
+- **Non provati e dichiarati:**
+  - `data/files/`;
+  - token di Twitch rinnovati;
+  - interfaccia di Umbrel;
+  - Mac Pro reale.
+
+### 8.1 Piano R3/R4/R5 (nessuno è chiuso)
+
+| Voce | Evidenze richieste | Classificazione per M1–M5 |
+|---|---|---|
+| R3 piano (test reali OBS, Twitch, YouTube, musica, SE) | documento approvato con i passi R3-1…R3-5 di § 6.3 | **bloccante** (il piano) |
+| R3 esecuzione | esito per ogni passo, fatto dal proprietario | **non bloccante** se le note dicono "non verificato" |
+| R4 piano (umbrelOS reale / Mac Pro) | documento approvato R4-1…R4-5 | **bloccante** (il piano) |
+| R4-1…R4-3 esecuzione | collaudo 0.2.0, aggiornamento e rollback sul Mac Pro | **non bloccante per la build, consigliato prima dello store** (decisione del proprietario) |
+| R4-5 | aggiornamento dallo store reale | solo dopo la pubblicazione |
+| R5 test Playwright dell'editor | test verdi in CI amd64/arm64: apertura, conversione andata e ritorno, Prova senza richieste esterne | **bloccante** (condizione di uscita della roadmap) |
+
+**Blocchi residui:** B3 (piani R3/R4 da approvare), B4 (documenti utente e Umbrel), B5 (revisione di sicurezza d'insieme), B6 (R5); B7 a tua decisione.

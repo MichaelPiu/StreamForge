@@ -81,10 +81,15 @@ Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansi
 - **Non inclusi:** contest e pagina mance.
 
 ### Limiti noti prima della release (audit del 2026-12-02, [RELEASE_0.3.0_READINESS.md](docs/RELEASE_0.3.0_READINESS.md))
-- **Esportazione delle automazioni verso la 0.2.0 (R1, aperta):** un file con macro o con sub-action e trigger nuovi viene rifiutato per intero dalla 0.2.0; priorità, cooldown e la piattaforma di timeout, ban ed eliminazione dei messaggi andrebbero persi senza avviso. Proposta in [RELEASE_0.3.0_R1_R2_PROPOSAL.md](docs/RELEASE_0.3.0_R1_R2_PROPOSAL.md).
-- **Tornare alla 0.2.0** riporta i dati al momento dell'aggiornamento (R2: procedura da completare in ROLLBACK.md).
-- **Comportamento cambiato:** timeout, ban ed eliminazione dei messaggi delle automazioni agiscono sulla piattaforma dell'evento (predefinito «Quella dell'evento»); nella 0.2.0 andavano sempre a Twitch.
-- **Non verificato con servizi reali:** Twitch, YouTube, OBS, programma musicale, widget StreamElements, umbrelOS sul Mac Pro. Verificato con eventi simulati, Chromium e umbrelOS in container.
+- **Esportazione delle automazioni verso la 0.2.0 (R1, D-59):**
+  - prima di esportare la dashboard elenca ciò che la 0.2.0 rifiuterebbe o eseguirebbe diversamente;
+  - «Esporta per 0.2.0» produce un file `version: 1` con le sole azioni che nella 0.2.0 si comportano in modo identico, e solo dopo conferma;
+  - l'esportazione completa ha `version: 2` e la 0.2.0 la rifiuta senza scrivere nulla;
+  - i file della 0.2.0 importati nella 0.3.0 fissano su Twitch timeout, ban ed eliminazione senza piattaforma;
+  - nessuna azione YouTube diventa Twitch.
+- **Tornare alla 0.2.0 (R2, D-60):** procedura in [ROLLBACK.md, sezione E](docs/ROLLBACK.md#e-rollback-dalla-030-alla-020), con copia di `keys/` prima dell'aggiornamento. Provati: copia pre-migration; `.sfbak` dopo il rollback; copia mancante; rotazione della master key; recovery key sostituita. Tutto ciò che è stato fatto dopo l'aggiornamento si perde. Note di rilascio in bozza: [RELEASE_NOTES_0.3.0.md](docs/RELEASE_NOTES_0.3.0.md).
+- **Comportamento cambiato:** timeout, ban ed eliminazione dei messaggi delle automazioni agiscono sulla piattaforma dell'evento (predefinito «Quella dell'evento»); nella 0.2.0 andavano sempre a Twitch. Vale per le azioni già nel database aggiornato; i file importati dalla 0.2.0 restano su Twitch.
+- **Non verificato con servizi reali:** Twitch, YouTube, OBS, programma musicale, widget StreamElements, umbrelOS sul Mac Pro, rollback dall'interfaccia di Umbrel. Non coperti da test: `data/files/` nel rollback, token di Twitch rinnovati dopo l'aggiornamento. Verificato con eventi simulati, Chromium e umbrelOS in container.
 
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 
