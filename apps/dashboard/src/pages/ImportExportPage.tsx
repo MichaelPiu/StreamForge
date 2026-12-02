@@ -1,7 +1,7 @@
 import { useState, type DragEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileUp, Package, ShieldAlert, Trash2, Upload } from 'lucide-react';
-import type { AutomationBundle, CompatLoss, OverlayDto } from '@streamforge/shared';
+import type { AutomationBundle, AutomationCompatReport, CompatLoss, OverlayDto } from '@streamforge/shared';
 import { api, downloadPost, saveBlob, uploadFile } from '../lib/api.ts';
 import { useLiveData } from '../lib/live-context.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader, useToast } from '../components/ui.tsx';
@@ -281,24 +281,74 @@ function Exporter() {
   );
 }
 
+type AutomationCheck = AutomationCompatReport & { actions: number; commands: number; fullVersion: 1 | 2 };
+const IMPORT_LABELS: Record<string, string> = { actions: 'azioni', triggers: 'trigger', queues: 'code', commands: 'comandi', timers: 'timer', schedules: 'pianificazioni', pinnedToTwitch: 'moderazioni fissate su Twitch (come nella 0.2.0)' };
+
 function Automations() {
   const qc = useQueryClient();
   const { run } = useRun();
+  const toast = useToast();
   const [mode, setMode] = useState<'copy' | 'merge'>('copy');
   const [res, setRes] = useState<string | null>(null);
+  // R1: prima di esportare, cosa la 0.2.0 rifiuterebbe o eseguirebbe in modo diverso. Con differenze
+  // si sceglie: file completo (solo 0.3.0, versione 2) o file per la 0.2.0 senza le automazioni elencate.
+  const [check, setCheck] = useState<AutomationCheck | null>(null);
+  const body = { name: 'Automazioni StreamForge' };
+  const download = async (target: '0.3.0' | '0.2.0') => {
+    const b = await api.post<AutomationBundle>('/api/v1/automation/export', { ...body, target, ...(target === '0.2.0' ? { acknowledgeLosses: true } : {}) });
+    saveBlob(new Blob([JSON.stringify(b, null, 2)], { type: 'application/json' }), target === '0.2.0' ? 'automazioni-0.2.0.sf-automation.json' : 'automazioni.sf-automation.json');
+    toast('ok', target === '0.2.0' ? `Esportate per la 0.2.0: ${b.actions.length} azioni` : 'Esportate');
+  };
+  const startExport = () =>
+    void run('x', async () => {
+      const c = await api.post<AutomationCheck>('/api/v1/automation/export/check', body);
+      if (!c.compatible) {
+        setCheck(c);
+        return;
+      }
+      await download('0.3.0');
+    });
   return (
     <Card title="Automazioni (azioni, trigger, comandi, timer, code)" description="File .sf-automation.json: per condividere o salvare le automazioni.">
       <div className="flex flex-wrap gap-2">
-        <Button onClick={() => void run('x', async () => { const b = await api.post<AutomationBundle>('/api/v1/automation/export', { name: 'Automazioni StreamForge' }); saveBlob(new Blob([JSON.stringify(b, null, 2)], { type: 'application/json' }), 'automazioni.sf-automation.json'); }, 'Esportate')}>
+        <Button onClick={startExport}>
           <Download className="size-4" /> Esporta tutte
         </Button>
         <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-line bg-raised px-3.5 text-sm font-medium hover:border-line-strong">
           <Upload className="size-4" /> Importa…
-          <input type="file" hidden accept=".json,application/json" onChange={(e) => { const f = e.target.files?.[0]; if (f) void run('i', async () => { const bundle = JSON.parse(await f.text()) as unknown; const r = await api.post<Record<string, number>>('/api/v1/automation/import', { bundle, mode }); await qc.invalidateQueries({ queryKey: ['automation'] }); setRes(Object.entries(r).map(([k, v]) => `${v} ${k}`).join(', ')); }, 'Importate'); }} />
+          <input type="file" hidden accept=".json,application/json" onChange={(e) => { const f = e.target.files?.[0]; if (f) void run('i', async () => { const bundle = JSON.parse(await f.text()) as unknown; const r = await api.post<Record<string, number>>('/api/v1/automation/import', { bundle, mode }); await qc.invalidateQueries({ queryKey: ['automation'] }); setRes(Object.entries(r).map(([k, v]) => `${v} ${IMPORT_LABELS[k] ?? k}`).join(', ')); }, 'Importate'); }} />
         </label>
         <Toggle checked={mode === 'merge'} onChange={(v) => setMode(v ? 'merge' : 'copy')} label="Sovrascrivi elementi con lo stesso id" hint="Spento = importa come copie, senza toccare l’esistente" />
       </div>
       {res && <p className="mt-2 text-sm text-ok">Importati: {res}</p>}
+      {check && (
+        <Modal title="Compatibilità con StreamForge 0.2.0" onClose={() => setCheck(null)}>
+          <p className="text-sm">
+            Il file completo funziona solo nella 0.3.0 o successive: la 0.2.0 lo rifiuta per intero, senza importare nulla. Il file per la 0.2.0 contiene {check.includedActions.length} di {check.actions} azioni; queste restano fuori perché lì non esisterebbero o si comporterebbero in modo diverso:
+          </p>
+          <ul className="mt-3 max-h-72 space-y-2 overflow-auto text-sm">
+            {check.entries.map((en) => (
+              <li key={`${en.kind}:${en.id}`}>
+                <strong>{en.kind === 'command' ? 'Comando' : 'Azione'} «{en.name}»</strong>
+                <ul className="ml-4 list-disc text-xs text-faint">
+                  {en.issues.map((i, k) => (
+                    <li key={k}>{i.label}{i.severity === 'cosmetic' ? ' (solo aspetto, non esclusa)' : ''}</li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <Button onClick={() => setCheck(null)}>Annulla</Button>
+            <Button disabled={!check.includedActions.length} onClick={() => void run('x', async () => { await download('0.2.0'); setCheck(null); })}>
+              <Download className="size-4" /> Esporta per 0.2.0 ({check.includedActions.length} di {check.actions} azioni)
+            </Button>
+            <Button variant="primary" onClick={() => void run('x', async () => { await download('0.3.0'); setCheck(null); })}>
+              <Download className="size-4" /> Esporta completo (solo 0.3.0)
+            </Button>
+          </div>
+        </Modal>
+      )}
     </Card>
   );
 }

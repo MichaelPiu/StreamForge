@@ -23,6 +23,12 @@
 //                sono (atteso: la copia è precedente); le azioni esportate dalla candidata si reimportano;
 //                il pacchetto .sf-overlay della M5 si importa e si installa nella 0.2.0 (senza le funzioni M5).
 //
+// R1 (D-59), automazioni tra 0.2.0 e 0.3.0, con la 0.2.0 vera: in seed un'azione con Timeout senza
+// piattaforma esportata dalla 0.2.0; in upgraded il file si importa nella 0.3.0 e il Timeout resta su
+// Twitch; azioni con moderazione YouTube, cooldown e macro; esportazione completa (versione 2) e per la
+// 0.2.0 (solo azioni compatibili, conferma obbligatoria); in rolled-back la 0.2.0 rifiuta i file versione
+// 2 senza scrivere nulla e importa quello per la 0.2.0 con azioni identiche.
+//
 // Usato da umbrel-update.yml (dentro umbrelOS, amd64 e arm64) e da upgrade-local.sh (processi locali).
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -134,6 +140,10 @@ if (phase === 'seed') {
   // Punti interni della 0.2.0 (M4 li porta nel registro).
   await must('POST', '/api/v1/automation/points', { user: 'twitch:agg_anna', delta: 150 });
   await must('POST', '/api/v1/automation/points', { user: 'twitch:agg_bob', delta: 40 });
+  // R1: moderazione della 0.2.0 senza piattaforma (lì va sempre a Twitch), esportata dalla 0.2.0.
+  const r1 = await must('POST', '/api/v1/automation/actions', { name: 'R1 moderazione 0.2.0', queueId: 'default', subActions: [n('chat.send', { platform: 'source', message: 'Calma, %user%' }), n('chat.timeout', { user: '%userLogin%', seconds: '30', reason: 'R1' })], triggers: [{ type: 'event.chat_message', enabled: true, criteria: { platform: '*' } }] });
+  const v020File = await must('POST', '/api/v1/automation/export', { actionIds: [r1.id], name: 'Dalla 0.2.0' });
+  if (v020File.version !== 1 || v020File.actions.length !== 1) fail('esportazione della 0.2.0 inattesa');
   for (let i = 0; i < 3; i++) await must('POST', `/api/v1/automation/actions/${a.id}/run`, { args: { user: `Prima${i}` } });
   const queued = (await runsOf(a.id)).filter((r) => r.status === 'queued').map((r) => r.id);
   if (queued.length !== 3) fail(`attese 3 esecuzioni in coda, trovate ${queued.length}`);
@@ -144,6 +154,7 @@ if (phase === 'seed') {
     snapshot: { [a.id]: core(await action(a.id)), [b.id]: core(await action(b.id)) },
     actionIds: (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort(),
     queued,
+    r1: { v020File, v020Action: r1.id },
     points: (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort(),
     migrationsBefore: migrations(),
   };
@@ -204,11 +215,45 @@ if (phase === 'upgraded') {
   const tpl = await must('POST', '/api/v1/automation/templates', { name: 'Aggiornamento template', actionIds: [c.id] });
   const dup = await must('POST', `/api/v1/automation/actions/${st.b}/duplicate`);
   st.m2 = { macro: macro.id, c: c.id, template: tpl.id, dup: dup.id, draftName: draftDef.name, versions: versions.length };
-  // Esportazioni per il rollback: azioni con soli tipi della 0.2.0, e una con la macro (tipo nuovo).
+  // Esportazioni complete per il rollback: l'azione con priorità 80 e quella con la macro (tipo nuovo).
+  // Con R1 sono versione 2: la 0.2.0 deve rifiutarle per intero.
   st.exportPlain = await must('POST', '/api/v1/automation/export', { actionIds: [st.a], name: 'Lavoro dopo l’aggiornamento' });
-  st.exportMacro = await must('POST', '/api/v1/automation/export', { actionIds: [c.id, macro.id], name: 'Macro dopo l’aggiornamento' });
+  st.exportMacro = await must('POST', '/api/v1/automation/export', { actionIds: [c.id], name: 'Macro dopo l’aggiornamento' });
+  if (st.exportPlain.version !== 2 || st.exportMacro.version !== 2) fail(`esportazioni complete: versione ${st.exportPlain.version} e ${st.exportMacro.version}, attesa 2`);
+  if (!st.exportMacro.actions.some((x) => x.id === macro.id)) fail('esportazione parziale senza la macro chiamata');
   save();
-  ok('dati M2 creati: 3 versioni, bozza, macro con azione che la chiama, template utente, duplicato, esportazione');
+  ok('dati M2 creati: 3 versioni, bozza, macro con azione che la chiama, template utente, duplicato; esportazioni complete versione 2 (con la macro chiamata)');
+
+  // R1: file della 0.2.0 importato nella 0.3.0. Il Timeout senza piattaforma resta su Twitch.
+  const r1imp = await must('POST', '/api/v1/automation/import', { bundle: st.r1.v020File, mode: 'copy' });
+  if (r1imp.actions !== 1 || r1imp.pinnedToTwitch !== 1) fail(`import del file della 0.2.0: ${JSON.stringify(r1imp)}`);
+  const r1copy = (await must('GET', '/api/v1/automation/actions')).find((x) => x.name === 'R1 moderazione 0.2.0' && x.id !== st.r1.v020Action);
+  const r1full = await action(r1copy.id);
+  const src = st.r1.v020File.actions[0];
+  const plainNodes = (nodes) => nodes.map((x) => ({ type: x.type, enabled: x.enabled, params: x.params }));
+  const expected = plainNodes(src.subActions).map((x) => (x.type === 'chat.timeout' ? { ...x, params: { ...x.params, platform: 'twitch' } } : x));
+  if (stable(plainNodes(r1full.subActions)) !== stable(expected)) fail(`file della 0.2.0: sub-action ${JSON.stringify(r1full.subActions)}`);
+  if (r1full.triggers?.[0]?.type !== 'event.chat_message') fail('file della 0.2.0: trigger perso');
+  ok('file esportato dalla 0.2.0 importato nella 0.3.0: azione identica, Timeout fissato su Twitch come nella 0.2.0 (non sulla piattaforma dell’evento)');
+
+  // R1: azioni da esportare per la 0.2.0, compatibili e no.
+  const ok1 = await must('POST', '/api/v1/automation/actions', { name: 'R1 compatibile', queueId: 'default', subActions: [n('core.set_argument', { name: 'x', value: '1' }), n('chat.ban', { platform: 'twitch', user: '%userLogin%', reason: 'R1' })], triggers: [{ type: 'event.follow', enabled: true, criteria: {} }] });
+  const yt = await must('POST', '/api/v1/automation/actions', { name: 'R1 ban YouTube', queueId: 'default', subActions: [n('chat.ban', { platform: 'youtube', user: '%userLogin%' })] });
+  const cool = await must('POST', '/api/v1/automation/actions', { name: 'R1 cooldown', queueId: 'default', cooldownSec: 30, subActions: [n('core.set_argument', { name: 'x', value: '1' })] });
+  const sel = [ok1.id, yt.id, cool.id, c.id];
+  const chk = await must('POST', '/api/v1/automation/export/check', { actionIds: sel });
+  const codes = (id) => chk.entries.find((e) => e.id === id)?.issues.map((i) => i.code).join(',');
+  if (chk.compatible || codes(yt.id) !== 'moderation_platform' || codes(cool.id) !== 'cooldown' || !codes(c.id)?.includes('subaction_type') || codes(ok1.id) !== undefined) fail(`controllo dell’esportazione: ${JSON.stringify(chk.entries.map((e) => [e.name, e.issues.map((i) => i.code)]))}`);
+  const r1blocked = await api('POST', '/api/v1/automation/export', { actionIds: sel, target: '0.2.0' });
+  if (r1blocked.status !== 409 || r1blocked.body?.error !== 'compat_losses') fail(`esportazione per la 0.2.0 senza conferma: HTTP ${r1blocked.status}`);
+  st.exportCompat = await must('POST', '/api/v1/automation/export', { actionIds: sel, target: '0.2.0', acknowledgeLosses: true });
+  if (st.exportCompat.version !== 1 || stable(st.exportCompat.actions.map((x) => x.name)) !== stable(['R1 compatibile'])) fail(`esportazione per la 0.2.0: ${JSON.stringify(st.exportCompat.actions.map((x) => x.name))}`);
+  st.r1.compatCore = stable({ name: 'R1 compatibile', subActions: plainNodes((await action(ok1.id)).subActions), triggers: (await action(ok1.id)).triggers.map((t) => ({ type: t.type, criteria: t.criteria })) });
+  const full = await must('POST', '/api/v1/automation/export', { actionIds: sel });
+  if (full.version !== 2 || full.requires !== '0.3.0' || full.actions.length < sel.length) fail(`esportazione completa: versione ${full.version}, ${full.actions.length} azioni`);
+  st.exportFull = full;
+  save();
+  ok('R1: moderazione YouTube, cooldown e macro elencati; per la 0.2.0 serve la conferma (409), poi solo l’azione compatibile; completa = versione 2 con requires 0.3.0');
 
   // Moderazione (M3): migrazione additiva, osservazione di default, regola e livello di fiducia.
   if (!m.includes('moderation/0001_init')) fail('migrazione moderation/0001_init non applicata');
@@ -371,18 +416,25 @@ if (phase === 'upgraded') {
   if (got.layers.length !== st.m5.layers) fail(`livelli dopo l'import nella 0.2.0: ${got.layers.length} invece di ${st.m5.layers}`);
   if (got.layers.some((l) => l.keyframes) || got.layers.some((l) => l.widget?.type === 'top-supporters')) fail('la 0.2.0 ha conservato campi M5 che non conosce');
   ok(`pacchetto .sf-overlay della M5 importato e installato nella 0.2.0: ${got.layers.length} livelli, fotogrammi chiave e widget M5 assenti come dichiarato all'esportazione`);
-  // Recupero del lavoro fatto sulla candidata con un'esportazione.
-  const bad = await api('POST', '/api/v1/automation/import', { bundle: st.exportMacro, mode: 'copy' });
-  const afterBad = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
-  if (bad.status !== 400 || stable(afterBad) !== stable(st.actionIds)) fail(`import con macro nella 0.2.0: HTTP ${bad.status}, azioni ${afterBad.length}`);
-  ok(`esportazione con macro: rifiutata dalla 0.2.0 senza scrivere nulla (${bad.body?.message ?? bad.status})`);
-  await must('POST', '/api/v1/automation/import', { bundle: st.exportPlain, mode: 'copy' });
-  const back = (await must('GET', '/api/v1/automation/actions')).find((x) => x.name.startsWith('Aggiornamento A v2'));
-  if (!back) fail('azione modificata dopo l’aggiornamento non reimportata');
-  const full = await action(back.id);
-  const noIds = (v) => (Array.isArray(v) ? v.map(noIds) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== 'id').map(([k, x]) => [k, noIds(x)])) : v);
-  if (stable(noIds(full.subActions)) !== stable(noIds(JSON.parse(st.snapshot[st.a]).subActions))) fail('sub-action reimportate diverse');
-  ok('esportazione con soli tipi della 0.2.0: reimportata nella 0.2.0 dopo il rollback (lavoro fatto sulla candidata recuperato)');
+  // R1: le esportazioni complete (versione 2) sono rifiutate per intero, senza scrivere nulla.
+  for (const [label, file] of [['con priorità', st.exportPlain], ['con macro', st.exportMacro], ['con moderazione YouTube, cooldown e macro', st.exportFull]]) {
+    const bad = await api('POST', '/api/v1/automation/import', { bundle: file, mode: 'copy' });
+    const afterBad = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
+    if (bad.status !== 400 || stable(afterBad) !== stable(st.actionIds)) fail(`import dell'esportazione ${label} nella 0.2.0: HTTP ${bad.status}, azioni ${afterBad.length}`);
+    ok(`esportazione completa ${label} (versione 2): rifiutata dalla 0.2.0 senza scrivere nulla (${bad.body?.message ?? bad.status})`);
+  }
+  // R1: il file per la 0.2.0 si importa e l'azione è identica (sub-action, parametri, trigger).
+  const res2 = await must('POST', '/api/v1/automation/import', { bundle: st.exportCompat, mode: 'copy' });
+  if (res2.actions !== 1) fail(`import del file per la 0.2.0: ${JSON.stringify(res2)}`);
+  const back = (await must('GET', '/api/v1/automation/actions')).find((x) => x.name === 'R1 compatibile');
+  if (!back) fail('azione del file per la 0.2.0 non importata');
+  const gotR1 = await action(back.id);
+  const plainNodes = (nodes) => nodes.map((x) => ({ type: x.type, enabled: x.enabled, params: x.params }));
+  const mine = stable({ name: gotR1.name, subActions: plainNodes(gotR1.subActions), triggers: gotR1.triggers.map((t) => ({ type: t.type, criteria: t.criteria })) });
+  if (mine !== st.r1.compatCore) fail(`azione importata nella 0.2.0 diversa: ${mine}`);
+  const names = (await must('GET', '/api/v1/automation/actions')).map((x) => x.name);
+  if (['R1 ban YouTube', 'R1 cooldown', 'Aggiornamento C', 'Aggiornamento macro'].some((x) => names.includes(x))) fail('un’azione esclusa è nella 0.2.0');
+  ok('file per la 0.2.0 importato nella 0.2.0 vera: azione identica (Ban su Twitch esplicito, trigger); escluse la moderazione YouTube, il cooldown e la macro');
   if (existsSync(dbPath) && integrity() !== 'ok') fail('integrity_check dopo l’import');
 }
 console.log(`Fase ${phase} superata`);

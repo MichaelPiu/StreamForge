@@ -1,0 +1,1041 @@
+{
+ "source": "git show v0.2.0:packages/shared/src/automation.ts",
+ "subactions": [
+  {
+   "type": "logic.if",
+   "params": [
+    "left",
+    "op",
+    "right",
+    "ignoreCase"
+   ]
+  },
+  {
+   "type": "logic.while",
+   "params": [
+    "left",
+    "op",
+    "right",
+    "maxIterations"
+   ]
+  },
+  {
+   "type": "logic.repeat",
+   "params": [
+    "count"
+   ]
+  },
+  {
+   "type": "logic.group",
+   "params": [
+    "random",
+    "concurrent"
+   ]
+  },
+  {
+   "type": "logic.switch",
+   "params": [
+    "value"
+   ]
+  },
+  {
+   "type": "logic.case",
+   "params": [
+    "match"
+   ]
+  },
+  {
+   "type": "logic.break",
+   "params": []
+  },
+  {
+   "type": "logic.loop_break",
+   "params": []
+  },
+  {
+   "type": "logic.loop_continue",
+   "params": []
+  },
+  {
+   "type": "core.delay",
+   "params": [
+    "ms",
+    "maxMs"
+   ]
+  },
+  {
+   "type": "core.fail",
+   "params": [
+    "message"
+   ]
+  },
+  {
+   "type": "core.set_argument",
+   "params": [
+    "name",
+    "value"
+   ]
+  },
+  {
+   "type": "core.random_number",
+   "params": [
+    "name",
+    "min",
+    "max"
+   ]
+  },
+  {
+   "type": "core.random_choice",
+   "params": [
+    "name",
+    "options"
+   ]
+  },
+  {
+   "type": "core.global_set",
+   "params": [
+    "name",
+    "value",
+    "persisted",
+    "operation"
+   ]
+  },
+  {
+   "type": "core.global_get",
+   "params": [
+    "name",
+    "into",
+    "default"
+   ]
+  },
+  {
+   "type": "core.global_delete",
+   "params": [
+    "name"
+   ]
+  },
+  {
+   "type": "core.user_var_set",
+   "params": [
+    "user",
+    "name",
+    "value",
+    "operation"
+   ]
+  },
+  {
+   "type": "core.user_var_get",
+   "params": [
+    "user",
+    "name",
+    "into",
+    "default"
+   ]
+  },
+  {
+   "type": "core.clear_temp_globals",
+   "params": []
+  },
+  {
+   "type": "core.run_action",
+   "params": [
+    "actionId",
+    "wait"
+   ]
+  },
+  {
+   "type": "core.set_action_state",
+   "params": [
+    "actionId",
+    "enabled"
+   ]
+  },
+  {
+   "type": "core.set_trigger_state",
+   "params": [
+    "triggerId",
+    "enabled"
+   ]
+  },
+  {
+   "type": "core.set_command_state",
+   "params": [
+    "commandId",
+    "enabled"
+   ]
+  },
+  {
+   "type": "core.set_timer_state",
+   "params": [
+    "timerId",
+    "enabled"
+   ]
+  },
+  {
+   "type": "queue.pause",
+   "params": [
+    "queueId",
+    "paused"
+   ]
+  },
+  {
+   "type": "queue.blocking",
+   "params": [
+    "queueId",
+    "blocking"
+   ]
+  },
+  {
+   "type": "queue.clear",
+   "params": [
+    "queueId"
+   ]
+  },
+  {
+   "type": "queue.pending_count",
+   "params": [
+    "queueId",
+    "into"
+   ]
+  },
+  {
+   "type": "core.trigger_custom_event",
+   "params": [
+    "name",
+    "data"
+   ]
+  },
+  {
+   "type": "chat.send",
+   "params": [
+    "platform",
+    "message",
+    "reply"
+   ]
+  },
+  {
+   "type": "chat.announce",
+   "params": [
+    "message",
+    "color"
+   ]
+  },
+  {
+   "type": "chat.shoutout",
+   "params": [
+    "user"
+   ]
+  },
+  {
+   "type": "chat.timeout",
+   "params": [
+    "user",
+    "seconds",
+    "reason"
+   ]
+  },
+  {
+   "type": "chat.ban",
+   "params": [
+    "user",
+    "reason"
+   ]
+  },
+  {
+   "type": "chat.delete_message",
+   "params": [
+    "messageId"
+   ]
+  },
+  {
+   "type": "twitch.set_title",
+   "params": [
+    "title"
+   ]
+  },
+  {
+   "type": "twitch.set_game",
+   "params": [
+    "game"
+   ]
+  },
+  {
+   "type": "twitch.marker",
+   "params": [
+    "description"
+   ]
+  },
+  {
+   "type": "twitch.clip",
+   "params": []
+  },
+  {
+   "type": "twitch.redemption_status",
+   "params": [
+    "status"
+   ]
+  },
+  {
+   "type": "twitch.reward_state",
+   "params": [
+    "rewardId",
+    "enabled",
+    "paused"
+   ]
+  },
+  {
+   "type": "obs.set_scene",
+   "params": [
+    "scene"
+   ]
+  },
+  {
+   "type": "obs.source_visibility",
+   "params": [
+    "scene",
+    "source",
+    "visible"
+   ]
+  },
+  {
+   "type": "obs.filter_state",
+   "params": [
+    "source",
+    "filter",
+    "enabled"
+   ]
+  },
+  {
+   "type": "obs.mute",
+   "params": [
+    "input",
+    "muted"
+   ]
+  },
+  {
+   "type": "obs.text",
+   "params": [
+    "input",
+    "text"
+   ]
+  },
+  {
+   "type": "obs.browser_url",
+   "params": [
+    "input",
+    "url"
+   ]
+  },
+  {
+   "type": "obs.media",
+   "params": [
+    "input",
+    "action"
+   ]
+  },
+  {
+   "type": "obs.stream",
+   "params": [
+    "state"
+   ]
+  },
+  {
+   "type": "obs.record",
+   "params": [
+    "state"
+   ]
+  },
+  {
+   "type": "obs.replay",
+   "params": []
+  },
+  {
+   "type": "obs.screenshot",
+   "params": [
+    "source",
+    "path"
+   ]
+  },
+  {
+   "type": "obs.get_scene",
+   "params": [
+    "into"
+   ]
+  },
+  {
+   "type": "obs.raw",
+   "params": [
+    "requestType",
+    "requestData",
+    "into"
+   ]
+  },
+  {
+   "type": "overlay.alert",
+   "params": [
+    "overlayId",
+    "title",
+    "message",
+    "alertType"
+   ]
+  },
+  {
+   "type": "overlay.set_layer",
+   "params": [
+    "overlayId",
+    "layer",
+    "visible"
+   ]
+  },
+  {
+   "type": "overlay.set_text",
+   "params": [
+    "overlayId",
+    "layer",
+    "text"
+   ]
+  },
+  {
+   "type": "effects.play",
+   "params": [
+    "effectId",
+    "priority"
+   ]
+  },
+  {
+   "type": "effects.play_random",
+   "params": [
+    "collection",
+    "priority"
+   ]
+  },
+  {
+   "type": "effects.search",
+   "params": [
+    "query",
+    "provider",
+    "soundId"
+   ]
+  },
+  {
+   "type": "effects.sound",
+   "params": [
+    "soundId",
+    "volume"
+   ]
+  },
+  {
+   "type": "effects.sound_pack",
+   "params": [
+    "pack",
+    "volume"
+   ]
+  },
+  {
+   "type": "effects.random",
+   "params": [
+    "tag"
+   ]
+  },
+  {
+   "type": "effects.stop",
+   "params": []
+  },
+  {
+   "type": "effects.stop_all",
+   "params": []
+  },
+  {
+   "type": "effects.clear_queue",
+   "params": []
+  },
+  {
+   "type": "effects.pause",
+   "params": [
+    "paused"
+   ]
+  },
+  {
+   "type": "effects.set_volume",
+   "params": [
+    "volume"
+   ]
+  },
+  {
+   "type": "effects.set_defaults",
+   "params": [
+    "durationMs",
+    "priority"
+   ]
+  },
+  {
+   "type": "effects.queue_state",
+   "params": [
+    "into"
+   ]
+  },
+  {
+   "type": "counter.update",
+   "params": [
+    "name",
+    "operation",
+    "value"
+   ]
+  },
+  {
+   "type": "counter.get",
+   "params": [
+    "name",
+    "into"
+   ]
+  },
+  {
+   "type": "quote.add",
+   "params": [
+    "text",
+    "author"
+   ]
+  },
+  {
+   "type": "quote.get",
+   "params": [
+    "number"
+   ]
+  },
+  {
+   "type": "quote.delete",
+   "params": [
+    "number"
+   ]
+  },
+  {
+   "type": "quote.count",
+   "params": [
+    "into"
+   ]
+  },
+  {
+   "type": "group.add_user",
+   "params": [
+    "group",
+    "user"
+   ]
+  },
+  {
+   "type": "group.remove_user",
+   "params": [
+    "group",
+    "user"
+   ]
+  },
+  {
+   "type": "group.clear",
+   "params": [
+    "group"
+   ]
+  },
+  {
+   "type": "points.add",
+   "params": [
+    "user",
+    "amount"
+   ]
+  },
+  {
+   "type": "points.get",
+   "params": [
+    "user",
+    "into"
+   ]
+  },
+  {
+   "type": "points.transfer",
+   "params": [
+    "from",
+    "to",
+    "amount"
+   ]
+  },
+  {
+   "type": "points.leaderboard",
+   "params": [
+    "limit",
+    "into"
+   ]
+  },
+  {
+   "type": "points.award_active",
+   "params": [
+    "amount",
+    "minutes"
+   ]
+  },
+  {
+   "type": "net.fetch",
+   "params": [
+    "url",
+    "method",
+    "body",
+    "headers",
+    "into",
+    "parseJson"
+   ]
+  },
+  {
+   "type": "net.discord",
+   "params": [
+    "webhookUrl",
+    "content",
+    "username"
+   ]
+  },
+  {
+   "type": "net.websocket_broadcast",
+   "params": [
+    "name",
+    "data"
+   ]
+  },
+  {
+   "type": "file.write",
+   "params": [
+    "path",
+    "text",
+    "append"
+   ]
+  },
+  {
+   "type": "file.read_lines",
+   "params": [
+    "path",
+    "mode",
+    "line",
+    "into"
+   ]
+  },
+  {
+   "type": "file.exists",
+   "params": [
+    "path",
+    "into"
+   ]
+  },
+  {
+   "type": "core.log",
+   "params": [
+    "message",
+    "level"
+   ]
+  },
+  {
+   "type": "core.comment",
+   "params": [
+    "text"
+   ]
+  },
+  {
+   "type": "bridge.notify",
+   "params": [
+    "title",
+    "body"
+   ]
+  },
+  {
+   "type": "bridge.midi_out",
+   "params": [
+    "command",
+    "data1",
+    "data2"
+   ]
+  },
+  {
+   "type": "bridge.speak",
+   "params": [
+    "text",
+    "lang"
+   ]
+  }
+ ],
+ "routing": {
+  "source": "git show v0.2.0:apps/server/src/modules/integrations/module.ts",
+  "twitchOnly": [
+   "chat.announce",
+   "chat.shoutout",
+   "chat.timeout",
+   "chat.ban",
+   "chat.delete_message",
+   "twitch.set_title",
+   "twitch.set_game",
+   "twitch.marker",
+   "twitch.clip",
+   "twitch.redemption_status",
+   "twitch.reward_state"
+  ],
+  "followsPlatform": [
+   "chat.send"
+  ]
+ },
+ "triggers": [
+  {
+   "type": "event.follow",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.sub",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "tier"
+   ]
+  },
+  {
+   "type": "event.resub",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "minMonths"
+   ]
+  },
+  {
+   "type": "event.gift_sub",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "minCount"
+   ]
+  },
+  {
+   "type": "event.bits",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "minAmount",
+    "maxAmount"
+   ]
+  },
+  {
+   "type": "event.donation",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "minAmount",
+    "maxAmount"
+   ]
+  },
+  {
+   "type": "event.superchat",
+   "source": "youtube",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "minAmount",
+    "maxAmount"
+   ]
+  },
+  {
+   "type": "event.supersticker",
+   "source": "youtube",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.membership",
+   "source": "youtube",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.raid",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "minViewers"
+   ]
+  },
+  {
+   "type": "event.channel_points",
+   "source": "twitch",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "rewardId",
+    "rewardTitle"
+   ]
+  },
+  {
+   "type": "event.chat_message",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "contains",
+    "firstWords"
+   ]
+  },
+  {
+   "type": "event.stream_online",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.stream_offline",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.ban",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.timeout",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.hype_train",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.poll",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.prediction",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.shoutout",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.ad_break",
+   "source": "core",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user"
+   ]
+  },
+  {
+   "type": "event.custom",
+   "source": "api",
+   "matchPlatform": "*",
+   "params": [
+    "platform",
+    "user",
+    "name"
+   ]
+  },
+  {
+   "type": "command",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "commandId"
+   ]
+  },
+  {
+   "type": "command_cooldown",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "commandId"
+   ]
+  },
+  {
+   "type": "timer",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "timerId"
+   ]
+  },
+  {
+   "type": "schedule",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "scheduleId"
+   ]
+  },
+  {
+   "type": "started",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": []
+  },
+  {
+   "type": "global_changed",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "name"
+   ]
+  },
+  {
+   "type": "group_changed",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "group"
+   ]
+  },
+  {
+   "type": "quote_added",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": []
+  },
+  {
+   "type": "webhook",
+   "source": "webhook",
+   "matchPlatform": "webhook",
+   "params": [
+    "hookId"
+   ]
+  },
+  {
+   "type": "effect_played",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "effectId"
+   ]
+  },
+  {
+   "type": "obs.scene_changed",
+   "source": "obs",
+   "matchPlatform": "obs",
+   "params": [
+    "scene"
+   ]
+  },
+  {
+   "type": "obs.streaming",
+   "source": "obs",
+   "matchPlatform": "obs",
+   "params": [
+    "state"
+   ]
+  },
+  {
+   "type": "obs.recording",
+   "source": "obs",
+   "matchPlatform": "obs",
+   "params": [
+    "state"
+   ]
+  },
+  {
+   "type": "obs.connection",
+   "source": "obs",
+   "matchPlatform": "obs",
+   "params": []
+  },
+  {
+   "type": "bridge.midi",
+   "source": "bridge",
+   "matchPlatform": "bridge",
+   "params": [
+    "command",
+    "data1"
+   ]
+  },
+  {
+   "type": "bridge.voice",
+   "source": "bridge",
+   "matchPlatform": "bridge",
+   "params": [
+    "phrase",
+    "location"
+   ]
+  },
+  {
+   "type": "bridge.hotkey",
+   "source": "bridge",
+   "matchPlatform": "bridge",
+   "params": [
+    "key"
+   ]
+  },
+  {
+   "type": "bridge.gamepad",
+   "source": "bridge",
+   "matchPlatform": "bridge",
+   "params": [
+    "button"
+   ]
+  },
+  {
+   "type": "file_changed",
+   "source": "core",
+   "matchPlatform": "system",
+   "params": [
+    "path"
+   ]
+  }
+ ]
+}

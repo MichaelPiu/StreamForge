@@ -6,6 +6,9 @@ import {
   type StreamEvent,
   type TriggerDef,
   AUTOMATION_TEMPLATES,
+  TWITCH_ONLY_IN_V020,
+  automationV020Report,
+  toV020Bundle,
 } from '@streamforge/shared';
 import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
@@ -21,6 +24,14 @@ import { cleanAction, cleanCommand, cleanSchedule, cleanTimer, cleanTrigger, set
 import { substitute } from './vars.ts';
 
 export const AUTOMATION_SUBSCRIBER = 'automation.engine';
+
+interface ExportRequest {
+  actionIds?: string[];
+  commandIds?: string[];
+  name?: string;
+  author?: string;
+  description?: string;
+}
 
 export interface AutomationModule extends AppModule {
   store: AutomationStore;
@@ -120,10 +131,16 @@ export function automationModule(ctx: AppContext): AutomationModule {
   /**
    * Importa un bundle (file, template). In "copia" ogni elemento riceve un id nuovo e i
    * riferimenti interni (trigger → comandi/timer, Esegui azione/Chiama macro → azioni) seguono.
+   *
+   * `fromFile` (R1): un file con `version: 1` può venire dalla 0.2.0, dove Timeout, Ban ed Elimina
+   * messaggio andavano sempre a Twitch. Se il nodo non indica la piattaforma, la si fissa su Twitch:
+   * senza, la 0.3.0 userebbe quella dell'evento (anche YouTube) e il comportamento cambierebbe.
+   * Una piattaforma indicata esplicitamente resta com'è. I template non passano di qui.
    */
-  const importBundle = (raw: unknown, mode: 'merge' | 'copy', author: string | null, reason: string) => {
+  const importBundle = (raw: unknown, mode: 'merge' | 'copy', author: string | null, reason: string, fromFile = false) => {
     const b = raw as Partial<AutomationBundle>;
-    if (!b || b.format !== 'streamforge.automation' || b.version !== 1) throw new HttpError(400, 'invalid_input', 'Non è un file di automazioni StreamForge (formato o versione non riconosciuti)');
+    if (!b || b.format !== 'streamforge.automation' || (b.version !== 1 && b.version !== 2)) throw new HttpError(400, 'invalid_input', 'Non è un file di automazioni StreamForge (formato o versione non riconosciuti)');
+    const pinTwitch = fromFile && b.version === 1;
     const lists = ['actions', 'triggers', 'queues', 'commands', 'timers', 'schedules'] as const;
     for (const k of lists) if (b[k] !== undefined && !Array.isArray(b[k])) throw new HttpError(400, 'invalid_input', `Sezione ${k} non valida`);
     if ((b.actions?.length ?? 0) > 1000 || (b.triggers?.length ?? 0) > 5000) throw new HttpError(400, 'invalid_input', 'Bundle troppo grande');
@@ -134,7 +151,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       if (!remap.has(old)) remap.set(old, ulid());
       return remap.get(old)!;
     };
-    const result = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0 };
+    const result = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0, ...(pinTwitch ? { pinnedToTwitch: 0 } : {}) };
     const actionIds: string[] = [];
     ctx.db.transaction(() => {
       for (const q of b.queues ?? []) {
@@ -147,6 +164,19 @@ export function automationModule(ctx: AppContext): AutomationModule {
       const qids = store.queues().map((q) => q.id);
       for (const a of b.actions ?? []) {
         const clean = cleanAction({ ...a, id: newId(String(a.id)) }, qids);
+        if (pinTwitch) {
+          const pin = (nodes: SubActionNode[] | undefined) => {
+            for (const nd of nodes ?? []) {
+              if (TWITCH_ONLY_IN_V020.has(nd.type) && nd.params.platform === undefined) {
+                nd.params.platform = 'twitch';
+                result.pinnedToTwitch!++;
+              }
+              pin(nd.children);
+              pin(nd.elseChildren);
+            }
+          };
+          pin(clean.subActions);
+        }
         store.saveAction(clean);
         store.replaceTriggers(clean.id, []);
         actionIds.push(clean.id);
@@ -211,6 +241,62 @@ export function automationModule(ctx: AppContext): AutomationModule {
     }
     scheduler.reload();
     return { result, actionIds };
+  };
+
+  /**
+   * Contenuto di un'esportazione. Con `actionIds`, entrano anche le azioni e le macro chiamate (Esegui
+   * azione, Chiama macro) e i comandi, timer e pianificazioni usati dai trigger, come per i template:
+   * senza, il file avrebbe riferimenti a elementi assenti.
+   */
+  const buildExport = (b: ExportRequest): AutomationBundle => {
+    let actions = store.actions();
+    let commands = store.commands().filter((c) => !b.commandIds || b.commandIds.includes(c.id));
+    let timers = store.timers();
+    let schedules = store.schedules();
+    if (b.actionIds) {
+      const ids = new Set(b.actionIds.filter((x) => store.action(x)));
+      const queue = [...ids];
+      while (queue.length) {
+        const a = store.action(queue.pop()!)!;
+        const visit = (nodes: SubActionNode[]) => {
+          for (const nd of nodes) {
+            for (const k of ['actionId', 'macroId']) {
+              const v = nd.params[k];
+              if (typeof v === 'string' && !ids.has(v) && store.action(v)) {
+                ids.add(v);
+                queue.push(v);
+              }
+            }
+            if (nd.children) visit(nd.children);
+            if (nd.elseChildren) visit(nd.elseChildren);
+          }
+        };
+        visit(a.subActions);
+      }
+      actions = actions.filter((a) => ids.has(a.id));
+      const used = (k: string) => new Set(store.triggers().filter((t) => ids.has(t.actionId)).map((t) => t.criteria[k]).filter((x): x is string => typeof x === 'string'));
+      const cmd = used('commandId');
+      if (b.commandIds) commands = store.commands().filter((c) => b.commandIds!.includes(c.id) || cmd.has(c.id));
+      const tim = used('timerId');
+      const sch = used('scheduleId');
+      timers = timers.filter((t) => tim.has(t.id));
+      schedules = schedules.filter((x) => sch.has(x.id));
+    }
+    const ids = new Set(actions.map((a) => a.id));
+    return {
+      format: 'streamforge.automation',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      name: b.name ?? 'Automazioni StreamForge',
+      author: b.author ?? '',
+      description: b.description ?? '',
+      actions: actions.map(({ createdAt: _c, updatedAt: _u, ...a }) => a as ActionDef),
+      triggers: store.triggers().filter((t) => ids.has(t.actionId)),
+      queues: store.queues().filter((q) => actions.some((a) => a.queueId === q.id)),
+      commands,
+      timers,
+      schedules,
+    };
   };
 
   const audit = (req: { session: { user: { id: string } } | null; ip: string }, action: string, target?: string | null, details?: Record<string, unknown>) =>
@@ -407,6 +493,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
         const cmdIds = new Set(triggers.map((t) => t.criteria.commandId).filter((x): x is string => typeof x === 'string'));
         const timerIds = new Set(triggers.map((t) => t.criteria.timerId).filter((x): x is string => typeof x === 'string'));
         const bundle: AutomationBundle = { format: 'streamforge.automation', version: 1, exportedAt: new Date().toISOString(), name: b.name, author: req.session!.user.username, description: b.description ?? '', actions, triggers, queues: [], commands: store.commands().filter((c) => cmdIds.has(c.id)), timers: store.timers().filter((t) => timerIds.has(t.id)), schedules: [] };
+        if (!automationV020Report(bundle).compatible) Object.assign(bundle, { version: 2, requires: '0.3.0' });
         const id = ulid();
         store.saveUserTemplate({ id, name: b.name, description: b.description ?? '', category: b.category ?? 'I miei template', bundle, author: req.session!.user.username });
         audit(req, 'automation.template_saved', id);
@@ -594,30 +681,48 @@ export function automationModule(ctx: AppContext): AutomationModule {
       );
 
       // --- Import / Export ------------------------------------------------------
-      app.post('/api/v1/automation/export', { preHandler: guards.mutate, schema: { body: Type.Object({ actionIds: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 1000 })), commandIds: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 1000 })), name: Type.Optional(Type.String({ maxLength: 100 })), author: Type.Optional(Type.String({ maxLength: 100 })), description: Type.Optional(Type.String({ maxLength: 2000 })) }, { additionalProperties: false }) } }, async (req) => {
-        const b = req.body as { actionIds?: string[]; commandIds?: string[]; name?: string; author?: string; description?: string };
-        const actions = store.actions().filter((a) => !b.actionIds || b.actionIds.includes(a.id));
-        const ids = new Set(actions.map((a) => a.id));
-        const bundle: AutomationBundle = {
-          format: 'streamforge.automation',
-          version: 1,
-          exportedAt: new Date().toISOString(),
-          name: b.name ?? 'Automazioni StreamForge',
-          author: b.author ?? '',
-          description: b.description ?? '',
-          actions: actions.map(({ createdAt: _c, updatedAt: _u, ...a }) => a as ActionDef),
-          triggers: store.triggers().filter((t) => ids.has(t.actionId)),
-          queues: store.queues().filter((q) => actions.some((a) => a.queueId === q.id)),
-          commands: store.commands().filter((c) => !b.commandIds || b.commandIds.includes(c.id)),
-          timers: b.actionIds ? [] : store.timers(),
-          schedules: b.actionIds ? [] : store.schedules(),
-        };
-        return bundle;
+      const ExportBody = {
+        actionIds: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 1000 })),
+        commandIds: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 1000 })),
+        name: Type.Optional(Type.String({ maxLength: 100 })),
+        author: Type.Optional(Type.String({ maxLength: 100 })),
+        description: Type.Optional(Type.String({ maxLength: 2000 })),
+      };
+      app.post('/api/v1/automation/export/check', { preHandler: guards.mutate, schema: { body: Type.Object(ExportBody, { additionalProperties: false }) } }, async (req) => {
+        const bundle = buildExport(req.body as ExportRequest);
+        const report = automationV020Report(bundle);
+        return { ...report, actions: bundle.actions.length, commands: bundle.commands.length, fullVersion: report.compatible ? 1 : 2 };
       });
+      app.post(
+        '/api/v1/automation/export',
+        { preHandler: guards.mutate, schema: { body: Type.Object({ ...ExportBody, target: Type.Optional(Type.Union([Type.Literal('0.3.0'), Type.Literal('0.2.0')])), acknowledgeLosses: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } },
+        async (req, reply) => {
+          const b = req.body as ExportRequest & { target?: '0.3.0' | '0.2.0'; acknowledgeLosses?: boolean };
+          const bundle = buildExport(b);
+          const report = automationV020Report(bundle);
+          if (b.target !== '0.2.0') {
+            // Completa: tutto. Se la 0.2.0 la rifiuterebbe o la eseguirebbe diversamente, versione 2: la 0.2.0
+            // la rifiuta per intero prima di scrivere (controllo del formato in testa all'import).
+            const out: AutomationBundle = report.compatible ? bundle : { ...bundle, version: 2, requires: '0.3.0' };
+            audit(req, 'automation.exported', null, { target: '0.3.0', version: out.version, actions: out.actions.length });
+            return out;
+          }
+          if (bundle.actions.length && !report.includedActions.length) {
+            return reply.code(422).send({ statusCode: 422, error: 'nothing_compatible', message: 'Nessuna automazione esportabile per la 0.2.0: tutte usano funzioni che lì non esistono o si comporterebbero diversamente', report });
+          }
+          const losses = report.excludedActions.length + report.excludedCommands.length;
+          if (losses && !b.acknowledgeLosses) {
+            return reply.code(409).send({ statusCode: 409, error: 'compat_losses', message: 'Alcune automazioni restano fuori dal file per la 0.2.0: conferma per esportare le altre', report });
+          }
+          const out = toV020Bundle(bundle, report);
+          audit(req, 'automation.exported', null, { target: '0.2.0', version: 1, actions: out.actions.length, excludedActions: report.excludedActions.length, excludedCommands: report.excludedCommands.length });
+          return out;
+        },
+      );
       app.post('/api/v1/automation/import', { preHandler: guards.mutate, schema: { body: Type.Object({ bundle: Type.Unknown(), mode: Type.Union([Type.Literal('merge'), Type.Literal('copy')]) }, { additionalProperties: false }) } }, async (req) => {
         const { bundle: raw, mode } = req.body as { bundle: unknown; mode: 'merge' | 'copy' };
-        const { result } = importBundle(raw, mode, req.session!.user.username, 'import');
-        audit(req, 'automation.imported');
+        const { result } = importBundle(raw, mode, req.session!.user.username, 'import', true);
+        audit(req, 'automation.imported', null, { version: (raw as { version?: unknown })?.version ?? null, ...result });
         return result;
       });
     },

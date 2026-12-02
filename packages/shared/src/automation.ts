@@ -184,7 +184,13 @@ export interface GlobalVarDto {
 
 export interface AutomationBundle {
   format: 'streamforge.automation';
-  version: 1;
+  /**
+   * 1: importabile dalla 0.2.0 senza differenze di comportamento. 2: contiene parti della 0.3.0 che la
+   * 0.2.0 rifiuterebbe o eseguirebbe diversamente (R1): la 0.2.0 rifiuta il file intero prima di scrivere.
+   */
+  version: 1 | 2;
+  /** Versione minima di StreamForge che lo importa senza perdite (solo con `version: 2`). */
+  requires?: string;
   exportedAt: string;
   name: string;
   author: string;

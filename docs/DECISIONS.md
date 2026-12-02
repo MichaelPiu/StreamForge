@@ -540,3 +540,25 @@ Prova and Debug in the editor must not cause effects by accident during a test.
   - lo Studio non calcola più lo stato quando salva il documento di un overlay senza Browser Source collegati (prima lo calcolava e lo inviava a nessuno).
 - **Effetto sul carico:** zero query senza widget delle classifiche lunghe; con quei widget e una raffica continua di eventi, al massimo una query ogni 10 s per periodo mostrato (prima: tutte e tre ogni 60 s, mostrate o no). I 10 s sono una scelta di implementazione, non un valore dell'approvazione: si possono cambiare.
 - **Prove:** `apps/server/test/m5-supporter-rankings.test.ts` (7 test: servizio con orologio simulato e server reale con overlay collegati via WebSocket). Due mutazioni controllate a mano: calcolare sempre le classifiche lunghe fa fallire 5 test; togliere la protezione contro le query ripetute ne fa fallire 2.
+
+### D-58 — Perimetro della release 0.3.0 (B0, decisione del proprietario, 2026-12-02)
+- **Decisione:** la 0.3.0 comprende solo M1 (Core modulare), M2 (Automation Center), M3 (Chat & Moderazione), M4 (Community & Soundboard), M5 (Overlay & Creator Tools, incluso D-57).
+- **Esclusi:** M6, M7 e M8 non fanno parte della 0.3.0 e non sono autorizzate; nessuna funzione delle milestone future entra nella release.
+- **Conseguenza:** le parti di M8 necessarie alla release (rollback R2, compatibilità R1, piani R3/R4/R5, documenti) si fanno come interventi circoscritti dentro il perimetro M1–M5, senza funzioni nuove.
+- **Autorizzato nella stessa decisione:** implementazione di R1 e R2 (proposta in RELEASE_0.3.0_R1_R2_PROPOSAL.md). Pubblicazione della 0.3.0 non autorizzata.
+
+### D-59 — R1: automazioni tra 0.3.0 e 0.2.0 (2026-12-02)
+- **Rilevamento:** `packages/shared/src/automation-compat.ts` confronta ogni azione con il catalogo della 0.2.0 pubblicata (96 sub-action, 41 trigger, generati dal tag con `scripts/v020-automation-fixture.mjs`) e con il suo comportamento letto dal codice del tag.
+  - **Rifiuto del file intero da parte della 0.2.0:** tipi di sub-action o di trigger sconosciuti.
+  - **Comportamento diverso:** macro; priorità diversa da 50; cooldown; Timeout/Ban/Elimina messaggio con piattaforma diversa da Twitch (nella 0.2.0 vanno sempre a Twitch); invio in chat su YouTube o Kick; trigger YouTube o con piattaforma YouTube/Kick; comandi solo YouTube/Kick; riferimenti ad azioni, comandi, timer o pianificazioni assenti; esclusione a catena.
+  - **Solo estetiche:** le posizioni nell'editor.
+- **Esportazione completa:** versione 1 se la 0.2.0 la eseguirebbe in modo identico, altrimenti `version: 2` con `requires: "0.3.0"`. La 0.2.0 controlla la versione prima di scrivere e rifiuta tutto (prova con la 0.2.0 vera).
+- **Esportazione per la 0.2.0** (`target: "0.2.0"`): contiene solo le azioni che lì si comportano in modo identico, con versione 1 e i campi neutri tolti.
+  - Se resta fuori qualcosa: 409 `compat_losses` con l'elenco, finché l'utente non conferma (`acknowledgeLosses`).
+  - Se non resta nulla: 422.
+  - **Nessuna conversione approssimata:** un'azione YouTube resta fuori, non diventa Twitch.
+- **Esportazioni parziali** (`actionIds`): includono le azioni e macro chiamate, e i comandi, timer e pianificazioni dei trigger.
+- **Import di un file versione 1** (può venire dalla 0.2.0): Timeout/Ban/Elimina messaggio **senza** piattaforma sono fissati su Twitch, come nella 0.2.0; il numero è nel risultato (`pinnedToTwitch`). Una piattaforma esplicita resta com'è. I template non sono toccati.
+- **Dashboard:** prima dell'esportazione mostra l'elenco con i motivi. Scelte: «Esporta completo (solo 0.3.0)», «Esporta per 0.2.0 (N di M azioni)», «Annulla». «Esportate» appare solo dopo il download.
+- **Audit:** `automation.exported` con target, versione e conteggi, senza contenuti.
+- **Fuori da R1, invariato e documentato nelle note di rilascio:** le azioni già nel database aggiornato con moderazione senza piattaforma agiscono sulla piattaforma dell'evento (M3).

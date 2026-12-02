@@ -7,6 +7,7 @@ export * from './automation.ts';
 import type { TraceEntry } from './automation.ts';
 export * from './automation-tools.ts';
 export * from './automation-graph.ts';
+export * from './automation-compat.ts';
 export * from './overlay-doc.ts';
 export * from './overlay-compat.ts';
 export * from './effects.ts';
