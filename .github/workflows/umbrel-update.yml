@@ -247,6 +247,34 @@ jobs:
           node scripts/umbrel-e2e.mjs
           echo "rollback alla ${{ inputs.from_version }}: dati di prima dell'aggiornamento presenti, smoke e gateway superati" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: "R2: ripristino del backup .sfbak fatto prima dell'aggiornamento (dashboard, dopo il rollback)"
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          in_app node /data/upgrade-check.mjs sfbak-restore /data/sf-upgrade.json
+          wait_healthy
+          [ "$(image_label)" = "${{ inputs.from_version }}" ]
+          in_app node persistence-check.mjs verify /data/sf-before-update.json
+          in_app node smoke.mjs
+          S "ls -d '$DATA'/backups/pre-restore-*"
+          echo "R2: .sfbak della ${{ inputs.from_version }} ripristinato dopo il rollback, dati di prima dell'aggiornamento, copia pre-restore presente" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "R2: rollback senza copia pre-migration (database nuovo, stessa keys/, ripristino del .sfbak)"
+        run: |
+          . "$RUNNER_TEMP/u.sh"
+          U apps.stop.mutate --appId "$APP"
+          wait_state stopped 300
+          S "cd '$DATA' && ASIDE=backups/no-copy-\$(date +%s) && mkdir -p \"\$ASIDE\" && (mv streamforge.db streamforge.db-wal streamforge.db-shm \"\$ASIDE\"/ 2>/dev/null || true) && ls -la \"\$ASIDE\" keys"
+          U apps.start.mutate --appId "$APP"
+          wait_state ready 300
+          wait_healthy
+          [ "$(image_label)" = "${{ inputs.from_version }}" ]
+          in_app node /data/upgrade-check.mjs no-copy /data/sf-upgrade.json
+          wait_healthy
+          in_app node persistence-check.mjs verify /data/sf-before-update.json
+          in_app node smoke.mjs
+          node scripts/umbrel-e2e.mjs
+          echo "R2: senza copia pre-migration, la ${{ inputs.from_version }} su database nuovo con la stessa keys/ ripristina il .sfbak: dati di prima dell'aggiornamento" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Log in caso di errore
         if: failure()
         run: |

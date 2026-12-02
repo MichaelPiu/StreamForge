@@ -91,6 +91,16 @@ try {
   copyFileSync(join(data, 'backups', pre.at(-1)), join(data, 'streamforge.db'));
   p = start(oldDir, '0.2.0 dopo il rollback');
   await phase('rolled-back');
+  console.log('— R2: ripristino del .sfbak fatto prima dell’aggiornamento (riavvio nello stesso processo)');
+  await phase('sfbak-restore');
+  await stop(p);
+
+  console.log('— R2: copia pre-migration mancante: database vuoto, stessa cartella keys/, ripristino del .sfbak');
+  const aside2 = join(data, 'backups', `no-copy-${Date.now()}`);
+  mkdirSync(aside2);
+  for (const f of ['streamforge.db', 'streamforge.db-wal', 'streamforge.db-shm']) if (existsSync(join(data, f))) renameSync(join(data, f), join(aside2, f));
+  p = start(oldDir, '0.2.0 su database vuoto');
+  await phase('no-copy');
   await stop(p);
   console.log('Aggiornamento e rollback locali superati');
 } catch (e) {

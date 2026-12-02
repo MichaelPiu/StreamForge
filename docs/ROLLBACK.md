@@ -4,6 +4,8 @@
 >
 > **Rollback 0.2.0 → 0.1.0 verificato in umbrelOS 2.0.2 containerizzato** (amd64 e arm64, workflow `umbrel-update.yml`): installazione della 0.1.0 dallo store, aggiornamento con `umbreld`, ritorno al pacchetto 0.1.0 con `apps.update.mutate` (umbreld lo accetta anche se la versione è più bassa), la 0.1.0 si ferma sul database migrato come previsto, ripristino della copia pre-migration (punto B, strada manuale), dati di prima dell'aggiornamento presenti. Comandi pronti per il Mac Pro: [INSTALL_MACPRO.md](INSTALL_MACPRO.md), sezione 7. Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
 
+> **0.3.0 → 0.2.0 (R2, D-60):** procedura completa nella sezione [E](#e-rollback-dalla-030-alla-020). Ogni caso dichiarato lì ha un test che lo prova; i casi senza prova sono elencati come tali. La 0.3.0 **non è pubblicata**: la sezione vale per le prove e per quando la pubblicazione sarà approvata.
+
 ## Regole che rendono possibile il rollback
 
 1. **Le versioni pubblicate non si sovrascrivono.** Il workflow rifiuta un tag già esistente, e il compose usa tag **e digest**. La versione precedente resta su GHCR e si recupera sempre con lo stesso digest. Non eliminare da GHCR una versione finché un'installazione la usa.
@@ -29,7 +31,8 @@ Vale per i due metodi di [UMBREL_INSTALL.md](UMBREL_INSTALL.md). L'immagine è p
 
 1. Dashboard → **Sicurezza dati** → **Scarica backup**. Conserva il file `.sfbak` fuori da Umbrel.
 2. Controlla di avere la **recovery key** salvata (stato "confermata").
-3. Annota il digest attuale: è la riga `image:` di `deploy/umbrel/michaelpiu-streamforge/docker-compose.yml` (Metodo A) o dell'ultimo `docker run` (Metodo B). Le versioni pubblicate sono elencate in [GHCR.md](GHCR.md).
+3. Copia la cartella delle chiavi (serve se dopo l'aggiornamento ruoti la master key, sezione E3): dalla cartella `data/`, `sudo cp -a keys backups/keys-prima-di-<versione>`. Contiene la master key: resta nella cartella dati, non copiarla altrove senza cifrarla.
+4. Annota il digest attuale: è la riga `image:` di `deploy/umbrel/michaelpiu-streamforge/docker-compose.yml` (Metodo A) o dell'ultimo `docker run` (Metodo B). Le versioni pubblicate sono elencate in [GHCR.md](GHCR.md).
 
 ## A. Installazione dal Community App Store: torna all'immagine precedente
 
@@ -93,6 +96,79 @@ Al riavvio tutte le sessioni vanno rifatte. Gli URL degli overlay tornano quelli
 ## D. Disinstallazione
 
 **Attenzione:** disinstallare l'app da Umbrel cancella la sua cartella dati, cioè eventi, overlay, chiavi e copie automatiche. Prima di disinstallare scarica un backup `.sfbak` e verifica di avere la recovery key: con questi due si reinstalla e si ripristina tutto, anche su un altro server.
+
+## E. Rollback dalla 0.3.0 alla 0.2.0
+
+Dalla 0.3.0 alla 0.2.0 il database cambia: 8 migrazioni additive (`automation/0003_priority_trace`, `automation/0004_versions_drafts_templates`, `automation/0005_points_ledger`, `community/0001_init`, `core/0010_module_settings`, `creator/0001_init`, `moderation/0001_init`, `soundboard/0001_init`). La 0.2.0 non parte su un database migrato. Chiavi, backup e migrazioni funzionano nella 0.3.0 con lo stesso codice della 0.2.0 (nessuna differenza rispetto al tag `v0.2.0` in `core/security`, `core/backup.ts`, `core/db/migrate.ts`, `modules/security`).
+
+**Come è provato.**
+- **«0.2.0 vera»**: `scripts/upgrade-check.mjs` con la 0.2.0 compilata dal tag. Gira in locale con processi (`upgrade-local.mjs`) e in umbrelOS containerizzato su amd64 e arm64 (`umbrel-update.yml`).
+- **«vitest»**: `apps/server/test/r2-rollback.test.ts`, con lo stesso codice di chiavi e backup riavviato sulla stessa cartella dati.
+
+### E1. Prima dell'aggiornamento
+
+I passi di «Prima di ogni aggiornamento», tutti e quattro: backup `.sfbak`, recovery key confermata, copia di `keys/`, digest.
+
+**Integrità del backup.** Il controllo completo del `.sfbak` avviene quando lo carichi in Sicurezza dati → Ripristino: decifratura, `PRAGMA integrity_check`, migrazioni conosciute. La sola intestazione è letta al caricamento; il resto prima di sostituire qualsiasi cosa. Il file in sé non è verificabile senza caricarlo.
+
+### E2. Rollback
+
+1. **Immagine Docker e versione precedente.** Rimetti la 0.2.0 (sezione A o tabella iniziale; digest `sha256:9822d740…5006`). La 0.2.0 si ferma con «Il database è stato aggiornato da una versione più recente» e non modifica il database migrato (0.2.0 vera: impronta del database identica prima e dopo).
+2. **Database e migrazioni.** Scegli una delle due strade.
+
+   **a. Copia pre-migration** (sezione B, strada manuale). Il database torna esattamente a prima dell'aggiornamento: stesse 10 migrazioni della 0.2.0, `integrity_check` ok, azioni, trigger, code, esecuzioni in attesa, globali, contatori e punti identici. Provato con la 0.2.0 vera.
+
+   **b. Copia pre-migration mancante o inutilizzabile.**
+   - Metti da parte i file `streamforge.db*`, lasciando `keys/` dov'è.
+   - Avvia la 0.2.0: parte su un database nuovo e riconosce la stessa master key.
+   - Accedi con la password dell'app.
+   - Vai in Sicurezza dati → Ripristino, carica il `.sfbak` di E1 e conferma con la password. È riconosciuto come «stessa installazione» e non chiede la recovery key.
+   - Il server si riavvia da solo e i dati sono quelli del backup.
+
+   Provato con la 0.2.0 vera e con vitest.
+3. **Ripristino del `.sfbak` dopo il rollback (facoltativo).** Anche dopo la strada **a** puoi caricare il `.sfbak` di E1. I dati tornano quelli del momento del backup, e quanto fatto dopo il rollback sparisce. Ciò che sostituisce resta in `backups/pre-restore-<data>/`. Provato con la 0.2.0 vera.
+4. **Cartella `keys/` e master key.**
+   - Se dopo l'aggiornamento **non** hai ruotato la master key, non toccare nulla.
+   - Se l'hai ruotata, vedi E3.
+5. **Configurazione cifrata** (token degli overlay, credenziali delle integrazioni): segue la master key. Con le chiavi giuste è leggibile così com'era prima dell'aggiornamento.
+6. **Controllo finale del servizio.**
+   - `/healthz` risponde `{"status":"ok"}`.
+   - Login riuscito.
+   - Sicurezza dati: stato «pronto», non «bloccato».
+   - Diagnostica: versione `0.2.0`.
+   - Overlay in OBS: gli URL sono quelli di prima.
+
+   I primi quattro punti sono provati con la 0.2.0 vera. Gli URL degli overlay sono provati con vitest.
+
+### E3. Master key o recovery key cambiate dopo l'aggiornamento
+
+| Cosa hai fatto sulla 0.3.0 | Dopo la strada **a** | Come recuperare | Provato |
+|---|---|---|---|
+| Niente sulle chiavi | pronto | — | 0.2.0 vera |
+| **Sostituito la recovery key** («Sostituisci») | pronto: stessa master key | in Sicurezza dati la recovery key risulta da rifare: generane una nuova | vitest |
+| **Ruotato la master key** («Ruota la master key»), con o senza nuova recovery key | **bloccato** («la master key non corrisponde»). La recovery key **non** sblocca: la sua busta è ormai per la chiave nuova | 1) app ferma; `keys/` attuale messa da parte; la copia di E1 (`backups/keys-prima-di-<versione>`) rimessa come `keys/`; avvio → pronto, segreti leggibili. 2) Senza quella copia: Ripristino del `.sfbak` di E1 con la **recovery key di allora** → pronto, stessa master key di prima, segreti leggibili | vitest |
+| Ruotato la master key, **senza** copia di `keys/` e **senza** recovery key nel backup | bloccato; il `.sfbak` risulta non ripristinabile | solo «Scarta i segreti»: gli URL degli overlay cambiano (vanno ricopiati in OBS), le integrazioni vanno ricollegate; eventi, overlay, azioni e account restano | vitest |
+
+### E4. Cosa si perde
+
+- **Tutto ciò che è stato fatto dopo l'aggiornamento non è nella copia pre-migration né nel backup precedente.** Le seguenti assenze sono provate con la 0.2.0 vera:
+  - versioni e bozze delle azioni, macro, template utente;
+  - moderazione (regole, livelli di fiducia, registro);
+  - registro dei punti, Community, Soundboard;
+  - Creator Tools;
+  - azioni importate o modificate.
+- **Per non perdere le automazioni create sulla 0.3.0**, prima del rollback esportale «per la 0.2.0» (Import / Export → Automazioni). Restano fuori, ed elencate, quelle che la 0.2.0 eseguirebbe in modo diverso; vedi CHANGELOG, R1. La 0.2.0 vera rifiuta per intero l'esportazione completa (versione 2) senza scrivere nulla, e importa quella per la 0.2.0 con le azioni identiche.
+- **Overlay creati sulla 0.3.0**: esportali come `.sf-overlay` e reimportali nella 0.2.0. Le funzioni M5 vanno perse, come dichiarato all'esportazione. Provato con la 0.2.0 vera.
+
+### E5. Non provato (da sapere)
+
+- **Cartella `data/files/`** (file letti e scritti dalle azioni):
+  - non è nel `.sfbak` (il backup contiene il solo database);
+  - il rollback non la tocca;
+  - nessun test la copre.
+- **Token di Twitch rinnovati sulla 0.3.0**: dopo la strada **a** torna il token di prima dell'aggiornamento, che Twitch potrebbe aver già invalidato. In quel caso ricollega Twitch. Non provato: nessun account Twitch reale nei test.
+- **Interfaccia di Umbrel per il ritorno alla versione precedente**: come in sezione A, verificata solo da `umbreld client`.
+- **Mac Pro reale**: nessuna prova. Le prove sono in umbrelOS containerizzato e in locale.
 
 ## Cosa NON fare
 

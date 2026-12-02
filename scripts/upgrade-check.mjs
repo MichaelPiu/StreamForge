@@ -29,17 +29,25 @@
 // 0.2.0 (solo azioni compatibili, conferma obbligatoria); in rolled-back la 0.2.0 rifiuta i file versione
 // 2 senza scrivere nulla e importa quello per la 0.2.0 con azioni identiche.
 //
+// R2 (D-60), recupero con il backup .sfbak scaricato dalla 0.2.0 prima dell'aggiornamento (in seed):
+//   sfbak-restore  sulla 0.2.0 dopo il rollback con la copia pre-migration: ripristino del .sfbak dalla
+//                  dashboard (API), riavvio nello stesso processo, dati identici a prima dell'aggiornamento,
+//                  le aggiunte fatte dopo (import della fase rolled-back) sparite, copia pre-restore presente.
+//   no-copy        copia pre-migration mancante: la 0.2.0 parte su un database vuoto (stessa cartella keys/),
+//                  si ripristina il .sfbak, dati identici a prima dell'aggiornamento.
+//
 // Usato da umbrel-update.yml (dentro umbrelOS, amd64 e arm64) e da upgrade-local.sh (processi locali).
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const [phase, stateFile] = process.argv.slice(2);
 const base = process.env.SF_BASE ?? 'http://127.0.0.1:3990';
 const password = process.env.SF_PASSWORD;
 const dbPath = process.env.SF_DB ?? '/data/streamforge.db';
-if (!password || !['seed', 'upgraded', 'restarted', 'rolled-back'].includes(phase) || !stateFile) {
-  console.error('Uso: SF_PASSWORD=… node upgrade-check.mjs seed|upgraded|restarted|rolled-back <file-stato>');
+if (!password || !['seed', 'upgraded', 'restarted', 'rolled-back', 'sfbak-restore', 'no-copy'].includes(phase) || !stateFile) {
+  console.error('Uso: SF_PASSWORD=… node upgrade-check.mjs seed|upgraded|restarted|rolled-back|sfbak-restore|no-copy <file-stato>');
   process.exit(2);
 }
 const ok = (m) => console.log(`✓ ${m}`);
@@ -63,10 +71,19 @@ for (let i = 0; ; i++) {
   if (i > 300) fail('server non pronto dopo 30 s');
   await sleep(100);
 }
-const res = await fetch(`${base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: process.env.SF_USERNAME ?? 'admin', password }) });
-if (res.status !== 200) fail(`login ${res.status}`);
-const cookie = res.headers.getSetCookie().find((c) => c.startsWith('sf_session=')).split(';')[0];
-const { csrfToken } = await res.json();
+let cookie;
+let csrfToken;
+async function signIn() {
+  const res = await fetch(`${base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: process.env.SF_USERNAME ?? 'admin', password }) });
+  if (res.status !== 200) return res.status;
+  cookie = res.headers.getSetCookie().find((c) => c.startsWith('sf_session=')).split(';')[0];
+  csrfToken = (await res.json()).csrfToken;
+  return 200;
+}
+{
+  const code = await signIn();
+  if (code !== 200) fail(`login ${code}`);
+}
 const api = async (method, path, body) => {
   const r = await fetch(`${base}${path}`, { method, headers: { cookie, 'x-csrf-token': csrfToken, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const text = await r.text();
@@ -147,7 +164,13 @@ if (phase === 'seed') {
   for (let i = 0; i < 3; i++) await must('POST', `/api/v1/automation/actions/${a.id}/run`, { args: { user: `Prima${i}` } });
   const queued = (await runsOf(a.id)).filter((r) => r.status === 'queued').map((r) => r.id);
   if (queued.length !== 3) fail(`attese 3 esecuzioni in coda, trovate ${queued.length}`);
+  // R2: backup .sfbak della 0.2.0 prima dell'aggiornamento (cifrato con la master key; nessuna chiave in chiaro).
+  const bk = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
+  if (bk.status !== 200) fail(`backup .sfbak: HTTP ${bk.status}`);
+  const sfbak = Buffer.from(await bk.arrayBuffer());
+  if (!sfbak.subarray(0, 5).equals(Buffer.from('SFBAK'))) fail('backup .sfbak: formato inatteso');
   const state = {
+    sfbak: sfbak.toString('base64'),
     queueId: q.id,
     a: a.id,
     b: b.id,
@@ -159,12 +182,47 @@ if (phase === 'seed') {
     migrationsBefore: migrations(),
   };
   writeFileSync(stateFile, JSON.stringify(state));
-  ok(`0.2.0: 2 azioni con trigger e rami annidati, coda in pausa con 3 esecuzioni in attesa, globale e contatore (${state.migrationsBefore.length} migrazioni)`);
+  ok(`0.2.0: 2 azioni con trigger e rami annidati, coda in pausa con 3 esecuzioni in attesa, globale e contatore (${state.migrationsBefore.length} migrazioni); backup .sfbak scaricato (${sfbak.length} byte)`);
   process.exit(0);
 }
 
 const st = JSON.parse(readFileSync(stateFile, 'utf8'));
 const save = () => writeFileSync(stateFile, JSON.stringify(st));
+/** R2: ripristino del .sfbak della seed dalla dashboard (API), poi dati identici a prima dell'aggiornamento. */
+async function restoreSfbak(label) {
+  const up = await fetch(`${base}/api/v1/backup/restore/upload`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/octet-stream' }, body: Buffer.from(st.sfbak, 'base64') });
+  const info = await up.json();
+  if (up.status !== 200 || !info.restorable || !info.sameInstallation || info.needsRecoveryKey) fail(`${label}: backup caricato ma non ripristinabile: HTTP ${up.status} ${JSON.stringify(info).slice(0, 300)}`);
+  ok(`${label}: .sfbak letto dalla 0.2.0 (stessa installazione, ripristinabile senza recovery key)`);
+  const ap = await api('POST', '/api/v1/backup/restore/apply', { password });
+  if (ap.status !== 200 || !ap.body?.restartRequired) fail(`${label}: applicazione del ripristino: HTTP ${ap.status}`);
+  // Riavvio nello stesso processo; le sessioni precedenti non valgono più.
+  await sleep(1500);
+  if (!(await until(async () => {
+    try {
+      return (await signIn()) === 200;
+    } catch {
+      return false;
+    }
+  }, 60_000))) fail(`${label}: il server non torna disponibile dopo il ripristino`);
+  const backups = readdirSync(join(dirname(dbPath), 'backups'));
+  if (!backups.some((f) => f.startsWith('pre-restore-'))) fail(`${label}: nessuna copia pre-restore`);
+  if (stable(migrations()) !== stable(st.migrationsBefore)) fail(`${label}: migrazioni dopo il ripristino: ${migrations().join(', ')}`);
+  if (integrity() !== 'ok') fail(`${label}: integrity_check fallito`);
+  await sameAsBefore(label);
+  const ids = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
+  if (stable(ids) !== stable(st.actionIds)) fail(`${label}: elenco delle azioni diverso da prima dell'aggiornamento (${ids.length} invece di ${st.actionIds.length})`);
+  if ((await globalValue('agg_g')) !== 'v1' || (await counterValue('agg_c')) !== 7) fail(`${label}: globale o contatore diversi`);
+  if (!(await queueOf(st.queueId))?.paused || (await runsOf(st.a)).filter((r) => r.status === 'queued').length !== 3) fail(`${label}: coda o esecuzioni in attesa diverse`);
+  const points = (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort();
+  if (stable(points) !== stable(st.points)) fail(`${label}: punti diversi`);
+  const diag = await must('GET', '/api/v1/system/diagnostics');
+  // Immagine: 0.2.0; build locale di upgrade-local.mjs: 0.2.0-dev.
+  if (!/^0\.2\.0(-dev)?$/.test(diag.version)) fail(`${label}: versione ${diag.version}`);
+  if (!(await fetch(`${base}/healthz`)).ok) fail(`${label}: /healthz`);
+  ok(`${label}: dati identici a prima dell'aggiornamento (azioni, trigger, coda e 3 esecuzioni in attesa, globale, contatore, punti, migrazioni), integrità ok, versione ${diag.version}, copia pre-restore presente`);
+}
+
 async function sameAsBefore(label) {
   for (const id of [st.a, st.b]) if (core(await action(id)) !== st.snapshot[id]) fail(`${label}: azione ${id} diversa da prima dell'aggiornamento`);
   ok(`${label}: azioni, sub-action annidate e trigger identici a prima dell'aggiornamento`);
@@ -384,6 +442,18 @@ if (phase === 'upgraded') {
   const od = (await must('GET', `/api/v1/studio/overlays/${st.m5.overlay}`)).doc;
   if (!od.layers.some((l) => l.keyframes?.length) || !od.layers.some((l) => l.widget?.type === 'top-supporters')) fail('fotogrammi chiave o widget M5 persi al riavvio');
   ok('dopo il riavvio: Creator acceso, obiettivo (valore, traguardo, epoca), profilo, Now Playing e overlay con funzioni M5 presenti');
+} else if (phase === 'sfbak-restore') {
+  // R2.1: dopo il rollback con la copia pre-migration, ripristino del .sfbak fatto prima dell'aggiornamento.
+  const before = (await must('GET', '/api/v1/automation/actions')).length;
+  if (before <= st.actionIds.length) fail('attese le azioni importate nella fase rolled-back');
+  await restoreSfbak('ripristino .sfbak dopo il rollback');
+  ok(`atteso: le ${before - st.actionIds.length} azioni importate dopo il rollback non ci sono più (il backup è precedente)`);
+} else if (phase === 'no-copy') {
+  // R2.3: senza copia pre-migration. La 0.2.0 parte su un database vuoto (stessa cartella keys/).
+  const fresh = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id);
+  if (st.actionIds.some((id) => fresh.includes(id))) fail('il database non è vuoto: la prova richiede un database nuovo');
+  ok(`0.2.0 avviata su un database nuovo (copia pre-migration non usata), ${migrations().length} migrazioni della 0.2.0`);
+  await restoreSfbak('senza copia pre-migration, ripristino .sfbak');
 } else {
   // Rollback alla 0.2.0 con la copia pre-migration.
   const m = migrations();

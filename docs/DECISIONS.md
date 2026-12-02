@@ -562,3 +562,19 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 - **Dashboard:** prima dell'esportazione mostra l'elenco con i motivi. Scelte: «Esporta completo (solo 0.3.0)», «Esporta per 0.2.0 (N di M azioni)», «Annulla». «Esportate» appare solo dopo il download.
 - **Audit:** `automation.exported` con target, versione e conteggi, senza contenuti.
 - **Fuori da R1, invariato e documentato nelle note di rilascio:** le azioni già nel database aggiornato con moderazione senza piattaforma agiscono sulla piattaforma dell'evento (M3).
+
+### D-60 — R2: rollback 0.3.0 → 0.2.0 e recupero (2026-12-02)
+- **Regola:** un caso di rollback è documentato come supportato solo se un test lo prova. La prova è la 0.2.0 vera (`upgrade-check.mjs`: in locale e in umbrelOS containerizzato su amd64 e arm64) oppure vitest (`r2-rollback.test.ts`). Vitest basta per chiavi e backup perché quel codice è identico al tag `v0.2.0`.
+- **Provati con la 0.2.0 vera:**
+  - copia pre-migration;
+  - ripristino del `.sfbak` di prima dell'aggiornamento dopo il rollback;
+  - copia pre-migration mancante: database nuovo con la stessa `keys/`, poi il `.sfbak`.
+- **Provati con vitest:**
+  - master key ruotata dopo l'aggiornamento: dopo la copia pre-migration la cifratura resta bloccata (mismatch) e la recovery key non la sblocca. Si recupera con la copia di `keys/` oppure con il `.sfbak` e la recovery key di allora. Senza nessuna delle due resta solo lo scarto dei segreti;
+  - recovery key sostituita: il rollback funziona e la recovery key va rigenerata.
+- **Procedura:** nella checklist «Prima di ogni aggiornamento» entra la copia di `keys/` (ROLLBACK.md).
+- **Non provati e dichiarati tali:**
+  - `data/files/`, che non è nel `.sfbak`;
+  - token di Twitch rinnovati;
+  - interfaccia di Umbrel;
+  - Mac Pro reale.
