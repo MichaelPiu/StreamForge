@@ -66,6 +66,26 @@ Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansi
 - **YouTube** (modulo spento di default): chat delle live, Super Chat e abbonamenti, eliminazione, timeout, ban e revoca, con il progetto Google Cloud dell'utente e un budget di quota giornaliero. Provato solo con un server simulato.
 - **Kick:** valutato e non incluso (serve un URL pubblico per i webhook).
 
+### M4 — Community e Soundboard
+- **Registro dei punti** (nel core): ogni variazione di saldo è una riga in sola aggiunta, con chiave di idempotenza; il saldo della 0.2.0 resta e si aggiorna nella stessa transazione. Correzioni con storno, azzeramento registrato, verifica `SUM = saldo`. **Corretto un difetto preesistente:** il costo di un comando poteva essere addebitato due volte se l'evento di chat veniva riconsegnato.
+- **Community** (modulo spento di default): punti ed XP dalla chat con regole anti-farming, livelli, badge, quest giornaliere, settimanali e su date, streak, Loyalty Shop (stock, limiti, rimborso se l'evasione fallisce), classifiche, giveaway e sondaggi, giochi con soli punti virtuali (dadi e roulette, spenti di default). I punti non hanno valore monetario e non si convertono in nulla.
+- **Soundboard** (modulo spento di default): pacchetti importabili, dissolvenze, politiche di sovrapposizione, kill switch, `!sound` e `!soundpack`; soundboard web per gli spettatori con token temporanei e revocabili, **disattivata** finché non si configura un URL pubblico.
+- **Non inclusi** (restano nel backlog): quiz e trivia, sfide, battaglie di squadra, audio ducking, pacchetti audio aggiuntivi.
+
+### M5 — Overlay e Creator Tools
+- **Creator Tools** (modulo spento di default): Goal Studio (follower, abbonamenti e regali, bits, donazioni in una valuta, punti virtuali, personalizzato; periodi, traguardi, conteggio incrementale e idempotente), top supporter con pesi e valute separate (conservazione 90 giorni, cancellazione automatica e manuale; classifiche lunghe calcolate solo se un overlay le mostra), Now Playing dalla dashboard, da un'automazione o dall'API esterna, profilo del creator.
+- **Overlay Studio:** fotogrammi chiave nella timeline, numeri animati, `glass-reflection`, widget «Top supporter» e «Social link», quattro template nuovi (41 in tutto). Il Browser Source è più leggero (circa 64 kB invece di 106 kB).
+- **Compatibilità con la 0.2.0:** un pacchetto `.sf-overlay` con funzioni che la 0.2.0 non conosce si esporta solo dopo una conferma che elenca le perdite; il manifest le dichiara.
+- **Shim StreamElements:** pulsanti dei campi, «Salta alert», `bot:counter` in sola lettura.
+- **Corretto un difetto della 0.2.0:** i widget personalizzati già caricati non ricevevano gli aggiornamenti dello stato.
+- **Non inclusi:** contest e pagina mance.
+
+### Limiti noti prima della release (audit del 2026-12-02, [RELEASE_0.3.0_READINESS.md](docs/RELEASE_0.3.0_READINESS.md))
+- **Esportazione delle automazioni verso la 0.2.0 (R1, aperta):** un file con macro o con sub-action e trigger nuovi viene rifiutato per intero dalla 0.2.0; priorità, cooldown e la piattaforma di timeout, ban ed eliminazione dei messaggi andrebbero persi senza avviso. Proposta in [RELEASE_0.3.0_R1_R2_PROPOSAL.md](docs/RELEASE_0.3.0_R1_R2_PROPOSAL.md).
+- **Tornare alla 0.2.0** riporta i dati al momento dell'aggiornamento (R2: procedura da completare in ROLLBACK.md).
+- **Comportamento cambiato:** timeout, ban ed eliminazione dei messaggi delle automazioni agiscono sulla piattaforma dell'evento (predefinito «Quella dell'evento»); nella 0.2.0 andavano sempre a Twitch.
+- **Non verificato con servizi reali:** Twitch, YouTube, OBS, programma musicale, widget StreamElements, umbrelOS sul Mac Pro. Verificato con eventi simulati, Chromium e umbrelOS in container.
+
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 
 Immagine pubblica `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, costruita dal commit `6c55b1a` (tag `v0.2.0`). Community App Store aggiornato. Aggiornamento dalla 0.1.0 e rollback verificati in umbrelOS containerizzato su amd64 e arm64. **Non** verificati: Umbrel reale, OBS Studio, Twitch e OBS WebSocket reali ([report](docs/RELEASE_MILESTONE_REPORT.md)).
