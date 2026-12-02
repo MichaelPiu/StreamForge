@@ -6,6 +6,7 @@ import { enterFrames, exitFrames, loopFrames } from '../../../packages/overlay-r
 import { fillText, SAMPLE_EVENTS, SAMPLE_STATE } from '../../../packages/overlay-runtime/src/doc.ts';
 import { cleanDoc } from '../src/modules/overlays/doc-validate.ts';
 import { readZip, writeZip } from '../src/core/zip.ts';
+import { FILE_CSP, isDocumentMime } from '../src/modules/overlays/studio.ts';
 import { RawOverlayClient, type Session, type TestServer, call, cleanup, login, startServer, testEvent } from './helpers.ts';
 
 let s: TestServer;
@@ -227,6 +228,70 @@ describe('overlay dello studio', () => {
     expect((await fetch(`${s.base}/overlay/pkg/${'x'.repeat(43)}/${pid}/app.js`)).status).toBe(404);
     await call(s.base, sess, 'POST', `/api/v1/studio/packages/${pid}/review`, { status: 'rejected', grantedHosts: [] });
     expect((await call(s.base, sess, 'POST', `/api/v1/studio/packages/${pid}/install`)).status).toBe(409);
+  });
+
+  it('file serviti: stessa CSP isolata per ogni tipo; le pagine HTML dei pacchetti solo dentro il frame', async () => {
+    const zip = writeZip([
+      { path: 'w/index.html', data: Buffer.from('<div id="w">widget</div><script src="app.js"></script>') },
+      { path: 'w/altra.html', data: Buffer.from('<p>seconda pagina</p><script src="app.js"></script>') },
+      { path: 'w/app.js', data: Buffer.from('document.getElementById("w").dataset.ok=1') },
+      { path: 'w/s.css', data: Buffer.from('#w{color:red}') },
+      { path: 'w/a.png', data: PNG },
+    ]);
+    const r = await upload('/api/v1/studio/import?name=w.zip', zip);
+    const pid = r.body.packageId as string;
+    const review = (await call<{ reviewToken: string }>(s.base, sess, 'GET', `/api/v1/studio/packages/${pid}`)).body.reviewToken;
+    const isolated = (res: Response) => {
+      const csp = res.headers.get('content-security-policy') ?? '';
+      expect(csp).toMatch(/(^|;\s*)sandbox(\s*;|$)/);
+      expect(csp).not.toContain('allow-scripts');
+      expect(csp).toContain("default-src 'none'");
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    };
+    const check = async (tok: string) => {
+      for (const f of ['index.html', 'altra.html', 'INDEX.HTML', 'index.html?x=1', 'index.html%00']) expect((await fetch(`${s.base}/overlay/pkg/${tok}/${pid}/${f}`)).status, f).toBe(404);
+      for (const f of ['app.js', 's.css', 'a.png']) {
+        const res = await fetch(`${s.base}/overlay/pkg/${tok}/${pid}/${f}`);
+        expect(res.status, f).toBe(200);
+        expect(res.headers.get('content-type') ?? '').not.toContain('html');
+        isolated(res);
+      }
+    };
+    await check(review);
+    // Anteprima nella dashboard: frame isolato con il file iniziale incorporato.
+    const prev = await fetch(`${s.base}/overlay/review/${review}`);
+    expect(prev.status).toBe(200);
+    expect(prev.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
+    expect(prev.headers.get('content-security-policy')).toContain("frame-src 'none'");
+    expect(await prev.text()).toContain('<div id="w">widget</div>');
+
+    await call(s.base, sess, 'POST', `/api/v1/studio/packages/${pid}/review`, { status: 'approved', grantedHosts: [] });
+    const inst = await call<{ overlays: string[] }>(s.base, sess, 'POST', `/api/v1/studio/packages/${pid}/install`);
+    const o = (await call<OverlayDto[]>(s.base, sess, 'GET', '/api/v1/overlays')).body.find((x) => x.id === inst.body.overlays[0])!;
+    const tok = tokenOf(o.url!);
+    await check(tok);
+    // Browser Source (OBS): il frame isolato funziona, con gli script del pacchetto dalla base dei file.
+    const doc = (await call<{ doc: OverlayDoc }>(s.base, sess, 'GET', `/api/v1/studio/overlays/${o.id}`)).body.doc;
+    const frame = await fetch(`${s.base}/overlay/custom/${tok}/${doc.layers[0]!.id}`);
+    expect(frame.status).toBe(200);
+    const fcsp = frame.headers.get('content-security-policy')!;
+    expect(fcsp).toContain('sandbox allow-scripts');
+    expect(fcsp).not.toContain('allow-same-origin');
+    expect(fcsp).toContain("connect-src 'none'");
+    const html = await frame.text();
+    expect(html).toContain('<div id="w">widget</div>');
+    expect(html).toContain(`/overlay/pkg/${tok}/${pid}/`);
+
+    // Risorse della libreria (anteprima dashboard e media per OBS): stessa politica.
+    const png = (await upload('/api/v1/studio/assets?name=csp.png', PNG)).body.asset as { id: string };
+    isolated(await fetch(`${s.base}/overlay/media/${tok}/${png.id}`));
+    isolated(await fetch(`${s.base}/api/v1/studio/assets/${png.id}/raw`, { headers: { cookie: sess.cookie } }));
+  });
+
+  it('tipi che il browser aprirebbe come documento', () => {
+    for (const m of ['text/html', 'TEXT/HTML; charset=utf-8', 'application/xhtml+xml', 'text/xml', 'application/xml']) expect(isDocumentMime(m), m).toBe(true);
+    for (const m of ['text/javascript', 'text/css', 'image/svg+xml', 'image/png', 'application/json', 'text/plain']) expect(isDocumentMime(m), m).toBe(false);
+    expect(FILE_CSP).toMatch(/sandbox$/);
   });
 
   it('file singoli: immagini nella libreria, SVG sanificato, tipi sconosciuti rifiutati', async () => {

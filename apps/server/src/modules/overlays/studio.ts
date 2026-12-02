@@ -23,6 +23,14 @@ interface Access {
 
 const PREVIEW_TTL_MS = 30 * 60_000;
 
+/** CSP di ogni file servito (risorse, file dei pacchetti, media): nessuno script, origine opaca. */
+export const FILE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+/** Tipi che il browser aprirebbe come documento con script. */
+export function isDocumentMime(mime: string): boolean {
+  const m = mime.toLowerCase().split(';')[0]!.trim();
+  return m === 'text/html' || m === 'application/xhtml+xml' || m === 'text/xml' || m === 'application/xml';
+}
+
 export interface StudioDeps {
   store: StudioStore;
   service: OverlayService;
@@ -191,8 +199,9 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
   const sendAsset = (req: FastifyRequest, reply: FastifyReply, a: { mime: string; data: Buffer; sha256: string }, cors = false) => {
     const etag = `"${a.sha256.slice(0, 32)}"`;
     reply.header('ETag', etag).header('Cache-Control', 'private, max-age=86400').header('X-Content-Type-Options', 'nosniff').header('Cross-Origin-Resource-Policy', 'cross-origin');
-    // Anche se un file venisse aperto direttamente, non esegue nulla nel contesto del server.
-    if (!a.mime.startsWith('text/html') && !a.mime.includes('javascript')) reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    // Stessa politica per ogni file servito, di qualunque tipo: aperto direttamente non esegue nulla
+    // nel contesto del server (origine opaca). Come risorsa di un frame la CSP non si applica.
+    reply.header('Content-Security-Policy', FILE_CSP);
     if (cors) reply.header('Access-Control-Allow-Origin', '*');
     if (req.headers['if-none-match'] === etag) return reply.code(304).send();
     return reply.type(a.mime).send(a.data);
@@ -262,7 +271,9 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
       const p = a ? store.pkg(pkg) : null;
       if (!a || !p || path.includes('..') || (p.status !== 'approved' && !(a.review && a.packageId === pkg))) throw new HttpError(404, 'not_found', 'File non trovato');
       const f = store.packageFile(pkg, path);
-      if (!f) throw new HttpError(404, 'not_found', 'File non trovato');
+      // Le pagine HTML dei pacchetti si mostrano solo dentro il frame isolato (/overlay/custom, /overlay/review):
+      // il frame ne incorpora il file iniziale e non può aprire altri documenti (frame-src 'none').
+      if (!f || isDocumentMime(f.mime)) throw new HttpError(404, 'not_found', 'File non trovato');
       return sendAsset(req, reply, f, true);
     });
     app.get('/overlay/custom/:token/:layer', { schema: { params: Type.Object({ token: Type.String({ maxLength: 120 }), layer: Type.String({ maxLength: 40 }) }) } }, async (req, reply) => {
