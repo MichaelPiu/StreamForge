@@ -139,24 +139,26 @@ async function engine(autocheckpoint) {
   }
   // Stato per gli overlay:
   //  - full: tutto dal database (primo calcolo, dopo una cancellazione o un cambio di impostazioni);
-  //  - live: dopo un evento di supporto (classifica della live in memoria; le lunghe restano in cache ≤ 60 s);
+  //  - live: dopo un evento di supporto (classifica della live in memoria; le lunghe restano in cache ≤ 10 s, D-57);
   //  - cached: nessun cambiamento.
+  // Tutti i periodi richiesti, come con overlay che mostrano le classifiche a 7 giorni, 30 giorni e totale.
+  const ALL = ['stream', 'week', 'month', 'all'];
   const stateFull = [];
   const stateLive = [];
   const stateCached = [];
   for (let i = 0; i < 100; i++) {
     svc.invalidateSupporters();
     let s0 = performance.now();
-    svc.overlayState();
+    svc.overlayState(ALL);
     stateFull.push(performance.now() - s0);
     svc.markSupportersDirty();
     s0 = performance.now();
-    svc.overlayState();
+    svc.overlayState(ALL);
     stateLive.push(performance.now() - s0);
   }
   for (let i = 0; i < 100; i++) {
     const s0 = performance.now();
-    svc.overlayState();
+    svc.overlayState(ALL);
     stateCached.push(performance.now() - s0);
   }
   const walBytes = (() => {

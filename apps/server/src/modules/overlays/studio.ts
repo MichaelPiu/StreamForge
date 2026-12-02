@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Type } from 'typebox';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { v020Losses, type Layer, type OverlayDoc, type OverlayMode, type OverlayServerMessage, type OverlayState } from '@streamforge/shared';
+import { v020Losses, type Layer, type OverlayDoc, type OverlayMode, type OverlayServerMessage, type OverlayState, type SupporterPeriod } from '@streamforge/shared';
 import { buildTemplate, templateList } from '@streamforge/overlay-runtime/templates';
 import { buildFrameHtml, frameCsp } from '@streamforge/overlay-runtime/custom-frame';
 import type { AppContext } from '../../app-context.ts';
@@ -30,7 +30,7 @@ export interface StudioDeps {
   effectsConfig: () => OverlayServerMessage | null;
   mixer: () => OverlayState['mixer'];
   /** Stato del modulo Creator (M5), se attivo. */
-  creator?: () => OverlayState['creator'] | null;
+  creator?: (need: SupporterPeriod[]) => OverlayState['creator'] | null;
 }
 
 function walk(ls: Layer[], fn: (l: Layer) => void) {
@@ -64,7 +64,32 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
   };
 
   // --- Stato per i widget --------------------------------------------------------
-  const computeState = (): OverlayState => {
+  /** D-57: periodi della classifica supporter mostrati da ciascun overlay, per revisione del documento. */
+  const periodsCache = new Map<string, { revision: number; periods: SupporterPeriod[] }>();
+  const supporterPeriods = (overlayIds: string[]): SupporterPeriod[] => {
+    const out = new Set<SupporterPeriod>();
+    if (periodsCache.size > 256) periodsCache.clear(); // overlay eliminati: la cache non cresce senza limite
+    for (const id of overlayIds) {
+      const rev = store.revisionOf(id);
+      let c = periodsCache.get(id);
+      if (!c || c.revision !== rev) {
+        const found = new Set<SupporterPeriod>();
+        const walk = (ls: Layer[]) => {
+          for (const l of ls) {
+            if (l.widget?.type === 'top-supporters') found.add(l.widget.period ?? 'stream');
+            if (l.children?.length) walk(l.children);
+          }
+        };
+        walk(store.docInfo(id)?.doc?.layers ?? []);
+        c = { revision: rev, periods: [...found] };
+        periodsCache.set(id, c);
+      }
+      for (const p of c.periods) out.add(p);
+    }
+    return [...out];
+  };
+  /** `overlayIds`: overlay che riceveranno questo stato (i loro widget decidono quali classifiche servono). */
+  const computeState = (overlayIds: string[]): OverlayState => {
     const db = ctx.db;
     const lastOnline = db.get<{ t: string | null }>("SELECT MAX(occurred_at) AS t FROM events WHERE type = 'stream_online' AND is_test = 0")?.t;
     const since = lastOnline ?? new Date(Date.now() - 24 * 3600_000).toISOString();
@@ -101,7 +126,7 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
       leaderboard = [];
       vars = {};
     }
-    const creator = d.creator?.() ?? null;
+    const creator = d.creator?.(supporterPeriods(overlayIds)) ?? null;
     if (creator) {
       // Le variabili rendono i dati Creator disponibili anche ai widget e ai testi esistenti ({{var.creator.name}}).
       const np = creator.nowPlaying;
@@ -127,7 +152,8 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
     const info = store.docInfo(overlayId);
     const mode: OverlayMode = info?.mode ?? 'events';
     if (mode === 'events') return [];
-    const state = computeState();
+    // Le classifiche richieste da tutti gli overlay connessi: lo stato resta lo stesso per tutti (cache condivisa).
+    const state = computeState([...new Set([overlayId, ...gateway.connectedOverlayIds()])]);
     const eff = mode === 'effects' ? d.effectsConfig() : null;
     const msg: OverlayServerMessage = { type: 'config', mode, doc: info?.doc ?? null, state, ...(eff && eff.type === 'config' && eff.effects ? { effects: eff.effects } : {}) };
     return [msg];
@@ -141,13 +167,15 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
       stateTimer = null;
       const ids = gateway.connectedOverlayIds().filter((id) => store.modeOf(id) !== 'events');
       if (!ids.length) return;
-      const state = computeState();
+      const state = computeState(ids);
       for (const id of ids) gateway.sendTo(id, { type: 'state', state });
     }, 400);
     stateTimer.unref();
   };
 
   const pushDoc = (overlayId: string) => {
+    // Nessun Browser Source collegato: niente da inviare e nessuno stato da calcolare (D-57).
+    if (!gateway.connectedOverlayIds().includes(overlayId)) return;
     for (const m of configFor(overlayId)) gateway.sendTo(overlayId, m);
   };
 

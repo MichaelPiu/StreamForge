@@ -47,14 +47,23 @@ export interface CreatorPorts {
   notify(topic: 'goal' | 'supporters' | 'now_playing' | 'profile' | 'settings', id?: string): void;
   /** Lo stato degli overlay va ricalcolato (debounce dello Studio). */
   refreshOverlays(): void;
+  /** Compito singolo nello Scheduler unico (D-57: aggiornamento rinviato di una classifica). Assente negli script di misura. */
+  later?(delayMs: number, fn: () => void): void;
   now(): number;
 }
 
 /** Catene di eventi Creator → azione → Creator oltre questo limite vengono interrotte. */
 export const MAX_CREATOR_CHAIN = 16;
 const SEEN_RETENTION_MS = 8 * 86400_000;
-/** Le classifiche a 7 giorni, 30 giorni e totale negli overlay si aggiornano al massimo una volta al minuto. */
-export const LONG_SUPPORTERS_MS = 60_000;
+/**
+ * D-57: una classifica i cui dati sono cambiati si ricalcola per gli overlay al massimo una volta ogni 10 s
+ * per periodo (protezione contro query ripetute durante le raffiche); il valore aggiornato arriva comunque,
+ * con un unico compito rinviato nello Scheduler. Cancellazioni e cambi d'impostazioni valgono subito.
+ */
+export const RANKING_MIN_GAP_MS = 10_000;
+/** Righe tenute in cache per periodo: quelle che mostrano il widget, la sotto-azione e la dashboard (≤ 10). */
+export const RANKING_SIZE = 10;
+const LONG_PERIODS = ['week', 'month', 'all'] as const;
 
 /** Quanto vale un evento per una metrica (0 = non conta). */
 export function contribution(metric: GoalMetric, e: Pick<StreamEvent, 'type' | 'amount' | 'data'>, currency: string | null): number {
@@ -88,8 +97,16 @@ export class CreatorService {
   private supportersCache: CreatorOverlayState['supporters'] = [];
   /** Classifica della live corrente in memoria (solo gli utenti di questa live), aggiornata per evento. */
   private streamTotals: Map<string, Omit<SupporterDto, 'score'>> | null = null;
-  /** Classifiche lunghe (7 giorni, 30 giorni, tutto): ricalcolate in SQL al massimo una volta al minuto. */
-  private longCache: { at: number; lists: CreatorOverlayState['supporters'] } = { at: 0, lists: [] };
+  /**
+   * D-57: classifiche calcolate in SQL solo su richiesta (un overlay connesso che le mostra, la sotto-azione,
+   * la dashboard) e condivise fra tutti tramite questa cache. Una voce vale finché non cambiano i dati
+   * (`rankVersion`) e l'inizio del periodo (`from`, ora UTC del bucket).
+   */
+  private rankings = new Map<SupporterPeriod, { version: number; from: string; at: number; list: SupporterDto[] }>();
+  private rankVersion = 0;
+  private rankRefreshPending = false;
+  /** Classifiche lunghe chieste dall'ultima lettura degli overlay (cambia → si ricalcola lo stato). */
+  private longNeedKey = '';
 
   constructor(store: CreatorStore, ports: CreatorPorts) {
     this.store = store;
@@ -360,6 +377,7 @@ export class CreatorService {
     if (changed) this.p.notify('goal');
     if (support) {
       this.supportersDirty = true;
+      this.rankVersion++;
       this.p.notify('supporters');
     }
     if (changed || support) this.p.refreshOverlays();
@@ -453,9 +471,41 @@ export class CreatorService {
     return b > retention ? b : retention;
   }
 
+  /** Dashboard, API e sotto-azione: dati sempre aggiornati; senza cambiamenti nessuna nuova query (D-57). */
   topSupporters(period: SupporterPeriod, limit = 10): SupporterDto[] {
+    return this.ranking(period, limit, false).list;
+  }
+
+  /**
+   * Classifica di un periodo dalla cache condivisa. Oltre `RANKING_SIZE` righe la query è diretta. Con
+   * `allowStale` (solo overlay) una voce cambiata da meno di `RANKING_MIN_GAP_MS` resta in uso e si
+   * programma un solo aggiornamento al termine dell'intervallo.
+   */
+  private ranking(period: SupporterPeriod, limit: number, allowStale: boolean): { list: SupporterDto[]; stale: boolean } {
     const set = this.settings().supporters;
-    return this.store.topSupporters(this.fromBucket(period), set.currency.toUpperCase(), set.weights, limit);
+    const now = this.p.now();
+    const from = this.fromBucket(period, now);
+    const query = (n: number) => this.store.topSupporters(from, set.currency.toUpperCase(), set.weights, n);
+    if (limit > RANKING_SIZE) return { list: query(limit), stale: false };
+    const e = this.rankings.get(period);
+    if (e && e.version === this.rankVersion && e.from === from) return { list: e.list.slice(0, limit), stale: false };
+    if (allowStale && e && now - e.at < RANKING_MIN_GAP_MS) {
+      this.refreshLater(e.at + RANKING_MIN_GAP_MS - now);
+      return { list: e.list.slice(0, limit), stale: true };
+    }
+    const list = query(RANKING_SIZE);
+    this.rankings.set(period, { version: this.rankVersion, from, at: now, list });
+    return { list: list.slice(0, limit), stale: false };
+  }
+
+  private refreshLater(delayMs: number): void {
+    if (this.rankRefreshPending || !this.p.later) return;
+    this.rankRefreshPending = true;
+    this.p.later(Math.max(1, delayMs), () => {
+      this.rankRefreshPending = false;
+      this.supportersDirty = true;
+      this.p.refreshOverlays();
+    });
   }
 
   /** Cancellazione automatica: i bucket più vecchi della conservazione configurata. */
@@ -481,7 +531,8 @@ export class CreatorService {
   invalidateSupporters(): void {
     this.supportersDirty = true;
     this.streamTotals = null;
-    this.longCache = { at: 0, lists: [] };
+    this.rankVersion++;
+    this.rankings.clear();
   }
 
   // --- Now Playing --------------------------------------------------------------------
@@ -494,8 +545,18 @@ export class CreatorService {
   }
 
   // --- Stato per gli overlay ----------------------------------------------------------
-  /** Letto a ogni aggiornamento degli overlay: in memoria; i supporter si ricalcolano solo se cambiati. */
-  overlayState(): CreatorOverlayState {
+  /**
+   * Letto a ogni aggiornamento degli overlay: in memoria; i supporter si ricalcolano solo se cambiati.
+   * `need`: periodi mostrati dagli overlay connessi (D-57). La classifica della live è sempre presente
+   * (in memoria); quelle lunghe solo se richieste, altrimenti nessuna query.
+   */
+  overlayState(need: readonly SupporterPeriod[] = []): CreatorOverlayState {
+    const longs = LONG_PERIODS.filter((p) => need.includes(p));
+    const key = longs.join(',');
+    if (key !== this.longNeedKey) {
+      this.longNeedKey = key;
+      this.supportersDirty = true;
+    }
     if (this.supportersDirty) {
       this.supportersDirty = false;
       const set = this.settings().supporters;
@@ -510,10 +571,12 @@ export class CreatorService {
         .sort((a, b) => b.score - a.score || a.displayName.localeCompare(b.displayName))
         .slice(0, 10)
         .map(({ displayName, score }) => ({ displayName, score }));
-      if (now - this.longCache.at >= LONG_SUPPORTERS_MS || !this.longCache.lists.length) {
-        this.longCache = { at: now, lists: (['week', 'month', 'all'] as const).map((period) => ({ period, list: this.topSupporters(period, 10).map((x) => ({ displayName: x.displayName, score: x.score })) })) };
-      } else this.supportersDirty = true; // le classifiche lunghe restano da aggiornare alla prossima occasione
-      this.supportersCache = [{ period: 'stream', list: stream }, ...this.longCache.lists];
+      const lists = longs.map((period) => {
+        const r = this.ranking(period, RANKING_SIZE, true);
+        if (r.stale) this.supportersDirty = true; // da aggiornare alla prossima lettura (o al compito rinviato)
+        return { period, list: r.list.map((x) => ({ displayName: x.displayName, score: x.score })) };
+      });
+      this.supportersCache = [{ period: 'stream', list: stream }, ...lists];
     }
     return {
       goals: this.store

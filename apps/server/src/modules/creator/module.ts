@@ -162,6 +162,8 @@ export function creatorModule(ctx: AppContext, deps: { automation: AutomationMod
     },
     notify: (topic, id) => ctx.adminHub.broadcast({ type: 'creator', topic, ...(id ? { id } : {}) }),
     refreshOverlays: () => deps.overlays.refreshState(),
+    // D-57: un solo compito rinviato alla volta, tolto con gli altri allo spegnimento del modulo.
+    later: (ms, fn) => void ctx.scheduler.after(OWNER, 'supporters-refresh', ms, fn),
     now: () => Date.now(),
   });
 
@@ -371,7 +373,7 @@ export function creatorModule(ctx: AppContext, deps: { automation: AutomationMod
       }
     },
     start() {
-      deps.overlays.setCreatorHook(() => service.overlayState());
+      deps.overlays.setCreatorHook((need) => service.overlayState(need));
       ledger.onPosted = (entry) => queueMicrotask(() => {
         // Il movimento potrebbe appartenere a una transazione poi annullata: si conta solo se esiste.
         if (ctx.db.get('SELECT 1 AS x FROM points_ledger WHERE id = ?', [entry.id])) service.onLedger(entry);

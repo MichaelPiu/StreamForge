@@ -1,6 +1,6 @@
 import { Type } from 'typebox';
 import type { FastifyRequest } from 'fastify';
-import type { OverlayDto, OverlayPayload, OverlayServerMessage, OverlayState } from '@streamforge/shared';
+import type { OverlayDto, OverlayPayload, OverlayServerMessage, OverlayState, SupporterPeriod } from '@streamforge/shared';
 import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
@@ -30,7 +30,8 @@ export interface OverlaysModule extends AppModule {
   setEffectsHooks(h: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void }): void;
   sendConfig(overlayId: string): void;
   /** Modulo Creator (M5): fornisce il suo stato agli overlay; null quando si ferma. */
-  setCreatorHook(h: (() => OverlayState['creator'] | null) | null): void;
+  /** `need`: periodi della classifica supporter mostrati dagli overlay connessi (D-57). */
+  setCreatorHook(h: ((need: SupporterPeriod[]) => OverlayState['creator'] | null) | null): void;
   /** Ricalcola e invia lo stato agli overlay collegati (con il raggruppamento dello Studio). */
   refreshState(): void;
 }
@@ -40,8 +41,8 @@ export function overlaysModule(ctx: AppContext): OverlaysModule {
   const gateway = new OverlayGateway(service, ctx.log, ctx.scheduler);
   const studio = new StudioStore(ctx.db);
   let effectsHooks: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void } = { config: () => null, mixer: () => undefined, onAck: () => {} };
-  let creatorHook: (() => OverlayState['creator'] | null) | null = null;
-  const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer(), creator: () => creatorHook?.() ?? null });
+  let creatorHook: ((need: SupporterPeriod[]) => OverlayState['creator'] | null) | null = null;
+  const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer(), creator: (need) => creatorHook?.(need) ?? null });
   gateway.onWelcome = (id) => st.configFor(id);
   gateway.onAck = (overlayId, seq) => {
     const eventId = service.eventIdOf(overlayId, seq);

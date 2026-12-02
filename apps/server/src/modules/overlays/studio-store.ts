@@ -143,6 +143,10 @@ export class StudioStore {
     );
     return rev;
   }
+  /** Revisione del documento (0 se assente): lettura leggera, senza decodificare il JSON. */
+  revisionOf(overlayId: string): number {
+    return this.db.get<{ revision: number }>('SELECT revision FROM overlay_docs WHERE overlay_id = ?', [overlayId])?.revision ?? 0;
+  }
   modeOf(overlayId: string): OverlayMode {
     return this.db.get<{ mode: OverlayMode }>('SELECT mode FROM overlay_docs WHERE overlay_id = ?', [overlayId])?.mode ?? 'events';
   }
