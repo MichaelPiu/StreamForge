@@ -1,6 +1,8 @@
 # M5 report: Overlay & Creator Tools
 
-> **Status:** **implemented and verified; waiting for the owner's approval.**
+> **Status:** **approved and closed by the owner on 2026-12-02.** Approved code `65bd256`, report `b4a86e1`, architecture `f0b820c`. The ten closure checks, CI on amd64/arm64, the six-way comparison and the umbrelOS upgrade/rollback are approved. The owner's decisions on the open questions are D-56 (contest) and D-57 (supporter rankings); D-57 is a scoped code change made after the approval (§ 11). **M6 is not authorised.**
+>
+> *What follows is the report as submitted for approval; only § 8, § 9, § 10 and § 11 were updated after it.*
 > - Architecture and scope were approved with conditions C1–C8 and seven extra conditions (§ 3). After the progress report, the owner asked for ten closure checks; § 1 lists them with their results.
 > - **Final commit: `65bd256`.** These all ran on this commit:
 >   - CI in snapshot-compare mode, amd64 and arm64;
@@ -252,21 +254,23 @@ Screenshots of the manual checks are not in the repository. The visual record is
 
 | Limit | Status |
 |---|---|
-| Contest | deferred (D-51), Q1 |
+| Contest | deferred (D-51); the thin variant too (D-56) |
 | R5 (browser tests of the visual automation editor) | still open. M5 adds Playwright, the dashboard e2e project and the overlay tests, not the editor tests R5 asks for |
 | The live-stream ranking starts at the hour the live began | documented (D-48) |
-| Long rankings | up to 60 s stale in overlays. **About 10–12 ms of SQL on the event loop once a minute while Creator is on, even if no overlay shows them**: Q2 |
+| Long rankings | **resolved after the approval (D-57, § 11):** computed only for periods a connected overlay shows (or the dashboard, API or sub-action asks for), in one shared cache; at most one recomputation per period every 10 s in overlays while data keeps changing |
 | WAL checkpoint tail | 0.6% of events over 1 ms (§ 4.4); M8 |
 | Chromium ≠ OBS | D-52 |
 | The overlay toggles on the dashboard's Import/Export page have no accessible name of their own (found while writing the e2e test) | not changed (outside M5); in the backlog |
 | M5_ARCHITECTURE § 1.1 | it said the 0.2.0 goal widget had no count-up; it did. M5 extends count-up to counters and adds `animate: 'none'` |
 | K2 | keyframes and enter/loop animations act on different elements, so the editor warning is not needed (D-54); proven in § 1, item 1 |
 
-## 9. Questions for the owner
+## 9. Questions for the owner, and the owner's decisions
 
-- **Q1: contest.** Deferred as requested (C5). A thin variant would need no new engine: a poll whose options are a giveaway's entrants. It would not hold entries with content. Keep it in the backlog, or build the variant?
-- **Q2: long rankings.** Compute the 7-day, 30-day and all-time rankings only when an overlay uses them? It's a small change, not made because M5 is closed for review.
-- **Q3: approve and close M5.**
+| Question | Decision (2026-12-02) |
+|---|---|
+| **Q1: contest.** A thin variant (a poll whose options are a giveaway's entrants), or keep it in the backlog? | **Backlog** (D-56). M5 is not extended |
+| **Q2: long rankings.** Compute them only when an overlay uses them? | **Yes, on demand only,** shared and cached across overlays, invalidated consistently when data changes, protected against repeated queries (D-57, done in § 11) |
+| **Q3: approve and close M5.** | **Approved and closed** |
 
 ## 10. Commits
 
@@ -281,6 +285,33 @@ Screenshots of the manual checks are not in the repository. The visual record is
 | `b92cfda` | Custom widgets receive state updates (0.2.0 bug) |
 | `78c3254` | Browser baselines; D-54 |
 | `c48570b` | Progress report |
-| `65bd256` | **Final commit:** closure checks (K2, widget state, compatibility per feature, privacy, module off, Now Playing audit, dashboard e2e, compare-mode guard, bundle sizes) |
+| `65bd256` | **Approved code:** closure checks (K2, widget state, compatibility per feature, privacy, module off, Now Playing audit, dashboard e2e, compare-mode guard, bundle sizes) |
+| `b4a86e1` | **Approved report** |
+| `b4fd8bf` | After the approval: D-57, supporter rankings on demand (§ 11) |
+| the commit that adds this line | Documentation: approval, D-56, D-57, roadmap |
 
-**I'm stopping here** and waiting for the owner's explicit approval. M6 does not start on its own.
+## 11. After the approval: D-57 (supporter rankings on demand)
+
+The owner decided (Q2) that long supporter rankings are computed on demand only. This was a scoped code change (commit `b4fd8bf`); M5's scope was not reopened.
+
+**What changed** (details in [DECISIONS.md, D-57](DECISIONS.md)):
+- The Studio tells the Creator module which periods the `top-supporters` widgets of the **connected** overlays show, including widgets inside groups. It reads them once per document revision. With no such widget there is **no query** for the 7-day, 30-day or all-time ranking. The live-stream ranking stays in memory, as before.
+- **One cache per period** (top 10 rows), shared by overlays, the dashboard, the external API and the `creator.top_supporters` sub-action. An entry is valid until supporter data changes or the period's start hour moves. More than 10 rows (dashboard with a higher `limit`) is a direct query.
+- **Invalidation:** the dashboard, API and sub-action always see current data. In overlays, a changed ranking is recomputed at most once every 10 s per period. In between, the last list stays, and one deferred task in the module's Scheduler (`supporters-refresh`, no own timer, removed when the module stops) delivers the final value. Deletions (manual and automatic) and settings changes clear the cache, so they apply at once, even within the 10 s.
+- The Studio no longer computes overlay state when it saves the document of an overlay with no Browser Source connected. Before, it computed the state and sent it to no one.
+- **The 10 s interval is my implementation choice, not part of the approval;** it can be changed.
+
+**Load, before → after:** with Creator on, all three long rankings were computed at most once a minute whether shown or not (about 10–12 ms of SQL each time with many rows). Now nothing runs unless a connected overlay shows a long ranking. With such a widget and a continuous stream of events, at most one query runs every 10 s for each period shown.
+
+**Evidence:**
+
+| Check | Class | Result |
+|---|---|---|
+| `m5-supporter-rankings.test.ts`, 7 tests: no overlay → no query; shared cache; burst of 200 events → 0 queries and one deferred task, then the final value; deletion and settings apply at once; period start moves; real server with overlays connected over WebSocket (widget inside a group; connect and disconnect); the deferred task in the module's Scheduler | automatic | ✅ |
+| Mutation: always compute the long rankings → 5 tests fail; remove the protection against repeated queries → 2 tests fail | manual | ✅ (code restored) |
+| Full suite on macOS: lint, typecheck, **370 vitest** (363 + 7) | automatic | ✅ |
+| CI run 46932463294 on `b4fd8bf` (compare mode, no baseline update) | automatic | ✅ all 8 jobs: 370 vitest on Node 26.13.1 and 26.0.0; Docker amd64/arm64 built, **not published**; Playwright 13/13 on amd64 and arm64, **41 baselines unchanged** on each; performance jobs amd64/arm64 green (informative) |
+| `measure-creator.mjs` on the Mac (1 round, indicative; the script now asks for all four periods): per event p99 0.19 / 0.15 ms (auto-checkpoint default / off); overlay state from the database 9.3 ms p50, after a support event 0.14 ms, no change 0.001 ms | automatic | no regression against § 4.3 |
+| Six-way comparison and umbrelOS upgrade/rollback | — | **not re-run:** D-57 adds no migration and does not change the data stored. The CI performance jobs ran (informative) |
+
+**M5 is closed.** I'm stopping here; M6 is not authorised and does not start without a new explicit approval from the owner.

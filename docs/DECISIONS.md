@@ -495,7 +495,7 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 
 ### D-48 — Supporter: dati personali con conservazione (M5)
 - **Choice:** righe per utente e ora (UTC); conservazione predefinita 90 giorni, cancellazione automatica (Scheduler, ogni 6 ore) e manuale (per utente o totale, registrata nell'audit). Esclusi dalle esportazioni degli overlay; inclusi nel backup cifrato.
-- **Classifica:** quella della live corrente in memoria, aggiornata per evento; quelle a 7 giorni, 30 giorni e totale calcolate da SQLite al massimo una volta al minuto per gli overlay. Il periodo «live» parte dall'ora d'inizio della live (granularità di un'ora).
+- **Classifica:** quella della live corrente in memoria, aggiornata per evento; quelle a 7 giorni, 30 giorni e totale calcolate da SQLite al massimo una volta al minuto per gli overlay (sostituito da D-57: solo su richiesta, cache condivisa). Il periodo «live» parte dall'ora d'inizio della live (granularità di un'ora).
 
 ### D-49 — Fotogrammi chiave nel formato e compatibilità esplicita con la 0.2.0 (M5, C2)
 - **Choice:** `Layer.keyframes` (x, y, scala, rotazione, opacità; andamenti da elenco chiuso) e `keyframesLoop`, compilati per la Web Animations API sull'elemento del livello (con la rotazione di base); spenti con «movimento ridotto». `formatVersion` resta 1.
@@ -525,3 +525,18 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 - **`Scheduler.runNow(owner, name)`:** esegue subito un compito pianificato esistente, come al suo turno. Serve ai test per provare la cancellazione automatica dei supporter con il compito reale, non chiamando la funzione. Nessun timer in più.
 - **Test nel browser in due progetti:** `render` (runtime degli overlay, immagini di riferimento) e `dashboard` (dashboard e server compilati, database temporaneo, end-to-end). In modalità confronto `updateSnapshots: 'none'` e un passo della CI verificano che nessuna immagine di riferimento sia stata scritta; le immagini si rigenerano solo con l'input `update_snapshots` del workflow.
 - **Dimensioni dei bundle nel confronto a sei:** `scripts/bundle-sizes.mjs` misura server, dashboard e Browser Source di tutte le build (grezzi e gzip), insieme al modello di CPU del runner.
+
+### D-56 — Contest: variante ridotta rinviata (M5, decisione del proprietario)
+- **Choice:** il proprietario ha approvato M5 (codice `65bd256`, report `b4a86e1`) e ha deciso di non costruire la variante ridotta del contest (sondaggio tra gli iscritti a un giveaway). Resta nel backlog insieme al contest completo (D-51). M5 non si amplia.
+
+### D-57 — Classifiche dei supporter su richiesta, condivise e in cache (M5, decisione del proprietario)
+- **Decisione:** le classifiche lunghe (7 giorni, 30 giorni, tutto) si calcolano solo quando qualcuno le usa; nessuna query periodica; risultati condivisi fra gli overlay; invalidazione coerente; protezione contro le query ripetute.
+- **Prima:** con il modulo Creator acceso, ogni aggiornamento dello stato degli overlay ricalcolava tutte e tre le classifiche al massimo una volta al minuto, anche senza alcun widget «Top supporter» (≈ 10 ms di query con molte righe).
+- **Ora (intervento circoscritto):**
+  - lo Studio passa al modulo i periodi mostrati dai widget `top-supporters` degli overlay connessi (anche dentro i gruppi; letti per revisione del documento). Senza overlay che li mostrano: nessuna query delle classifiche lunghe. La classifica della live resta in memoria come prima;
+  - una sola cache per periodo (prime 10 righe), condivisa da overlay, dashboard, API e sotto-azione `creator.top_supporters`. Una voce vale finché non cambiano i dati (versione incrementata a ogni evento di supporto) e l'inizio del periodo (ora UTC). Oltre 10 righe (dashboard con `limit` più alto) la query è diretta;
+  - dati cambiati: dashboard, API e sotto-azione leggono sempre il valore aggiornato. Per gli overlay una classifica si ricalcola al massimo una volta ogni 10 s per periodo (`RANKING_MIN_GAP_MS`); nel frattempo resta l'ultima e un solo compito rinviato nello Scheduler del modulo (`supporters-refresh`, nessun timer proprio, tolto allo spegnimento) porta il valore finale;
+  - cancellazioni (manuali e automatiche) e cambi d'impostazioni svuotano la cache: valgono subito, anche entro i 10 s;
+  - lo Studio non calcola più lo stato quando salva il documento di un overlay senza Browser Source collegati (prima lo calcolava e lo inviava a nessuno).
+- **Effetto sul carico:** zero query senza widget delle classifiche lunghe; con quei widget e una raffica continua di eventi, al massimo una query ogni 10 s per periodo mostrato (prima: tutte e tre ogni 60 s, mostrate o no). I 10 s sono una scelta di implementazione, non un valore dell'approvazione: si possono cambiare.
+- **Prove:** `apps/server/test/m5-supporter-rankings.test.ts` (7 test: servizio con orologio simulato e server reale con overlay collegati via WebSocket). Due mutazioni controllate a mano: calcolare sempre le classifiche lunghe fa fallire 5 test; togliere la protezione contro le query ripetute ne fa fallire 2.

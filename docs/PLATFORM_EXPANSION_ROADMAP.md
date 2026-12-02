@@ -6,7 +6,7 @@
 > - **M2 approvata** dal proprietario il 2026-12-01 ([M2_REPORT.md](M2_REPORT.md), architettura in [M2_ARCHITECTURE.md](M2_ARCHITECTURE.md)). Codice verificato: commit `2ac8ce9`; report e misure: commit `be1fa75`;
 > - **M3 approvata e chiusa** dal proprietario il 2026-12-01 ([M3_REPORT.md](M3_REPORT.md)). Codice verificato: commit `b500740` (solo test in più rispetto a `a28e495`, su cui sono state fatte misure e prova umbrelOS); report e misure: commit `87b4631`;
 > - **M4 approvata e chiusa** dal proprietario il 2026-12-01 ([M4_REPORT.md](M4_REPORT.md), architettura in [M4_ARCHITECTURE.md](M4_ARCHITECTURE.md)), con le deviazioni documentate: due obiettivi prestazionali non raggiunti e accettati, funzioni della riga M4 non implementate e rimaste nel backlog (§ 9). Codice verificato: commit `7b23725`; report e misure: commit `0d08fa7`. Decisioni Q1–Q5: D-45 in [DECISIONS.md](DECISIONS.md);
-> - **M5 implementata e verificata, in attesa di approvazione** ([M5_REPORT.md](M5_REPORT.md), architettura approvata con le condizioni C1–C8 in [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md)). Commit finale `65bd256`: CI in modalità confronto, confronto a sei con dimensioni dei bundle e aggiornamento/rollback su umbrelOS eseguiti su questo commit; tutti gli obiettivi C7 raggiunti. Verifiche di chiusura 1–10 richieste dal proprietario: M5_REPORT § 1. Contest rinviato (D-51). **M6 non è iniziata** e richiede l'autorizzazione del proprietario;
+> - **M5 approvata e chiusa** dal proprietario il 2026-12-02 ([M5_REPORT.md](M5_REPORT.md), architettura approvata `f0b820c` con le condizioni C1–C8 in [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md)). Codice approvato: commit `65bd256` (CI in modalità confronto, confronto a sei con dimensioni dei bundle e aggiornamento/rollback su umbrelOS eseguiti su questo commit; tutti gli obiettivi C7 raggiunti); report: commit `b4a86e1`. Dopo l'approvazione: D-56 (contest ridotto nel backlog) e D-57 (classifiche dei supporter su richiesta, intervento circoscritto nel commit `b4fd8bf`, CI verde su amd64 e arm64: M5_REPORT § 11). **M6 non è autorizzata** e richiede una nuova approvazione esplicita del proprietario;
 > - attività aperte prima della release: [§ 9, backlog di rilascio](#9-backlog-di-rilascio-030).
 >
 > **Dove si lavora:** branch `milestone/platform-expansion`, creato da `main` @ `7e69a36`.
@@ -314,7 +314,7 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 | S4 | Protezione contro lo spoofing di `X-Forwarded-For` | senza `TRUST_PROXY` l'header è ignorato; con `TRUST_PROXY` conta solo se la richiesta arriva da un indirizzo fidato. **Non c'è ancora un test** | test: una richiesta diretta con `X-Forwarded-For` falso non cambia l'IP né aggira il limite, con e senza `TRUST_PROXY` |
 | S5 | Separazione completa dalle API amministrative | la soundboard web usa solo `/sb/` e `/api/sb/v1` con token propri; il token non apre una sessione amministrativa. Non c'è un test che lo dimostri su tutte le rotte | test: un token della soundboard web ottiene 401 su ogni rotta `/api/v1`; il tunnel può esporre solo `/sb/` e `/api/sb/v1` (configurazione documentata) |
 
-**Integrazioni reali di M5 non verificate** (dettaglio in [M5_REPORT.md § 8.1](M5_REPORT.md)). Restano nel backlog e "non verificate" finché il proprietario non le esegue:
+**Integrazioni reali di M5 non verificate** (dettaglio in [M5_REPORT.md § 8](M5_REPORT.md#8-real-checks-still-missing-and-limits)). Restano nel backlog e "non verificate" finché il proprietario non le esegue:
 
 | Integrazione | Rientra in |
 |---|---|
@@ -325,12 +325,12 @@ Attività chieste dal proprietario all'approvazione di M2 (2026-12-01). Vanno ch
 | umbrelOS sul Mac Pro reale (aggiornamento, riavvio e rollback con dati M5; `measure-creator.mjs`) | R4 |
 | Aggiornamento dal Community App Store (solo con la release 0.3.0) | R4 |
 
-**Funzioni di M5 rinviate** (non implementate, non vanno dichiarate tali):
+**Funzioni di M5 rinviate** (non implementate, non vanno dichiarate tali). Le classifiche lunghe dei supporter su richiesta non sono più qui: fatte dopo l'approvazione (D-57).
 
 | Funzione | Stato |
 |---|---|
-| Contest (iscrizioni con contenuto e voto) | rinviato (C5, D-51); variante ridotta sottoposta al proprietario (M5_REPORT Q2) |
+| Contest (iscrizioni con contenuto e voto) | rinviato (C5, D-51) |
+| Contest ridotto (sondaggio tra gli iscritti a un giveaway) | rinviato dal proprietario (D-56) |
 | Pagina mance | esclusa dalla 0.3.0 (C4) |
 | Test nel browser dell'editor visuale (R5) | ancora da fare: M5 ha introdotto Playwright, i test di rendering degli overlay e un progetto end-to-end della dashboard (esportazione), non i test dell'editor |
 | Nome accessibile degli interruttori di selezione nella pagina Import/Export | da fare (trovato durante le verifiche di M5, fuori dal perimetro) |
-| Classifiche lunghe dei supporter calcolate solo se un overlay le usa | proposta (M5_REPORT Q2) |
