@@ -6,6 +6,7 @@ import {
   TWITCH_ONLY_IN_V020,
   V020_SUBACTIONS,
   V020_TRIGGERS,
+  V020_TRIGGER_PARAM_ADDITIONS,
   automationV020Report,
   toV020Bundle,
   type ActionDef,
@@ -60,18 +61,34 @@ describe('R1: catalogo della 0.2.0', () => {
     expect(added.sort()).toEqual([...TWITCH_ONLY_IN_V020].map((t) => `${t}.platform`).sort());
     expect(V020.routing.followsPlatform).toEqual(['chat.send']);
   });
-  it('trigger: nessun parametro nuovo sui tipi 0.2.0; quelli solo YouTube sono marcati', () => {
+  it('trigger: nessun parametro nuovo sui tipi 0.2.0 oltre a quelli dichiarati e sorvegliati; quelli solo YouTube sono marcati', () => {
     const byType = new Map(TRIGGER_CATALOG.map((t) => [t.type, (t.params ?? []).map((p) => p.key)]));
-    for (const t of V020.triggers) expect(byType.get(t.type), t.type).toEqual(t.params);
+    for (const t of V020.triggers) expect(byType.get(t.type), t.type).toEqual([...t.params, ...(V020_TRIGGER_PARAM_ADDITIONS[t.type] ?? [])]);
+    // L'unica aggiunta (SR-02) è sorvegliata: un'azione che risponde al proprio trigger di chat è segnalata.
+    expect(Object.keys(V020_TRIGGER_PARAM_ADDITIONS)).toEqual(['event.chat_message']);
+    expect(codes(bundle([action('a', [node('chat.send', { platform: 'twitch', message: 'ciao' })])], [trigger('a', 'event.chat_message', { includeOwnMessages: true })]), 'a')).toContain('own_message_loop');
     for (const t of V020.triggers.filter((x) => x.source === 'youtube')) expect(codes(bundle([action('a', [])], [trigger('a', t.type)]), 'a')).toContain('platform_trigger');
   });
 });
 
 describe('R1: rapporto di compatibilità', () => {
+  // Prima di SR-02 questo caso usava il trigger «Messaggio in chat» senza filtro: con la risposta «ciao»
+  // nella 0.2.0 si riattiva da solo (il ciclo corretto nella 0.3.0), quindi non è più «puro». Stessa azione
+  // con un trigger che il proprio messaggio non soddisfa; il caso del ciclo è nel test seguente.
   it('azione 0.2.0 pura: compatibile, nessuna voce', () => {
-    const b = bundle([action('a', [node('chat.send', { platform: 'source', message: 'ciao' }), node('chat.timeout', { platform: 'twitch', user: 'x' })])], [trigger('a', 'event.chat_message')]);
+    const b = bundle([action('a', [node('chat.send', { platform: 'source', message: 'ciao' }), node('chat.timeout', { platform: 'twitch', user: 'x' })])], [trigger('a', 'event.chat_message', { contains: '!saluta' })]);
     const r = automationV020Report(b);
     expect(r).toMatchObject({ compatible: true, entries: [], includedActions: ['a'], excludedActions: [] });
+  });
+  it('SR-02: risposta in chat che può riattivare il proprio trigger di chat → segnalata ed esclusa per la 0.2.0', () => {
+    const loop = (message: string, criteria: Record<string, unknown> = {}) => codes(bundle([action('a', [node('chat.send', { platform: 'source', message })])], [trigger('a', 'event.chat_message', criteria)]), 'a');
+    expect(loop('ciao')).toContain('own_message_loop'); // nessun filtro: qualsiasi messaggio
+    expect(loop('Benvenuto %user%', { contains: '!saluta' })).toContain('own_message_loop'); // testo variabile: non si può escludere
+    expect(loop('usa !saluta', { contains: '!saluta' })).toContain('own_message_loop'); // il messaggio contiene il filtro
+    expect(loop('ciao', { contains: '!saluta' })).not.toContain('own_message_loop'); // il messaggio non soddisfa il filtro
+    const r = automationV020Report(bundle([action('a', [node('chat.send', { platform: 'source', message: 'ciao' })])], [trigger('a', 'event.chat_message')]));
+    expect(r).toMatchObject({ compatible: false, excludedActions: ['a'] });
+    expect(r.entries[0]!.issues.find((i) => i.code === 'own_message_loop')!.severity).toBe('behaviour');
   });
   it('moderazione: solo platform "twitch" esplicito resta; YouTube, Kick, sorgente e mancante sono esclusi', () => {
     for (const platform of ['youtube', 'kick', 'source', undefined]) {

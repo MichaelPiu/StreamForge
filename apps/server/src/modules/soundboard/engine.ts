@@ -3,6 +3,7 @@ import { ulid } from '../../core/ids.ts';
 import type { Lane} from '../../core/queue.ts';
 import { PriorityBacklog, type QueueManager } from '../../core/queue.ts';
 import type { EventInput } from '../../core/events/bus.ts';
+import type { StreamForgeOrigin } from '../../core/origin.ts';
 import type { PointsLedger } from '../automation/ledger.ts';
 import type { SoundboardStore } from './store.ts';
 
@@ -21,7 +22,10 @@ export interface SoundboardPorts {
   deliver(cmd: EffectCommand): number;
   ledger: PointsLedger;
   blocked(platform: string, login: string): boolean;
-  publish(e: EventInput): void;
+  /** `origin`: provenienza della riproduzione (null = nessuna), per la protezione dai cicli. */
+  publish(e: EventInput, origin: StreamForgeOrigin | null): void;
+  /** Origine attiva al momento della richiesta (esecuzione di automazione), se c'è. */
+  origin?: () => StreamForgeOrigin | undefined;
   notify(topic: 'play' | 'state', play?: SoundboardPlayDto): void;
   queues: QueueManager;
   now(): number;
@@ -50,6 +54,8 @@ interface Job extends SoundboardPlayDto {
   volume: number;
   timer?: NodeJS.Timeout | null;
   done?: () => void;
+  /** Chi ha chiesto la riproduzione: l'evento soundboard_played ne porta l'origine. */
+  origin?: StreamForgeOrigin;
 }
 
 const SAFETY_MS = 5_000;
@@ -132,7 +138,7 @@ export class SoundboardEngine {
     this.persist(j);
     if (status === 'done') {
       const login = j.user?.split(':').pop() ?? '';
-      this.p.publish({ platform: 'system', type: 'soundboard_played', sourceId: `sb:${j.id}`, user: j.user ? { id: j.user, login, displayName: login } : null, data: { soundId: j.soundId, soundName: j.soundName, playId: j.id, userKey: j.user ?? '' } });
+      this.p.publish({ platform: 'system', type: 'soundboard_played', sourceId: `sb:${j.id}`, user: j.user ? { id: j.user, login, displayName: login } : null, data: { soundId: j.soundId, soundName: j.soundName, playId: j.id, userKey: j.user ?? '' } }, j.origin ?? null);
     }
   }
 
@@ -187,6 +193,7 @@ export class SoundboardEngine {
       durationMs: Math.min(Math.max(snd.durationMs, 200), maxMs),
       src: snd.src,
       volume: Math.round((snd.volume * s.volume) / 100),
+      origin: this.p.origin?.(),
     };
     if (r.checks) {
       this.lastGlobal = now;

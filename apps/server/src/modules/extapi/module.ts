@@ -10,6 +10,7 @@ import { HttpError } from '../../api/http.ts';
 import { randomToken, ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
 import type { Database } from '../../core/db/database.ts';
+import { stripReserved } from '../../core/origin.ts';
 
 /**
  * API esterne e Plugin API (fuori processo): HTTP con chiave, WebSocket per eventi e richieste,
@@ -81,7 +82,7 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
     if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(name)) throw new HttpError(400, 'invalid_input', 'Nome evento non valido');
     const body = JSON.stringify(data ?? {});
     if (body.length > 8192) throw new HttpError(413, 'too_large', 'Dati troppo grandi');
-    const r = ctx.bus.publish({ platform: 'custom', type: 'custom', user: user ? { id: `api-${user}`, login: user.toLowerCase(), displayName: user } : null, data: { ...(JSON.parse(body) as Record<string, unknown>), name, origin: by } });
+    const r = ctx.bus.publish({ platform: 'custom', type: 'custom', user: user ? { id: `api-${user}`, login: user.toLowerCase(), displayName: user } : null, data: { ...stripReserved(JSON.parse(body) as Record<string, unknown>), name, origin: by } });
     return { eventId: r.event.id };
   };
 
@@ -171,7 +172,8 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
         ctx.db.run('UPDATE webhooks SET last_used = ? WHERE id = ?', [new Date().toISOString(), h.id]);
         const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : { body: req.body ?? null };
         const flat: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(body).slice(0, 50)) flat[k.slice(0, 40)] = typeof v === 'object' && v !== null ? JSON.stringify(v).slice(0, 2000) : v;
+        // Le chiavi riservate (`__origin`, `__chain`…) non arrivano dall'esterno: la provenienza non si falsifica.
+        for (const [k, v] of Object.entries(stripReserved(body)).slice(0, 50)) flat[k.slice(0, 40)] = typeof v === 'object' && v !== null ? JSON.stringify(v).slice(0, 2000) : v;
         ctx.bus.publish({ platform: 'webhook', type: h.name.toLowerCase().replace(/[^a-z0-9_.:-]+/g, '_').slice(0, 60) || 'hook', user: null, data: { ...flat, hookId: h.id, hookName: h.name } });
         return reply.code(202).send({ ok: true });
       });

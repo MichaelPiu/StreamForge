@@ -1,4 +1,5 @@
 import type { Logger } from './logger.ts';
+import { detached } from './origin.ts';
 
 /**
  * Scheduler unico dei compiti periodici.
@@ -122,7 +123,7 @@ export class Scheduler {
     if (next === Infinity) return;
     // Limite di Node per setTimeout: ~24,8 giorni.
     const delay = Math.min(Math.max(0, next - this.now()), 2_000_000_000);
-    this.timer = setTimeout(() => this.fire(), delay);
+    this.timer = setTimeout(() => detached(() => this.fire()), delay);
     this.timer.unref();
   }
 

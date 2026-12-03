@@ -9,7 +9,9 @@ import type { ActionDef, AutomationBundle, CommandDef, SubActionNode, TriggerDef
  *   in silenzio;
  * - `chat.timeout`, `chat.ban`, `chat.delete_message` → li esegue sempre su Twitch, qualunque
  *   piattaforma indichi il parametro;
- * - non ha le integrazioni YouTube e Kick: trigger e comandi legati a quelle piattaforme non scattano.
+ * - non ha le integrazioni YouTube e Kick: trigger e comandi legati a quelle piattaforme non scattano;
+ * - non ha la protezione dai cicli della 0.3.0: i messaggi inviati da StreamForge attivano i trigger di
+ *   chat. Un'azione che risponde in chat al proprio trigger di chat lì si riattiverebbe da sola.
  *
  * Questo modulo elenca, per ogni elemento, cosa la 0.2.0 rifiuterebbe o farebbe diversamente, e costruisce
  * il file "per 0.2.0" con le sole parti che lì si comportano in modo identico. Nulla viene convertito in
@@ -42,6 +44,12 @@ export const V020_TRIGGERS: readonly string[] = [
   'bridge.midi', 'bridge.voice', 'bridge.hotkey', 'bridge.gamepad', 'file_changed',
 ];
 
+/**
+ * Parametri aggiunti dalla 0.3.0 a trigger che la 0.2.0 conosce. La 0.2.0 li ignora; ognuno è
+ * sorvegliato dal rapporto (qui: `own_message_loop`).
+ */
+export const V020_TRIGGER_PARAM_ADDITIONS: Readonly<Record<string, readonly string[]>> = { 'event.chat_message': ['includeOwnMessages'] };
+
 /** Trigger della 0.2.0 che nascono solo da YouTube: lì non c'è l'integrazione, quindi non scattano mai. */
 const V020_YOUTUBE_TRIGGERS = new Set(['event.superchat', 'event.supersticker', 'event.membership']);
 /** Sub-action che nella 0.2.0 vanno sempre a Twitch, ignorando il parametro `platform`. */
@@ -65,6 +73,7 @@ export type AutomationCompatCode =
   | 'platform_command'
   | 'missing_reference'
   | 'depends_on'
+  | 'own_message_loop'
   | 'layout';
 
 export interface AutomationCompatIssue {
@@ -131,7 +140,18 @@ function actionIssues(a: ActionDef, triggers: TriggerDef[], bundle: { actionIds:
     }
     if (n.type === 'chat.send' && NOT_IN_V020.has(platform)) add('chat_platform', 'behaviour', `Invia messaggio su ${PLATFORM_NAME[platform]}: la 0.2.0 non ha questa integrazione e il messaggio non partirebbe`);
   });
+  // Messaggi che l'azione invia in chat (testo con variabili: contenuto non noto in anticipo).
+  const sent: string[] = [];
+  walk(a.subActions, (n) => {
+    if (n.type === 'chat.send' || n.type === 'chat.announce') sent.push(typeof n.params?.message === 'string' ? n.params.message : '');
+  });
+  const dynamic = (m: string) => /[%~$]/.test(m);
   for (const t of triggers) {
+    // La 0.2.0 non riconosce i messaggi propri: se un messaggio dell'azione può soddisfare il suo stesso
+    // trigger di chat, lì l'azione si riattiverebbe da sola (ciclo). Nella 0.3.0 è bloccato (SR-02).
+    const contains = typeof t.criteria?.contains === 'string' ? t.criteria.contains.trim().toLowerCase() : '';
+    if (t.type === 'event.chat_message' && sent.some((m) => !contains || dynamic(m) || m.toLowerCase().includes(contains)))
+      add('own_message_loop', 'behaviour', 'Risponde in chat a un trigger «Messaggio in chat» che il suo stesso messaggio può attivare: la 0.2.0 non riconosce i messaggi inviati da StreamForge e l’azione si riattiverebbe da sola');
     if (!TRIGGER_V020.has(t.type)) add('trigger_type', 'blocking', `Trigger «${t.type}»: la 0.2.0 non conosce questo tipo e rifiuterebbe il file intero`);
     const p = typeof t.criteria?.platform === 'string' ? t.criteria.platform : '';
     if (V020_YOUTUBE_TRIGGERS.has(t.type) || NOT_IN_V020.has(p)) add('platform_trigger', 'behaviour', `Trigger «${t.type}»${p && p !== '*' ? ` su ${PLATFORM_NAME[p] ?? p}` : ''}: la 0.2.0 non ha l’integrazione YouTube o Kick e non scatterebbe mai`);

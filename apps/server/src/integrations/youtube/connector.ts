@@ -1,5 +1,6 @@
 import type { Connector, ConnectorContext } from '../../core/integrations.ts';
 import { OutboundHttp } from '../../core/net/outbound.ts';
+import { SentRegistry, currentOrigin, freshOrigin } from '../../core/origin.ts';
 import type { IntegrationConfigStore } from '../config-store.ts';
 
 /**
@@ -111,7 +112,8 @@ export class YouTubeConnector implements Connector {
   private device: { deviceCode: string; expiresAt: number; interval: number } | null = null;
   /** Lower-case login → channel id (YouTube ids are case-sensitive, logins in StreamForge are not). */
   private readonly ids = new Map<string, string>();
-  private readonly sent = new Set<string>();
+  /** Messaggi inviati da StreamForge: la loro eco riceve `isBot` e l'origine (protezione dai cicli). */
+  private readonly sent = new SentRegistry();
   /** Last poll interval used (ms), for the dashboard. */
   intervalMs = 0;
 
@@ -333,7 +335,10 @@ export class YouTubeConnector implements Connector {
           const ev = mapChatItem(it);
           if (!ev) continue;
           if (ev.user) this.remember(ev.user.login, ev.user.id);
-          if (ev.type === 'chat_message' && this.sent.has(String(ev.data?.messageId))) ev.data = { ...ev.data, isBot: true };
+          if (ev.type === 'chat_message') {
+            const own = this.sent.match(typeof ev.data?.messageId === 'string' ? ev.data.messageId : null, ev.message, !!c.channelId && ev.user?.id === c.channelId);
+            if (own) ev.data = { ...ev.data, isBot: true, __origin: own };
+          }
           this.ctx?.emit(ev);
         }
       } else this.primed = true;
@@ -389,11 +394,15 @@ export class YouTubeConnector implements Connector {
       case 'chat.send': {
         const text = String(p.message ?? '').slice(0, 200);
         if (!text.trim()) return null;
-        const r = await this.api<{ id?: string }>('POST', '/liveChat/messages?part=snippet', QUOTA.insert, { snippet: { liveChatId: c.liveChatId, type: 'textMessageEvent', textMessageDetails: { messageText: text } } });
-        if (r.id) {
-          this.sent.add(r.id);
-          if (this.sent.size > 500) this.sent.delete(this.sent.values().next().value!);
+        const ref = this.sent.begin(text, currentOrigin() ?? freshOrigin('other'));
+        let r: { id?: string };
+        try {
+          r = await this.api<{ id?: string }>('POST', '/liveChat/messages?part=snippet', QUOTA.insert, { snippet: { liveChatId: c.liveChatId, type: 'textMessageEvent', textMessageDetails: { messageText: text } } });
+        } catch (e) {
+          this.sent.cancel(ref);
+          throw e;
         }
+        this.sent.confirm(ref, r.id);
         return r;
       }
       case 'chat.delete_message':

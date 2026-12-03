@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Connector, ConnectorContext } from '../../core/integrations.ts';
 import type { IntegrationConfigStore } from '../config-store.ts';
+import { SentRegistry, currentOrigin } from '../../core/origin.ts';
 
 /**
  * OBS Studio tramite il plugin obs-websocket 5.x (integrato in OBS 28+), dal server Umbrel al PC
@@ -32,6 +33,8 @@ export class ObsConnector implements Connector {
   private stopped = true;
   private attempt = 0;
   private retryTimer: NodeJS.Timeout | null = null;
+  /** Cambi di scena chiesti da un'automazione: l'evento scene_changed che ne deriva ne porta l'origine. */
+  private readonly sceneRequests = new SentRegistry();
   private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private reqSeq = 0;
   private identified = false;
@@ -153,9 +156,12 @@ export class ObsConnector implements Connector {
   private onEvent(type: string, d: Record<string, unknown>) {
     const at = Date.now();
     switch (type) {
-      case 'CurrentProgramSceneChanged':
-        this.ctx?.emit({ type: 'scene_changed', sourceId: `scene:${at}:${String(d.sceneName)}`, data: { scene: String(d.sceneName ?? '') } });
+      case 'CurrentProgramSceneChanged': {
+        const scene = String(d.sceneName ?? '');
+        const own = this.sceneRequests.match(null, scene, true);
+        this.ctx?.emit({ type: 'scene_changed', sourceId: `scene:${at}:${String(d.sceneName)}`, data: own ? { scene, __origin: own } : { scene } });
         break;
+      }
       case 'StreamStateChanged':
         if (d.outputState === 'OBS_WEBSOCKET_OUTPUT_STARTED' || d.outputState === 'OBS_WEBSOCKET_OUTPUT_STOPPED') this.ctx?.emit({ type: 'streaming', data: { state: d.outputActive ? 'started' : 'stopped' } });
         break;
@@ -183,7 +189,16 @@ export class ObsConnector implements Connector {
     if (action !== 'obs.request') throw new Error(`Azione non supportata: ${action}`);
     const type = String(p.requestType ?? '');
     if (!/^[A-Za-z]{2,60}$/.test(type)) throw new Error('requestType non valido');
-    return this.request(type, (p.requestData as Record<string, unknown>) ?? {});
+    const data = (p.requestData as Record<string, unknown>) ?? {};
+    const origin = currentOrigin();
+    if (!origin || type !== 'SetCurrentProgramScene') return this.request(type, data);
+    const ref = this.sceneRequests.begin(String(data.sceneName ?? ''), origin);
+    try {
+      return await this.request(type, data);
+    } catch (e) {
+      this.sceneRequests.cancel(ref);
+      throw e;
+    }
   }
 
   async test(): Promise<{ ok: boolean; detail: string }> {

@@ -27,7 +27,10 @@ const ids: Record<string, string> = {};
 beforeAll(async () => {
   s = await startServer();
   sess = await login(s.base);
-  ids.plain = await action({ name: 'Saluto', subActions: [node('chat.send', { platform: 'source', message: 'Ciao %user%' }), node('logic.if', { left: '%user%', op: 'eq', right: 'x' }, { children: [node('chat.timeout', { platform: 'twitch', user: '%userLogin%', seconds: '30' })], elseChildren: [node('core.delay', { ms: '10' })] })], triggers: [{ type: 'event.chat_message', criteria: {} }] });
+  // «Saluto» risponde a «!saluta» con un testo che non contiene «!saluta»: nella 0.2.0 non si riattiva da sola.
+  // (Fino alla 0.3.0 pre-SR-02 il caso usava un trigger senza filtro e «Ciao %user%»: nella 0.2.0 quello è un ciclo,
+  // ora segnalato: vedi «Saluto a tutti» e il test SR-02 qui sotto.)
+  ids.plain = await action({ name: 'Saluto', subActions: [node('chat.send', { platform: 'source', message: 'Ciao a tutti' }), node('logic.if', { left: '%user%', op: 'eq', right: 'x' }, { children: [node('chat.timeout', { platform: 'twitch', user: '%userLogin%', seconds: '30' })], elseChildren: [node('core.delay', { ms: '10' })] })], triggers: [{ type: 'event.chat_message', criteria: { contains: '!saluta' } }] });
   ids.ytBan = await action({ name: 'Ban YouTube', subActions: [node('chat.ban', { platform: 'youtube', user: '%userLogin%' })] });
   ids.srcTimeout = await action({ name: 'Timeout sorgente', subActions: [node('chat.timeout', { platform: 'source', user: '%userLogin%' })] });
   ids.prio = await action({ name: 'Priorità', priority: 90, subActions: [node('core.delay', { ms: '1' })] });
@@ -35,6 +38,7 @@ beforeAll(async () => {
   ids.macro = await action({ name: 'Macro', kind: 'macro', inputs: [{ name: 'x' }], outputs: ['y'], subActions: [node('core.delay', { ms: '1' })] });
   ids.callsYt = await action({ name: 'Chiama ban YT', subActions: [node('core.run_action', { actionId: ids.ytBan })] });
   ids.ytSend = await action({ name: 'Messaggio YouTube', subActions: [node('chat.send', { platform: 'youtube', message: 'x' })] });
+  ids.chatLoop = await action({ name: 'Saluto a tutti', subActions: [node('chat.send', { platform: 'source', message: 'Ciao %user%' })], triggers: [{ type: 'event.chat_message', criteria: {} }] });
   ids.ytTrig = await action({ name: 'Super Chat', subActions: [node('core.delay', { ms: '1' })], triggers: [{ type: 'event.superchat', criteria: {} }] });
 });
 afterAll(async () => {
@@ -68,6 +72,7 @@ describe('R1: controllo prima dell’esportazione', () => {
     expect(by(ids.callsYt!)).toEqual(['depends_on']);
     expect(by(ids.ytSend!)).toEqual(['chat_platform']);
     expect(by(ids.ytTrig!)).toEqual(['platform_trigger']);
+    expect(by(ids.chatLoop!)).toEqual(['own_message_loop']);
     expect(r.body.includedActions).toEqual([ids.plain]);
   });
 });
@@ -132,7 +137,7 @@ describe('R1: esportazione per la 0.2.0', () => {
   it('audit dell’esportazione, senza contenuti', async () => {
     const r = await call<{ action: string; details?: Record<string, unknown> | null }[]>(s.base, sess, 'GET', '/api/v1/system/audit');
     const e = r.body.find((i) => i.action === 'automation.exported' && i.details?.target === '0.2.0');
-    expect(e?.details).toEqual({ target: '0.2.0', version: 1, actions: 1, excludedActions: 8, excludedCommands: 0 });
+    expect(e?.details).toEqual({ target: '0.2.0', version: 1, actions: 1, excludedActions: Object.keys(ids).length - 1, excludedCommands: 0 }); // 9: le 8 di prima più «Saluto a tutti» (SR-02)
   });
 });
 

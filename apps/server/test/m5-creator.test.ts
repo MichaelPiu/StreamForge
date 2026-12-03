@@ -261,7 +261,10 @@ describe('trigger M2 dagli obiettivi, permessi e ricorsione', () => {
     expect((await runs(a.body.id)).length).toBe(1);
   });
 
-  it('un trigger che modifica lo stesso obiettivo si ferma al limite della catena (niente ricorsione infinita)', async () => {
+  // SR-02/SR-11 (0.3.0): prima l'azione si riattivava da sola fino al limite della catena (16 passi,
+  // poi un'esecuzione fallita «ricorsione»). Ora l'evento porta la provenienza: l'azione che l'ha
+  // prodotto non si riattiva affatto. Il ciclo si ferma prima e il blocco finisce nell'audit.
+  it('un trigger che modifica lo stesso obiettivo non riattiva l’azione che l’ha modificato (niente ricorsione)', async () => {
     const g = (await call<GoalDto>(srv.base, s, 'PUT', '/api/v1/creator/goals/new', { name: 'Loop', metric: 'custom', target: 1_000_000 })).body;
     const a = await call<{ id: string }>(srv.base, s, 'POST', '/api/v1/automation/actions', {
       name: 'loop',
@@ -270,15 +273,42 @@ describe('trigger M2 dagli obiettivi, permessi e ricorsione', () => {
     });
     await new Promise((r) => setTimeout(r, 5100)); // la cache "c'è un trigger di avanzamento" dura 5 s
     await call(srv.base, s, 'POST', `/api/v1/creator/goals/${g.id}/adjust`, { delta: 1 });
-    await waitUntil(async () => (await runs(a.body.id)).some((r) => r.status === 'failed'), 15_000);
+    await waitUntil(async () => (await runs(a.body.id)).some((r) => r.status === 'done'), 15_000);
+    await waitUntil(async () => srv.sf.ctx.db.all("SELECT 1 FROM audit_log WHERE action = 'automation.loop_blocked' AND target = ?", [a.body.id]).length > 0, 5_000);
     await new Promise((r) => setTimeout(r, 500));
     const all = await runs(a.body.id);
-    const failed = all.filter((r) => r.status === 'failed');
-    expect(failed).toHaveLength(1);
-    expect(failed[0]!.error).toMatch(/ricorsione/);
+    expect(all).toHaveLength(1);
+    expect(all[0]!.status).toBe('done');
     const v = (await call<{ goals: GoalDto[] }>(srv.base, s, 'GET', '/api/v1/creator')).body.goals.find((x) => x.id === g.id)!.value;
-    expect(v).toBeLessThanOrEqual(17);
-    expect(v).toBeGreaterThan(5);
+    expect(v).toBe(2);
+    const blocked = srv.sf.ctx.db.all<{ details: string }>("SELECT details FROM audit_log WHERE action = 'automation.loop_blocked' AND target = ?", [a.body.id]);
+    expect(blocked).toHaveLength(1);
+    expect(JSON.parse(blocked[0]!.details)).toMatchObject({ reason: 'self_trigger', triggerType: 'creator_goal_progress' });
+  }, 30_000);
+
+  it('due azioni che si rimbalzano due obiettivi: ciclo rilevato, azione sospesa, valori limitati', async () => {
+    const g1 = (await call<GoalDto>(srv.base, s, 'PUT', '/api/v1/creator/goals/new', { name: 'Ping', metric: 'custom', target: 1_000_000 })).body;
+    const g2 = (await call<GoalDto>(srv.base, s, 'PUT', '/api/v1/creator/goals/new', { name: 'Pong', metric: 'custom', target: 1_000_000 })).body;
+    const mk = (name: string, from: string, to: string) =>
+      call<{ id: string }>(srv.base, s, 'POST', '/api/v1/automation/actions', { name, subActions: [{ id: 'n1', type: 'creator.goal_adjust', enabled: true, params: { goal: to, amount: '1' } }], triggers: [{ type: 'creator_goal_progress', criteria: { goalId: from } }] });
+    const a = (await mk('ping', g1.id, g2.id)).body.id;
+    const b = (await mk('pong', g2.id, g1.id)).body.id;
+    await new Promise((r) => setTimeout(r, 5100));
+    await call(srv.base, s, 'POST', `/api/v1/creator/goals/${g1.id}/adjust`, { delta: 1 });
+    await waitUntil(async () => srv.sf.ctx.db.all("SELECT 1 FROM audit_log WHERE action = 'automation.loop_suspended'").length > 0, 15_000);
+    await new Promise((r) => setTimeout(r, 800));
+    const suspended = srv.sf.ctx.db.all<{ target: string; details: string }>("SELECT target, details FROM audit_log WHERE action = 'automation.loop_suspended' AND target IN (?, ?)", [a, b]);
+    expect(suspended).toHaveLength(1);
+    expect(JSON.parse(suspended[0]!.details)).toMatchObject({ reason: 'loop_detected' });
+    const acts = (await call<{ id: string; enabled: boolean }[]>(srv.base, s, 'GET', '/api/v1/automation/actions')).body;
+    expect(acts.find((x) => x.id === suspended[0]!.target)!.enabled).toBe(false);
+    const total = (await runs(a)).length + (await runs(b)).length;
+    expect(total).toBeLessThanOrEqual(8);
+    const goals = (await call<{ goals: GoalDto[] }>(srv.base, s, 'GET', '/api/v1/creator')).body.goals;
+    expect(goals.find((x) => x.id === g1.id)!.value + goals.find((x) => x.id === g2.id)!.value).toBeLessThanOrEqual(10);
+    // Nessuna esecuzione dopo la sospensione.
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await runs(a)).length + (await runs(b)).length).toBe(total);
   }, 30_000);
 
   it('permessi: il moderatore corregge e azzera, non crea obiettivi né cancella supporter', async () => {

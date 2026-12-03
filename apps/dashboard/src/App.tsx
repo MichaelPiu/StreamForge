@@ -103,6 +103,10 @@ function Shell({ status }: { status: AuthStatus }) {
       } else if (m.type === 'delivery_stats') setStats(m.stats);
       else if (m.type === 'bridge') window.dispatchEvent(new CustomEvent('sf:bridge', { detail: m.command }));
       else if (m.type === 'automation_debug') window.dispatchEvent(new CustomEvent('sf:automation-debug', { detail: m.session }));
+      else if (m.type === 'automation_loop') {
+        toast('bad', `Ciclo di automazione: «${m.actionName}» è stata sospesa. Correggi i trigger e riattivala.`);
+        void qc.invalidateQueries({ queryKey: ['automation'] });
+      }
       else if (m.type === 'integration') void qc.invalidateQueries({ queryKey: ['integrations'] });
       else if (m.type === 'community') void qc.invalidateQueries({ queryKey: ['community'] });
       else if (m.type === 'soundboard') void qc.invalidateQueries({ queryKey: ['soundboard'] });
@@ -112,7 +116,7 @@ function Shell({ status }: { status: AuthStatus }) {
         if (m.entry) window.dispatchEvent(new CustomEvent('sf:moderation', { detail: m.entry }));
       }
     },
-    [qc],
+    [qc, toast],
   );
   const state = useLive(onMessage, true);
 

@@ -5,6 +5,7 @@ import type { AutomationStore } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
+import { currentOrigin, readOrigin, stripReserved, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 
 /**
  * Motore di automazione (Trigger Registry → Queue Manager → Action Executor).
@@ -18,6 +19,11 @@ import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
  * - Protezioni: profondità di "Esegui azione" (8), catena di esecuzioni accodate (16),
  *   10 000 passi per esecuzione, 1000 iterazioni per ciclo, timeout per azione.
  * - Errori: retry con backoff (maxAttempts), onError=continue per proseguire, cronologia completa.
+ * - Provenienza (SR-02): gli eventi prodotti da un'esecuzione portano `__origin`. Un evento con
+ *   origine non riattiva l'azione che l'ha prodotto, i messaggi propri sono esclusi dai trigger di
+ *   chat salvo opt-in, la catena è limitata (16, chat 3), il budget per radice limita le
+ *   ramificazioni e un'azione che ricompare a più livelli della stessa catena viene sospesa.
+ *   Ogni blocco è contato, registrato nel log e nell'audit (deduplicato).
  */
 
 export type Flow = 'break' | 'loop_break' | 'loop_continue' | void;
@@ -70,6 +76,38 @@ function setOutcome(e: TraceEntry, o: TraceEntry['outcome']): void {
 const MAX_STEPS = 10_000;
 const MAX_DEPTH = 8;
 const MAX_CHAIN = 16;
+/** Catena massima per i messaggi propri inclusi con opt-in (eco di chat e comandi derivati). */
+export const MAX_CHAT_CHAIN = 3;
+/** Livelli distinti della stessa catena a cui un'azione può comparire prima di essere considerata un ciclo. */
+export const LOOP_DEPTHS = 4;
+/** Esecuzioni massime nate da una stessa radice (ramificazioni). */
+export const ROOT_BUDGET = 256;
+const ROOT_TTL_MS = 10 * 60_000;
+const ROOT_PRUNE_AT = 2000;
+/** Audit dei blocchi: una voce per azione e motivo ogni 10 minuti, con il numero di blocchi nel frattempo. */
+const BLOCK_AUDIT_MS = 10 * 60_000;
+/** Eventi che sono messaggi di chat (o derivano da uno): soggetti a esclusione dei propri e catena breve. */
+const CHAT_EVENTS = new Set(['chat_message']);
+const CHAT_DERIVED = new Set(['chat_message', 'command', 'command_cooldown']);
+
+/**
+ * Rete di sicurezza senza provenienza: se l'eco di un messaggio proprio non viene riconosciuta
+ * (id mancante, testo alterato dalla piattaforma), ogni eco sembra un messaggio nuovo. Più di
+ * OWN_BURST_MAX esecuzioni della stessa azione in OWN_BURST_MS da messaggi dell'account collegato
+ * (ruolo broadcaster) sono un ciclo: l'azione viene sospesa. Uno streamer che scrive a mano non ci arriva.
+ */
+export const OWN_BURST_MAX = 10;
+const OWN_BURST_MS = 30_000;
+
+export type LoopBlockReason = 'self_trigger' | 'own_message' | 'chain_limit' | 'chat_chain_limit' | 'root_budget' | 'loop_detected' | 'own_account_burst';
+export const LOOP_BLOCK_REASONS: readonly LoopBlockReason[] = ['self_trigger', 'own_message', 'chain_limit', 'chat_chain_limit', 'root_budget', 'loop_detected', 'own_account_burst'];
+
+/** Voce di audit prodotta dalla protezione dai cicli (il modulo la scrive nell'audit log). */
+export interface LoopAuditEntry {
+  action: 'automation.loop_blocked' | 'automation.loop_suspended';
+  target: string;
+  details: Record<string, unknown>;
+}
 const PARALLEL_LIMIT = 16;
 const HISTORY_MS = 7 * 86_400_000;
 /** Passi conservati nella traccia di un'esecuzione (i successivi sono contati, non registrati). */
@@ -178,6 +216,10 @@ export interface EngineOptions {
   maxQueued?: number;
   /** Scheduler unico del server: la ripresa delle esecuzioni ritardate passa da qui. */
   tasks?: TaskScheduler;
+  /** Audit log della protezione dai cicli (blocchi e sospensioni). */
+  audit?: (e: LoopAuditEntry) => void;
+  /** Chiamata quando la protezione sospende (disattiva) un'azione. */
+  onSuspend?: (actionId: string) => void;
 }
 
 type RunRow = { id: string; action_id: string; args: string; attempt: number; source: string };
@@ -214,6 +256,16 @@ export class AutomationEngine {
   onRun: ((run: ActionRunDto) => void) | null;
   /** Chiamata quando una sub-action modifica i timer (lo scheduler li riprogramma). */
   onTimersChanged: (() => void) | null = null;
+  private readonly audit: ((e: LoopAuditEntry) => void) | null;
+  private readonly onSuspend: ((actionId: string) => void) | null;
+  /** Catene attive: esecuzioni create e livelli a cui ogni azione è comparsa. */
+  private readonly roots = new Map<string, { at: number; runs: number; depths: Map<string, Set<number>> }>();
+  /** Blocchi per motivo (diagnostica) e stato della deduplicazione dell'audit. */
+  private readonly blocked: Record<LoopBlockReason, number> = { self_trigger: 0, own_message: 0, chain_limit: 0, chat_chain_limit: 0, root_budget: 0, loop_detected: 0, own_account_burst: 0 };
+  /** Esecuzioni recenti per azione nate da messaggi dell'account collegato senza provenienza riconosciuta. */
+  private readonly ownBursts = new Map<string, number[]>();
+  private suspendedCount = 0;
+  private readonly blockAudit = new Map<string, { at: number; suppressed: number }>();
 
   constructor(o: EngineOptions) {
     this.store = o.store;
@@ -223,6 +275,8 @@ export class AutomationEngine {
     this.queueManager = o.queues ?? new QueueManager();
     this.maxQueued = o.maxQueued ?? MAX_QUEUED_PER_QUEUE;
     this.tasks = o.tasks ?? null;
+    this.audit = o.audit ?? null;
+    this.onSuspend = o.onSuspend ?? null;
   }
 
   // --- Registro sub-action ------------------------------------------------
@@ -269,10 +323,14 @@ export class AutomationEngine {
     return this.tempGlobals.has(name) ? this.tempGlobals.get(name) : this.store.getGlobal(name);
   }
   setGlobal(name: string, value: unknown, persisted: boolean): void {
+    const before = this.tempGlobals.has(name) || this.store.getGlobal(name) !== undefined ? stringify(this.getGlobal(name)) : undefined;
     if (persisted) {
       this.tempGlobals.delete(name);
       this.store.setGlobal(name, value);
     } else this.tempGlobals.set(name, value);
+    // «Variabile modificata»: solo se il valore cambia. Riscrivere lo stesso valore non è una modifica
+    // e non deve riattivare i trigger (era una fonte di cicli, SR-11).
+    if (before === stringify(value)) return;
     this.publish({ platform: 'system', type: 'global_changed', data: { name, value: stringify(value), persisted } });
   }
   deleteGlobal(name: string): boolean {
@@ -287,12 +345,101 @@ export class AutomationEngine {
     this.tempGlobals.clear();
   }
 
-  publish(e: EventInput): void {
+  /**
+   * Pubblica un evento interno. Se è in corso un'esecuzione (o un'altra origine di StreamForge),
+   * l'evento ne porta la provenienza in `data.__origin`; `origin` la imposta esplicitamente
+   * (`null`: nessuna origine).
+   */
+  publish(e: EventInput, origin?: StreamForgeOrigin | null): void {
+    const o = origin === undefined ? this.activeOrigin() : origin;
     try {
-      this.bus.publish(e);
+      this.bus.publish(o ? { ...e, data: { ...(e.data ?? {}), __origin: o } } : e);
     } catch (err) {
       this.log.warn({ err }, 'Evento interno rifiutato');
     }
+  }
+
+  /** Origine corrente, se appartiene a un'esecuzione ancora attiva (o non è di un'esecuzione). */
+  activeOrigin(): StreamForgeOrigin | undefined {
+    const o = currentOrigin();
+    if (o?.source === 'action' && o.runId && !this.controllers.has(o.runId)) return undefined;
+    return o;
+  }
+
+  // --- Protezione dai cicli (SR-02) -----------------------------------------
+  /** Motivo per cui un evento con origine non deve avviare l'azione `a` dal trigger `t`, o null. */
+  private loopGuard(o: StreamForgeOrigin, a: ActionDef, t: TriggerDef, e: StreamEvent): LoopBlockReason | null {
+    const chain = o.chain + 1;
+    if (o.actionId && o.actionId === a.id) return 'self_trigger';
+    if (CHAT_EVENTS.has(e.type) && t.criteria.includeOwnMessages !== true) return 'own_message';
+    if (chain > MAX_CHAIN) return 'chain_limit';
+    if (CHAT_DERIVED.has(e.type) && chain > MAX_CHAT_CHAIN) return 'chat_chain_limit';
+    const r = this.roots.get(o.root);
+    if (r) {
+      if (r.runs >= ROOT_BUDGET) return 'root_budget';
+      const d = r.depths.get(a.id);
+      if (d && !d.has(chain) && d.size + 1 >= LOOP_DEPTHS) return 'loop_detected';
+    }
+    return null;
+  }
+
+  private noteRun(root: string, actionId: string, chain: number, count: boolean): void {
+    const t = Date.now();
+    let r = this.roots.get(root);
+    if (!r) {
+      if (this.roots.size >= ROOT_PRUNE_AT) for (const [k, v] of this.roots) if (t - v.at > ROOT_TTL_MS) this.roots.delete(k);
+      if (this.roots.size >= ROOT_PRUNE_AT) this.roots.delete(this.roots.keys().next().value!);
+      r = { at: t, runs: 0, depths: new Map() };
+      this.roots.set(root, r);
+    }
+    r.at = t;
+    if (count) r.runs++;
+    let d = r.depths.get(actionId);
+    if (!d) r.depths.set(actionId, (d = new Set()));
+    d.add(chain);
+  }
+
+  /** Rete di sicurezza: troppe esecuzioni da messaggi dell'account collegato non riconosciuti come propri. */
+  private ownBurst(a: ActionDef, e: StreamEvent): boolean {
+    if (!CHAT_DERIVED.has(e.type) || e.test || !Array.isArray(e.data.roles) || !e.data.roles.includes('broadcaster')) return false;
+    const now = Date.now();
+    const list = (this.ownBursts.get(a.id) ?? []).filter((t) => now - t < OWN_BURST_MS);
+    if (list.length >= OWN_BURST_MAX) {
+      this.ownBursts.set(a.id, list);
+      return true;
+    }
+    list.push(now);
+    this.ownBursts.set(a.id, list);
+    if (this.ownBursts.size > 1000) for (const [k, v] of this.ownBursts) if (!v.length || now - v[v.length - 1]! >= OWN_BURST_MS) this.ownBursts.delete(k);
+    return false;
+  }
+
+  private onBlocked(reason: LoopBlockReason, a: ActionDef, t: TriggerDef, e: StreamEvent, o: StreamForgeOrigin | null): void {
+    this.blocked[reason]++;
+    const details = { reason, actionName: a.name, triggerType: t.type, eventType: e.type, platform: e.platform, chain: o ? o.chain + 1 : null, originAction: o?.actionId ?? null, originSource: o?.source ?? null };
+    // Ciclo riconosciuto: l'azione responsabile viene sospesa (disattivata), non cancellata.
+    if ((reason === 'loop_detected' || reason === 'own_account_burst') && a.enabled && this.store.setActionEnabled(a.id, false)) {
+      this.suspendedCount++;
+      this.log.warn({ action: a.name, actionId: a.id, ...details }, 'Ciclo di automazione rilevato: azione sospesa');
+      this.audit?.({ action: 'automation.loop_suspended', target: a.id, details });
+      this.onSuspend?.(a.id);
+    }
+    const key = `${a.id}\u0000${reason}`;
+    const now = Date.now();
+    const w = this.blockAudit.get(key);
+    if (w && now - w.at < BLOCK_AUDIT_MS) {
+      w.suppressed++;
+      return;
+    }
+    if (this.blockAudit.size >= COOLDOWN_PRUNE_AT) for (const [k, v] of this.blockAudit) if (now - v.at >= BLOCK_AUDIT_MS) this.blockAudit.delete(k);
+    this.blockAudit.set(key, { at: now, suppressed: 0 });
+    this.log.warn({ action: a.name, actionId: a.id, ...details, suppressedSinceLast: w?.suppressed ?? 0 }, 'Esecuzione bloccata dalla protezione dai cicli');
+    this.audit?.({ action: 'automation.loop_blocked', target: a.id, details: { ...details, suppressedSinceLast: w?.suppressed ?? 0 } });
+  }
+
+  /** Diagnostica della protezione dai cicli. */
+  loopGuardStats(): { blocked: Record<LoopBlockReason, number>; suspended: number; activeChains: number } {
+    return { blocked: { ...this.blocked }, suspended: this.suspendedCount, activeChains: this.roots.size };
   }
 
   // --- Trigger ------------------------------------------------------------
@@ -302,13 +449,31 @@ export class AutomationEngine {
     const types = [...triggerTypesFor(e), ...this.extraTriggerTypesFor(e)];
     if (!types.length) return 0;
     let created = 0;
+    const origin = readOrigin(e.data);
+    if (origin?.actionId) this.noteRun(origin.root, origin.actionId, origin.chain, false);
     for (const t of this.store.triggersOfTypes(types)) {
       if (!triggerMatches(t, e)) continue;
       const a = this.store.action(t.actionId);
       if (!a || !a.enabled || a.kind === 'macro') continue;
+      if (origin) {
+        const reason = this.loopGuard(origin, a, t, e);
+        if (reason) {
+          this.onBlocked(reason, a, t, e, origin);
+          continue;
+        }
+      } else if (this.ownBurst(a, e)) {
+        this.onBlocked('own_account_burst', a, t, e, null);
+        continue;
+      }
       if (!this.passCooldown(a, e.user?.login ?? '')) continue;
-      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type }, priority: a.priority });
-      if (id) created++;
+      // La catena prosegue da quella dell'origine; un evento esterno ne inizia una nuova.
+      const chain = origin ? origin.chain + 1 : 0;
+      const root = origin?.root ?? `event:${e.id}`;
+      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type, __chain: chain, __root: root }, priority: a.priority });
+      if (id) {
+        created++;
+        if (origin) this.noteRun(root, a.id, chain, true);
+      }
     }
     if (created) this.pump();
     return created;
@@ -318,7 +483,8 @@ export class AutomationEngine {
   enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number): string | null {
     const a = this.store.action(actionId);
     if (!a) return null;
-    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args, priority: priority ?? a.priority });
+    // Avvio manuale o da API: catena nuova. Le chiavi riservate (`__chain`, `__root`, `__origin`) non arrivano dall'esterno.
+    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: stripReserved(args), priority: priority ?? a.priority });
     this.pump();
     return id;
   }
@@ -536,8 +702,18 @@ export class AutomationEngine {
     }
     let status: 'done' | 'failed' | 'cancelled' = 'done';
     let error: string | null = null;
+    const chain = Number(rawArgs.__chain);
+    const origin: StreamForgeOrigin = {
+      kind: 'streamforge',
+      source: 'action',
+      runId,
+      actionId: action.id,
+      chain: Number.isInteger(chain) && chain > 0 ? Math.min(chain, MAX_CHAIN + 1) : 0,
+      root: typeof rawArgs.__root === 'string' && rawArgs.__root ? rawArgs.__root : `run:${runId}`,
+    };
     try {
-      await this.runTopLevel(ctx);
+      // Tutto ciò che l'esecuzione produce (eventi, messaggi in chat) porta questa origine.
+      await withOrigin(origin, () => this.runTopLevel(ctx));
     } catch (e) {
       if (!(e instanceof BreakSignal)) {
         error = e instanceof Error ? e.message : String(e);
@@ -621,6 +797,7 @@ export class AutomationEngine {
     const args: Record<string, unknown> = {};
     for (const [k, v] of parent.args) args[k] = v;
     args.__chain = chain;
+    if (typeof args.__root !== 'string' || !args.__root) args.__root = `run:${parent.runId}`;
     this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
   }

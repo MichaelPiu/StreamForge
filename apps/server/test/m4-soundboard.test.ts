@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_SOUNDBOARD_SETTINGS, type EffectCommand, type SoundboardSettings, type SoundDef } from '@streamforge/shared';
 import { Database } from '../src/core/db/database.ts';
 import { migrate } from '../src/core/db/migrate.ts';
+import type { StreamForgeOrigin } from '../src/core/origin.ts';
 import { QueueManager } from '../src/core/queue.ts';
 import { writeZip } from '../src/core/zip.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from '../src/modules/automation/store.ts';
@@ -115,7 +116,7 @@ describe('validazione dei file audio', () => {
 });
 
 // --- Motore con overlay simulato --------------------------------------------------------------
-async function engineSetup(o: { settings?: (s: SoundboardSettings) => void; clients?: number; blocked?: string[] } = {}) {
+async function engineSetup(o: { settings?: (s: SoundboardSettings) => void; clients?: number; blocked?: string[]; origin?: () => StreamForgeOrigin | undefined } = {}) {
   const dir = tempDir('sf-sb-');
   const db = new Database(join(dir, 'db.sqlite'));
   await migrate(db, [...AUTOMATION_MIGRATIONS, ...SOUNDBOARD_MIGRATIONS], join(dir, 'bk'));
@@ -132,6 +133,7 @@ async function engineSetup(o: { settings?: (s: SoundboardSettings) => void; clie
   ];
   const sent: EffectCommand[] = [];
   const published: string[] = [];
+  const origins: (StreamForgeOrigin | null)[] = [];
   const clock = { t: 1_000_000 };
   const queues = new QueueManager();
   const engine = new SoundboardEngine(store, {
@@ -139,17 +141,38 @@ async function engineSetup(o: { settings?: (s: SoundboardSettings) => void; clie
     deliver: (cmd) => (sent.push(cmd), o.clients ?? 1),
     ledger: auto.ledger,
     blocked: (p, l) => (o.blocked ?? []).includes(`${p}:${l}`),
-    publish: (e) => published.push(e.type),
+    publish: (e, origin) => (published.push(e.type), origins.push(origin)),
+    origin: o.origin,
     notify: () => {},
     queues,
     now: () => clock.t,
   });
   const playIds = () => sent.filter((c) => c.op === 'play').map((c) => (c as Extract<EffectCommand, { op: 'play' }>).job.id);
   const tick = () => new Promise((r) => setImmediate(r));
-  return { dir, db, auto, store, engine, sent, published, clock, queues, playIds, tick, close: () => (engine.dispose(), db.close(), cleanup(dir)) };
+  return { dir, db, auto, store, engine, sent, published, origins, clock, queues, playIds, tick, close: () => (engine.dispose(), db.close(), cleanup(dir)) };
 }
 
 describe('motore della soundboard', () => {
+  // SR-02: soundboard_played si pubblica a riproduzione finita, quando l'esecuzione che l'ha
+  // chiesta è già terminata. L'origine va catturata alla richiesta, altrimenti l'evento
+  // arriverebbe senza provenienza e potrebbe riattivare l'azione che ha suonato.
+  it('soundboard_played porta l\'origine di chi ha chiesto la riproduzione (SR-02)', async () => {
+    let active: StreamForgeOrigin | undefined = { kind: 'streamforge', source: 'action', actionId: 'act1', runId: 'r1', chain: 2, root: 'root1' };
+    const t = await engineSetup({ origin: () => active });
+    expect(t.engine.play({ ref: 'airhorn', source: 'test', checks: false }).ok).toBe(true);
+    active = undefined; // l'esecuzione è finita prima della fine del suono
+    t.engine.ack(t.playIds()[0]!);
+    await t.tick();
+    expect(t.published).toEqual(['soundboard_played']);
+    expect(t.origins[0]).toMatchObject({ actionId: 'act1', chain: 2, root: 'root1' });
+    // Senza origine attiva (dashboard, chat): nessuna provenienza.
+    expect(t.engine.play({ ref: 'bonk', source: 'test', checks: false }).ok).toBe(true);
+    t.engine.ack(t.playIds()[1]!);
+    await t.tick();
+    expect(t.origins[1]).toBeNull();
+    t.close();
+  });
+
   it('usa la lane del Queue Manager comune; in coda uno alla volta, ordine per priorità', async () => {
     const t = await engineSetup();
     t.store.saveRule({ ...t.engine.sounds().find((s) => s.soundId === 'c')!, priority: 90 });

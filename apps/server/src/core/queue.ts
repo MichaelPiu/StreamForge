@@ -12,6 +12,7 @@
  * Così code diverse condividono la stessa logica di avvio, backpressure e misura, senza
  * duplicare motori.
  */
+import { detached } from './origin.ts';
 
 export interface Backlog<T> {
   /** Elementi in attesa (per backpressure e statistiche). */
@@ -97,7 +98,7 @@ export class Lane<T> {
             finished = true;
             this.runningCount--;
             this.counters.completed++;
-            if (!this.disposed) setImmediate(() => this.pump());
+            if (!this.disposed) setImmediate(() => detached(() => this.pump()));
           };
           try {
             this.o.start(item, done);

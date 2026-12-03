@@ -7,6 +7,7 @@ import { INTEGRATION_MIGRATIONS, IntegrationConfigStore } from '../../integratio
 import { TWITCH_ENDPOINTS, TWITCH_SCOPES, TwitchConnector, TwitchError } from '../../integrations/twitch/connector.ts';
 import { ObsConnector } from '../../integrations/obs/connector.ts';
 import type { AutomationEngine, RunCtx } from '../automation/engine.ts';
+import { freshOrigin, stripReserved, withOrigin } from '../../core/origin.ts';
 
 /**
  * Integrazioni reali (Twitch, OBS Studio, Desktop Bridge): configurazione dalla dashboard,
@@ -171,7 +172,8 @@ export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twit
       app.post('/api/v1/chat/send', { preHandler: guards.mutate, config: { rateLimit: { max: 30, timeWindow: '1 minute' } }, schema: { body: Type.Object({ platform: Type.Union([Type.Literal('twitch'), Type.Literal('youtube'), Type.Literal('kick')]), message: Type.String({ minLength: 1, maxLength: 500 }) }, { additionalProperties: false }) } }, async (req) => {
         const b = req.body as { platform: string; message: string };
         try {
-          await integrations.invoke(b.platform, 'chat.send', { message: b.message });
+          // Messaggio della dashboard: è di StreamForge, la sua eco non attiva i trigger di chat (salvo opt-in).
+          await withOrigin(freshOrigin('dashboard'), () => integrations.invoke(b.platform, 'chat.send', { message: b.message }));
         } catch (e) {
           if (e instanceof TwitchError) return tw(e);
           throw new HttpError(409, 'unavailable', e instanceof Error ? e.message : String(e));
@@ -185,7 +187,7 @@ export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twit
       app.post('/api/v1/bridge/event', { preHandler: guards.mutate, config: { rateLimit: { max: 300, timeWindow: '1 minute' } }, schema: { body: Type.Object({ type: Type.Union([Type.Literal('midi'), Type.Literal('voice'), Type.Literal('hotkey'), Type.Literal('gamepad')]), data: Type.Record(Type.String({ maxLength: 20 }), Type.Union([Type.String({ maxLength: 200 }), Type.Number(), Type.Boolean()])) }, { additionalProperties: false }) } }, async (req) => {
         const b = req.body as { type: string; data: Record<string, unknown> };
         bridge.heartbeat(bridge.features);
-        ctx.bus.publish({ platform: 'bridge', type: b.type, user: { id: req.session!.user.id, login: req.session!.user.username, displayName: req.session!.user.username }, data: b.data });
+        ctx.bus.publish({ platform: 'bridge', type: b.type, user: { id: req.session!.user.id, login: req.session!.user.username, displayName: req.session!.user.username }, data: stripReserved(b.data) });
         return { ok: true };
       });
     },

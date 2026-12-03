@@ -233,6 +233,49 @@ describe('effetti interattivi: server', () => {
     c.close();
   });
 
+  // SR-02: effect_played arriva a effetto finito, dopo la fine dell'esecuzione che l'ha chiesto.
+  // Senza l'origine catturata alla richiesta, un'azione «su effetto riprodotto → riproduci effetto»
+  // si riattiverebbe all'infinito (una volta per riproduzione).
+  it('azione su «effetto riprodotto» che riproduce un effetto: nessuna autoriattivazione (SR-02)', async () => {
+    const effects = (await call<{ effects: { id: string; name: string }[] }>(s.base, sess, 'GET', '/api/v1/effects')).body.effects;
+    const bonk = effects.find((e) => e.name === 'Bonk')!;
+    const node = { id: 'fx1', type: 'effects.play', enabled: true, params: { effectId: bonk.id, priority: 50 } };
+    const a = await call<{ id: string }>(s.base, sess, 'POST', '/api/v1/automation/actions', { name: 'Eco effetto', queueId: 'default', subActions: [node], triggers: [{ type: 'effect_played', criteria: {} }] });
+    expect(a.status, JSON.stringify(a.body)).toBe(201);
+    // Cooldown e deduplicazione azzerati: altrimenti la coda scarterebbe l'effetto dell'azione e
+    // il ciclo non verrebbe mai messo alla prova.
+    const prev = (await call<{ settings: EffectsSettings }>(s.base, sess, 'GET', '/api/v1/effects')).body.settings;
+    expect((await call(s.base, sess, 'PUT', '/api/v1/effects/settings', { ...prev, userCooldownMs: 0, globalCooldownMs: 0, dedupWindowMs: 0 })).status).toBe(200);
+    // Coda libera: i test precedenti possono aver lasciato un effetto «in riproduzione».
+    for (const op of ['stop_all', 'clear']) expect((await call(s.base, sess, 'POST', `/api/v1/effects/queue/${op}`)).status).toBeLessThan(300);
+    const c = await connect();
+    let acked = 0;
+    const pump = setInterval(() => {
+      for (const m of fxMsgs(c).slice(acked)) {
+        c.send({ type: 'ack', seq: m.seq });
+        acked++;
+      }
+    }, 20);
+    try {
+      // Un effetto esterno (dalla dashboard) avvia la catena.
+      const runs = () => s.sf.ctx.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM automation_runs WHERE action_id = ?', [a.body.id])!.n;
+      const before = s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type = 'effect_played'")!.n;
+      expect((await call(s.base, sess, 'POST', `/api/v1/effects/items/${bonk.id}/test`)).status).toBeLessThan(300);
+      await waitUntil(() => runs() >= 1, 5000);
+      // Attesa ampia: l'effetto dell'azione finisce e pubblica effect_played con la sua origine.
+      await waitUntil(() => s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type = 'effect_played'")!.n >= before + 2, 8000);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(runs()).toBe(1);
+      const blocked = s.sf.ctx.db.all<{ details: string }>("SELECT details FROM audit_log WHERE action = 'automation.loop_blocked' AND target = ?", [a.body.id]);
+      expect(blocked.map((r) => JSON.parse(r.details).reason)).toContain('self_trigger');
+    } finally {
+      clearInterval(pump);
+      c.close();
+      s.sf.modules.automation.store.setActionEnabled(a.body.id, false);
+      await call(s.base, sess, 'PUT', '/api/v1/effects/settings', prev);
+    }
+  }, 20_000);
+
   it('effetto non valido o API senza sessione: rifiutati', async () => {
     expect((await call(s.base, sess, 'PUT', '/api/v1/effects/items/new', { name: '' })).status).toBe(400);
     expect((await call(s.base, null, 'GET', '/api/v1/effects')).status).toBe(401);

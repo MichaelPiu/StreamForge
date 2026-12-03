@@ -1,5 +1,6 @@
 import type { Connector, ConnectorContext } from '../../core/integrations.ts';
 import { OutboundHttp } from '../../core/net/outbound.ts';
+import { SentRegistry, currentOrigin, freshOrigin } from '../../core/origin.ts';
 import type { IntegrationConfigStore } from '../config-store.ts';
 
 /**
@@ -174,8 +175,11 @@ export class TwitchConnector implements Connector {
   private stopped = true;
   private keepaliveMs = 15_000;
   private seen = new Set<string>();
-  /** Messaggi inviati da StreamForge: marcati isBot per non attivare comandi (niente cicli). */
-  private sent = new Set<string>();
+  /**
+   * Messaggi inviati da StreamForge (per id e, finché Twitch non risponde, per impronta): la loro
+   * eco in chat riceve `isBot` e l'origine (`__origin`) per la protezione dai cicli.
+   */
+  private readonly sent = new SentRegistry();
   private device: { deviceCode: string; userCode: string; uri: string; expiresAt: number; interval: number } | null = null;
 
   private readonly outbound: OutboundHttp;
@@ -355,7 +359,10 @@ export class TwitchConnector implements Connector {
         this.seen.add(id);
         if (this.seen.size > 5000) this.seen = new Set([...this.seen].slice(-1000));
         const ev = mapNotification(msg.metadata!.subscription_type!, msg.payload!.event!, `ev:${id}`, this.config().userId);
-        if (ev && ev.type === 'chat_message' && this.sent.has(String(ev.data?.messageId))) ev.data = { ...ev.data, isBot: true };
+        if (ev && ev.type === 'chat_message') {
+          const own = this.sent.match(typeof ev.data?.messageId === 'string' ? ev.data.messageId : null, ev.message, !!ev.user?.id && ev.user.id === this.config().userId);
+          if (own) ev.data = { ...ev.data, isBot: true, __origin: own };
+        }
         if (ev) this.ctx?.emit(ev);
       } else if (t === 'revocation') {
         this.ctx?.log.warn({ type: msg.payload?.subscription?.type, status: msg.payload?.subscription?.status }, 'Sottoscrizione EventSub revocata');
@@ -409,13 +416,20 @@ export class TwitchConnector implements Connector {
       case 'chat.send': {
         const message = String(p.message ?? '').slice(0, 500);
         if (!message.trim()) return null;
-        const r = await this.helix<{ data: { is_sent: boolean; drop_reason?: { message: string } }[] }>('POST', '/chat/messages', { broadcaster_id: uid, sender_id: uid, message, ...(p.replyTo ? { reply_parent_message_id: String(p.replyTo) } : {}) });
-        if (r.data[0] && !r.data[0].is_sent) throw new TwitchError(400, `Messaggio non inviato: ${r.data[0].drop_reason?.message ?? 'rifiutato da Twitch'}`);
-        const mid = (r.data[0] as { message_id?: string } | undefined)?.message_id;
-        if (mid) {
-          this.sent.add(mid);
-          if (this.sent.size > 500) this.sent = new Set([...this.sent].slice(-200));
+        // Registrato prima dell'invio: l'eco può arrivare via EventSub prima della risposta HTTP.
+        const ref = this.sent.begin(message, currentOrigin() ?? freshOrigin('other'));
+        let r: { data: { is_sent: boolean; message_id?: string; drop_reason?: { message: string } }[] };
+        try {
+          r = await this.helix('POST', '/chat/messages', { broadcaster_id: uid, sender_id: uid, message, ...(p.replyTo ? { reply_parent_message_id: String(p.replyTo) } : {}) });
+        } catch (e) {
+          this.sent.cancel(ref);
+          throw e;
         }
+        if (r.data[0] && !r.data[0].is_sent) {
+          this.sent.cancel(ref);
+          throw new TwitchError(400, `Messaggio non inviato: ${r.data[0].drop_reason?.message ?? 'rifiutato da Twitch'}`);
+        }
+        this.sent.confirm(ref, r.data[0]?.message_id);
         return r.data[0] ?? null;
       }
       case 'chat.announce':

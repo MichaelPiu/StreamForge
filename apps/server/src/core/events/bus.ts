@@ -3,6 +3,7 @@ import type { Database } from '../db/database.ts';
 import type { Migration } from '../db/migrate.ts';
 import type { Logger } from '../logger.ts';
 import { ulid } from '../ids.ts';
+import { detached } from '../origin.ts';
 
 /**
  * Event Bus persistente (Event Engine).
@@ -294,10 +295,12 @@ export class EventBus {
   private wake(): void {
     if (!this.running || this.scheduled) return;
     this.scheduled = true;
-    setImmediate(() => {
-      this.scheduled = false;
-      this.tick();
-    });
+    setImmediate(() =>
+      detached(() => {
+        this.scheduled = false;
+        this.tick();
+      }),
+    );
   }
 
   private tick(): void {
@@ -309,7 +312,7 @@ export class EventBus {
       // si riprova più tardi. Le consegne restano salvate e verranno eseguite.
       this.log.error({ err: e }, 'Dispatcher eventi: errore, nuovo tentativo tra 5 s');
       if (this.timer) clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.tick(), 5000);
+      this.timer = setTimeout(() => detached(() => this.tick()), 5000);
       this.timer.unref();
     }
   }
@@ -349,7 +352,7 @@ export class EventBus {
     )?.t;
     if (next === null || next === undefined) return;
     const delay = Math.max(0, Math.min(next - this.now(), 60_000));
-    this.timer = setTimeout(() => this.tick(), delay);
+    this.timer = setTimeout(() => detached(() => this.tick()), delay);
     this.timer.unref();
   }
 

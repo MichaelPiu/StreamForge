@@ -187,6 +187,8 @@ export type AdminServerMessage =
   | { type: 'delivery_stats'; stats: DeliveryStats }
   | { type: 'action_run'; run: ActionRunDto }
   | { type: 'automation_debug'; session: DebugSessionDto }
+  /** Protezione dai cicli: un'azione è stata sospesa (disattivata) perché si riattivava da sola. */
+  | { type: 'automation_loop'; actionId: string; actionName: string }
   | { type: 'effect_job'; job: EffectJob }
   | { type: 'integration'; integration: IntegrationDto }
   /** Moderation (M3): a new or updated log entry, or changed settings (breaker, mode). */

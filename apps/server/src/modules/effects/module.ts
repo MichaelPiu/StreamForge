@@ -24,7 +24,8 @@ import type { AutomationModule } from '../automation/module.ts';
 import { defaultCommand } from '../automation/commands.ts';
 import type { RunCtx } from '../automation/engine.ts';
 import { EFFECTS_MIGRATIONS, EffectsStore } from './store.ts';
-import { EffectQueue } from './queue.ts';
+import { EffectQueue, type EnqueueResult } from './queue.ts';
+import type { StreamForgeOrigin } from '../../core/origin.ts';
 
 /**
  * Interactive GIF & Sound Engine: effetti (GIF/immagini/video/visual integrati + suoni), coda,
@@ -135,10 +136,30 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     persist: (j) => store.saveJob(j),
     onChange: (j) => {
       ctx.adminHub.broadcast({ type: 'effect_job', job: j });
-      if (j.status === 'done') automation.engine.publish({ platform: 'system', type: 'effect_played', sourceId: `effect:${j.id}`, user: j.user ? { id: j.user, login: j.user, displayName: j.vars.user ?? j.user } : null, data: { effectId: j.effectId, effectName: j.effectName, jobId: j.id } });
+      // L'evento effect_played porta l'origine di chi ha accodato l'effetto (protezione dai cicli).
+      if (j.status === 'done') automation.engine.publish({ platform: 'system', type: 'effect_played', sourceId: `effect:${j.id}`, user: j.user ? { id: j.user, login: j.user, displayName: j.vars.user ?? j.user } : null, data: { effectId: j.effectId, effectName: j.effectName, jobId: j.id } }, effectOrigins.get(j.id) ?? enqueuing);
+      if (!['pending_approval', 'queued', 'playing'].includes(j.status)) effectOrigins.delete(j.id);
     },
     deliver: (cmd) => deliverCmd(cmd),
   });
+
+  /** Provenienza degli effetti accodati da un'automazione, fino alla fine della riproduzione. */
+  const effectOrigins = new Map<string, StreamForgeOrigin>();
+  let enqueuing: StreamForgeOrigin | null = null;
+  const enqueueFx = (r: Parameters<EffectQueue['enqueue']>[0]): EnqueueResult => {
+    const o = automation.engine.activeOrigin() ?? null;
+    enqueuing = o;
+    try {
+      const res = queue.enqueue(r);
+      if (o && res.job && ['pending_approval', 'queued', 'playing'].includes(res.job.status)) {
+        effectOrigins.set(res.job.id, o);
+        if (effectOrigins.size > 5000) effectOrigins.delete(effectOrigins.keys().next().value!);
+      }
+      return res;
+    } finally {
+      enqueuing = null;
+    }
+  };
 
   overlays.setEffectsHooks({
     config: (): OverlayServerMessage => ({ type: 'config', mode: 'effects', doc: null, state: { counts: { follows: 0, subs: 0, donations: 0, bits: 0 }, session: { follows: 0, subs: 0, donations: 0, bits: 0 }, recent: [], topDonor: null, leaderboard: [], vars: {} }, effects: configCommand() }),
@@ -187,7 +208,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
       search = { provider: provider as 'giphy' | 'tenor', query: chk.query, rating: r.rating };
       store.addHistory(chk.query);
     }
-    return queue.enqueue({ effect, search, user: ctxArgs.user, platform: ctxArgs.platform, source: ctxArgs.source, vars: { ...ctxArgs.vars, query: chk.query }, needsApproval: r.approval && !opts.bypass, bypassLimits: opts.bypass });
+    return enqueueFx({ effect, search, user: ctxArgs.user, platform: ctxArgs.platform, source: ctxArgs.source, vars: { ...ctxArgs.vars, query: chk.query }, needsApproval: r.approval && !opts.bypass, bypassLimits: opts.bypass });
   };
 
   // --- Sub-action ------------------------------------------------------------------
@@ -210,7 +231,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     const e = store.effect(id) ?? store.effectByName(id);
     if (!e) throw new Error('Effetto non trovato');
     const a = argsOf(c);
-    report(c, queue.enqueue({ effect: e, user: a.user, platform: a.platform, source: a.source, vars: a.vars, priority: typeof p.priority === 'number' ? p.priority : undefined, bypassLimits: a.roles.includes('broadcaster') }));
+    report(c, enqueueFx({ effect: e, user: a.user, platform: a.platform, source: a.source, vars: a.vars, priority: typeof p.priority === 'number' ? p.priority : undefined, bypassLimits: a.roles.includes('broadcaster') }));
   });
   E.register('effects.play_random', (c, p) => {
     const tag = c.sub(p.collection).trim().toLowerCase();
@@ -218,7 +239,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     const e = pool[Math.floor(Math.random() * pool.length)];
     if (!e) throw new Error(`Nessun effetto nella collezione "${tag}"`);
     const a = argsOf(c);
-    report(c, queue.enqueue({ effect: e, user: a.user, platform: a.platform, source: a.source, vars: a.vars, priority: typeof p.priority === 'number' ? p.priority : undefined }));
+    report(c, enqueueFx({ effect: e, user: a.user, platform: a.platform, source: a.source, vars: a.vars, priority: typeof p.priority === 'number' ? p.priority : undefined }));
   });
   E.register('effects.random', (c, p) => {
     const tag = c.sub(p.tag).trim().toLowerCase();
@@ -226,7 +247,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     const e = pool[Math.floor(Math.random() * pool.length)];
     if (!e) throw new Error('Nessun effetto disponibile');
     const a = argsOf(c);
-    report(c, queue.enqueue({ effect: e, user: a.user, platform: a.platform, source: a.source, vars: a.vars }));
+    report(c, enqueueFx({ effect: e, user: a.user, platform: a.platform, source: a.source, vars: a.vars }));
   });
   E.register('effects.search', (c, p) => {
     const a = argsOf(c);
@@ -238,7 +259,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     const s = store.sound(c.sub(p.soundId));
     if (!s) throw new Error('Suono non trovato');
     const a = argsOf(c);
-    report(c, queue.enqueue({ effect: soundEffect(s, c.num(p.volume, s.volume)), user: a.user, platform: a.platform, source: a.source, vars: a.vars, bypassLimits: true }));
+    report(c, enqueueFx({ effect: soundEffect(s, c.num(p.volume, s.volume)), user: a.user, platform: a.platform, source: a.source, vars: a.vars, bypassLimits: true }));
   });
   E.register('effects.sound_pack', (c, p) => {
     const pack = c.sub(p.pack).trim().toLowerCase();
@@ -246,7 +267,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     const s = list[Math.floor(Math.random() * list.length)];
     if (!s) throw new Error('Pacchetto di suoni vuoto o inesistente');
     const a = argsOf(c);
-    report(c, queue.enqueue({ effect: soundEffect(s, c.num(p.volume, s.volume)), user: a.user, platform: a.platform, source: a.source, vars: a.vars, bypassLimits: true }));
+    report(c, enqueueFx({ effect: soundEffect(s, c.num(p.volume, s.volume)), user: a.user, platform: a.platform, source: a.source, vars: a.vars, bypassLimits: true }));
   });
   E.register('effects.stop', () => {
     queue.skip();
@@ -327,7 +348,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
       app.post('/api/v1/effects/items/:id/test', { preHandler: guards.mutate, config: { rateLimit: { max: 60, timeWindow: '1 minute' } }, schema: { params: Id } }, async (req) => {
         const e = store.effect((req.params as { id: string }).id);
         if (!e) throw new HttpError(404, 'not_found', 'Effetto non trovato');
-        const r = queue.enqueue({ effect: e, user: req.session!.user.username, platform: 'system', source: 'test:dashboard', vars: { user: req.session!.user.username, target: 'tester', command: '!test', message: 'test' }, bypassLimits: true });
+        const r = enqueueFx({ effect: e, user: req.session!.user.username, platform: 'system', source: 'test:dashboard', vars: { user: req.session!.user.username, target: 'tester', command: '!test', message: 'test' }, bypassLimits: true });
         return r.ok ? { ok: true, job: r.job } : { ok: false, reason: r.reason };
       });
       app.put('/api/v1/effects/sounds/:id', { preHandler: guards.mutate, schema: { params: Id, body: Type.Object({ name: Type.String({ minLength: 1, maxLength: 60 }), pack: Type.String({ maxLength: 60 }), src: Type.String({ maxLength: 60 }), volume: Type.Number({ minimum: 0, maximum: 100 }), tags: Type.Optional(Type.Array(Type.String({ maxLength: 30 }), { maxItems: 20 })) }, { additionalProperties: false }) } }, async (req) => {
@@ -347,7 +368,7 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
       app.post('/api/v1/effects/sounds/:id/test', { preHandler: guards.mutate, schema: { params: Id } }, async (req) => {
         const s = store.sound((req.params as { id: string }).id);
         if (!s) throw new HttpError(404, 'not_found', 'Suono non trovato');
-        const r = queue.enqueue({ effect: soundEffect(s, s.volume), source: 'test:dashboard', bypassLimits: true });
+        const r = enqueueFx({ effect: soundEffect(s, s.volume), source: 'test:dashboard', bypassLimits: true });
         return { ok: r.ok, reason: r.ok ? null : r.reason };
       });
 

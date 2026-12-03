@@ -2,6 +2,7 @@ import { Type } from 'typebox';
 import {
   type ActionDef,
   type AutomationBundle,
+  type CommandDef,
   type SubActionNode,
   type StreamEvent,
   type TriggerDef,
@@ -15,7 +16,8 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
-import { AutomationEngine } from './engine.ts';
+import { AutomationEngine, MAX_CHAT_CHAIN } from './engine.ts';
+import { readOrigin, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 import { AutomationDebugger, DebugError } from './debugger.ts';
 import { filesDirOf, registerCoreSubActions } from './core-subactions.ts';
 import { decide, matchCommand, userRoles } from './commands.ts';
@@ -44,7 +46,17 @@ export interface AutomationModule extends AppModule {
 
 export function automationModule(ctx: AppContext): AutomationModule {
   const store = new AutomationStore(ctx.db);
-  const engine = new AutomationEngine({ store, bus: ctx.bus, log: ctx.log, queues: ctx.queues, tasks: ctx.scheduler, onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined, trace: undefined } }) });
+  const engine = new AutomationEngine({
+    store,
+    bus: ctx.bus,
+    log: ctx.log,
+    queues: ctx.queues,
+    tasks: ctx.scheduler,
+    onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined, trace: undefined } }),
+    // Protezione dai cicli (SR-02): blocchi e sospensioni nell'audit log, sospensioni anche in dashboard.
+    audit: (e) => ctx.audit.record({ actorType: 'system', action: e.action, target: e.target, details: e.details }),
+    onSuspend: (id) => ctx.adminHub.broadcast({ type: 'automation_loop', actionId: id, actionName: store.action(id)?.name ?? id }),
+  });
   setKnownTypes({ sub: (t) => engine.isKnownSubAction(t), trigger: (t) => engine.isKnownTrigger(t) });
   const debug = new AutomationDebugger(engine, ctx.scheduler, (session) => ctx.adminHub.broadcast({ type: 'automation_debug', session }));
   let wsBroadcast: (name: string, data: unknown) => void = () => {};
@@ -54,7 +66,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
   const scheduler = new Scheduler({
     timers: () => store.timers(),
     schedules: () => store.schedules(),
-    fire: (kind, id, name, at) => engine.publish({ platform: 'system', type: kind, sourceId: `${kind}:${id}:${at}`, data: kind === 'timer' ? { timerId: id, timerName: name } : { scheduleId: id, scheduleName: name } }),
+    fire: (kind, id, name, at) => engine.publish({ platform: 'system', type: kind, sourceId: `${kind}:${id}:${at}`, data: kind === 'timer' ? { timerId: id, timerName: name } : { scheduleId: id, scheduleName: name } }, null),
     disableTimer: (id) => {
       const t = store.timers().find((x) => x.id === id);
       if (t) store.saveTimer({ ...t, enabled: false });
@@ -72,13 +84,30 @@ export function automationModule(ctx: AppContext): AutomationModule {
   });
 
   /** Risposta in chat sulla piattaforma d'origine, se l'integrazione è collegata. */
-  const reply = async (platform: string, message: string, replyTo: string | null) => {
+  const reply = async (platform: string, message: string, replyTo: string | null, origin: StreamForgeOrigin) => {
     if (!message.trim() || !['twitch', 'youtube', 'kick'].includes(platform)) return;
     try {
-      await ctx.integrations.invoke(platform, 'chat.send', { message, replyTo });
+      // La risposta porta l'origine del comando: la sua eco in chat è riconosciuta come messaggio proprio.
+      await withOrigin(origin, () => ctx.integrations.invoke(platform, 'chat.send', { message, replyTo }));
     } catch (e) {
       ctx.log.warn({ err: e, platform }, 'Risposta del comando non inviata');
     }
+  };
+
+  /** Comando non eseguito dalla protezione dai cicli: log e audit al massimo ogni 10 minuti per comando. */
+  const cmdBlocks = new Map<string, { at: number; suppressed: number }>();
+  const commandLoopBlocked = (c: CommandDef, o: StreamForgeOrigin) => {
+    const reason = o.commandId === c.id ? 'self_trigger' : 'chat_chain_limit';
+    const now = Date.now();
+    const w = cmdBlocks.get(c.id);
+    if (w && now - w.at < 10 * 60_000) {
+      w.suppressed++;
+      return;
+    }
+    cmdBlocks.set(c.id, { at: now, suppressed: 0 });
+    const details = { reason, command: c.name, chain: o.chain + 1, originSource: o.source, suppressedSinceLast: w?.suppressed ?? 0 };
+    ctx.log.warn({ commandId: c.id, ...details }, 'Comando bloccato dalla protezione dai cicli');
+    ctx.audit.record({ actorType: 'system', action: 'automation.loop_blocked', target: `command:${c.id}`, details });
   };
 
   const processChat = (e: StreamEvent): Record<string, unknown> => {
@@ -90,10 +119,18 @@ export function automationModule(ctx: AppContext): AutomationModule {
     if (!text) return extra;
     // Utenti bloccati dalla Moderazione (blacklist): nessun comando.
     if (login && ctx.chatPolicy?.blocksCommands(e.platform, login)) return extra;
+    // Messaggio inviato da StreamForge (eco riconosciuta): i comandi lo ignorano salvo «ignoreBot» disattivato,
+    // e mai il comando che l'ha prodotto. Oltre MAX_CHAT_CHAIN la catena si ferma.
+    const origin = readOrigin(e.data);
+    const own = origin !== null || e.data.isBot === true;
     for (const c of store.commands()) {
       if (!c.enabled) continue;
       if (c.platforms.length && !c.platforms.includes(e.platform)) continue;
-      if (c.ignoreBot && e.data.isBot === true) continue;
+      if (c.ignoreBot && own) continue;
+      if (origin && (origin.commandId === c.id || origin.chain + 1 > MAX_CHAT_CHAIN)) {
+        commandLoopBlocked(c, origin);
+        continue;
+      }
       const m = matchCommand(c, text);
       if (!m) continue;
       const d = decide(store, c, m, e, sessionStart);
@@ -111,17 +148,19 @@ export function automationModule(ctx: AppContext): AutomationModule {
         ...Object.fromEntries(m.inputs.slice(0, 20).map((v, i) => [`input${i}`, v])),
         ...m.groups,
       };
+      // L'evento del comando eredita l'origine del messaggio (stessa catena); la risposta del comando è un passaggio in più.
+      const replyOrigin: StreamForgeOrigin = { kind: 'streamforge', source: 'command', commandId: c.id, chain: origin ? origin.chain + 1 : 0, root: origin?.root ?? `command:${e.id}` };
       if (d.ok) {
-        engine.publish({ platform: 'system', type: 'command', sourceId: `cmd:${e.id}:${c.id}`, user: e.user, message: m.rawInput || null, test: e.test, data: { ...base, role: d.role } });
+        engine.publish({ platform: 'system', type: 'command', sourceId: `cmd:${e.id}:${c.id}`, user: e.user, message: m.rawInput || null, test: e.test, data: { ...base, role: d.role } }, origin);
         if (c.reply) {
           const args = new Map<string, unknown>(Object.entries({ ...base, user: e.user?.displayName ?? '', userLogin: login }));
-          void reply(e.platform, substitute(c.reply, args, (n) => engine.getGlobal(n)), base.messageId);
+          void reply(e.platform, substitute(c.reply, args, (n) => engine.getGlobal(n)), base.messageId, replyOrigin);
         }
       } else {
-        engine.publish({ platform: 'system', type: 'command_cooldown', sourceId: `cmdcd:${e.id}:${c.id}`, user: e.user, test: e.test, data: { ...base, reason: d.reason, remaining: d.remainingSec ?? 0 } });
+        engine.publish({ platform: 'system', type: 'command_cooldown', sourceId: `cmdcd:${e.id}:${c.id}`, user: e.user, test: e.test, data: { ...base, reason: d.reason, remaining: d.remainingSec ?? 0 } }, origin);
         if (c.cooldownReply && d.reason !== 'permission') {
           const args = new Map<string, unknown>(Object.entries({ ...base, user: e.user?.displayName ?? '', reason: d.reason, remaining: d.remainingSec ?? 0 }));
-          void reply(e.platform, substitute(c.cooldownReply, args, (n) => engine.getGlobal(n)), base.messageId);
+          void reply(e.platform, substitute(c.cooldownReply, args, (n) => engine.getGlobal(n)), base.messageId, replyOrigin);
         }
       }
     }
@@ -730,7 +769,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
     start() {
       engine.start();
       scheduler.start();
-      engine.publish({ platform: 'system', type: 'started', sourceId: `started:${bootId}`, data: { version: ctx.config.version } });
+      engine.publish({ platform: 'system', type: 'started', sourceId: `started:${bootId}`, data: { version: ctx.config.version } }, null);
     },
 
     async stop() {

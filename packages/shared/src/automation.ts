@@ -252,7 +252,11 @@ export const TRIGGER_CATALOG: TriggerDescriptor[] = [
     { key: 'rewardId', label: 'Id ricompensa', kind: 'text', hint: 'Vuoto = qualsiasi ricompensa' },
     { key: 'rewardTitle', label: 'Titolo ricompensa', kind: 'text' },
   ], 'twitch'),
-  ev('chat_message', 'Messaggio in chat', 'Chat', [TEXT_FILTER, { key: 'firstWords', label: 'Solo primo messaggio dell’utente nella live', kind: 'bool' }]),
+  ev('chat_message', 'Messaggio in chat', 'Chat', [
+    TEXT_FILTER,
+    { key: 'firstWords', label: 'Solo primo messaggio dell’utente nella live', kind: 'bool' },
+    { key: 'includeOwnMessages', label: 'Includi i messaggi inviati da StreamForge', kind: 'bool', default: false, hint: 'Disattivato: i messaggi inviati da azioni, comandi e dashboard non attivano il trigger. Anche se attivo, l’azione che ha inviato il messaggio non si riattiva e la catena si ferma dopo 3 passaggi.' },
+  ]),
   ev('stream_online', 'Live iniziata', 'Canale'),
   ev('stream_offline', 'Live terminata', 'Canale'),
   ev('ban', 'Utente bannato', 'Moderazione'),
