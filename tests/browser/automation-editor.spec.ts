@@ -49,11 +49,14 @@ test('editor visuale: il salvataggio conserva nodi e trigger; la prova è simula
   });
 
   await page.goto(`/automations/flow/${id}`);
+  // Barra dell'editor: altri pulsanti «Salva…» (bozza, template) stanno nei pannelli.
+  const toolbar = page.locator('header').filter({ has: page.getByRole('button', { name: 'Torna alle automazioni' }) });
+  await expect(toolbar).toHaveCount(1);
   await expect(page.getByText('Editor e2e', { exact: true }).first()).toBeVisible();
   await expect(page.getByText('valida', { exact: true })).toBeVisible();
 
   // Salvataggio dall'editor: stessa struttura, nuova versione.
-  await page.getByRole('button', { name: 'Salva' }).click();
+  await toolbar.getByRole('button', { name: 'Salva', exact: true }).click();
   await expect(page.getByText('Azione salvata (nuova versione)')).toBeVisible();
   const after = (await (await page.request.get(`/api/v1/automation/actions/${id}`)).json()) as SavedAction;
   expect(after.subActions.map((n) => [n.id, n.type, n.enabled, n.params])).toEqual(before.subActions.map((n) => [n.id, n.type, n.enabled, n.params]));
@@ -62,7 +65,7 @@ test('editor visuale: il salvataggio conserva nodi e trigger; la prova è simula
   expect(versions.length).toBeGreaterThanOrEqual(2);
 
   // Prova: simulata per impostazione predefinita.
-  await page.getByRole('button', { name: 'Prova', exact: true }).click();
+  await toolbar.getByRole('button', { name: 'Prova', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Prova dell’azione' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('switch', { name: 'Esegui anche gli effetti reali' })).not.toBeChecked();

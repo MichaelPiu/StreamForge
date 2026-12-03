@@ -44,10 +44,11 @@ jobs:
           cache: npm
       - name: Build del commit corrente
         run: npm ci && npm run build
+      # 0.2.0 per commit (= tag v0.2.0): funziona anche dove i tag non ci sono (repository di verifica).
       - name: Build di 0.2.0, M1, M2, M3 e M4 (worktree)
         run: |
           set -euo pipefail
-          for ref in v0.2.0:v020 e25fdc1:m1 2ac8ce9:m2 b500740:m3 7b23725:m4; do
+          for ref in 6c55b1ae50d1359532e8de1be28b07978d415e0d:v020 e25fdc1:m1 2ac8ce9:m2 b500740:m3 7b23725:m4; do
             git worktree add "$RUNNER_TEMP/${ref#*:}" "${ref%%:*}"
             (cd "$RUNNER_TEMP/${ref#*:}" && npm ci && npm run build)
           done
