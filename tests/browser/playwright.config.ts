@@ -23,7 +23,7 @@ export default defineConfig({
   use: { viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1, browserName: 'chromium' },
   projects: [
     { name: arch, testMatch: /render\.spec\.ts$/, use: { baseURL: 'http://127.0.0.1:4178' } },
-    { name: `dashboard-${arch}`, testMatch: /dashboard\.spec\.ts$/, use: { baseURL: 'http://127.0.0.1:3991', viewport: { width: 1440, height: 900 }, acceptDownloads: true } },
+    { name: `dashboard-${arch}`, testMatch: /(dashboard|automation-editor)\.spec\.ts$/, use: { baseURL: 'http://127.0.0.1:3991', viewport: { width: 1440, height: 900 }, acceptDownloads: true } },
   ],
   webServer: [
     {

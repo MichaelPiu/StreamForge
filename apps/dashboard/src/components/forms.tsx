@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import { useId, useState, type ReactNode, type TextareaHTMLAttributes } from 'react';
 import type { ParamDef } from '@streamforge/shared';
 import { ApiError } from '../lib/api.ts';
 import { cx, Field, Input, Select, useToast } from './ui.tsx';
@@ -9,21 +9,34 @@ export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return <textarea {...props} className={cx('min-h-20 w-full rounded-lg border border-line bg-bg/60 px-3 py-2 text-sm text-ink placeholder:text-faint focus:border-violet/70 focus:outline-none focus:ring-2 focus:ring-violet/25', props.className)} />;
 }
 
+/**
+ * Interruttore. Nome accessibile = solo l'etichetta (aria-labelledby); il suggerimento è la
+ * descrizione (aria-describedby), non parte del nome come accadeva con la sola <label> esterna.
+ */
 export function Toggle({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: ReactNode; hint?: ReactNode }) {
+  const id = useId();
   return (
     <label className="flex cursor-pointer items-start gap-2.5 text-sm">
       <button
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-labelledby={`${id}-l`}
+        aria-describedby={hint ? `${id}-h` : undefined}
         onClick={() => onChange(!checked)}
         className={cx('relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition', checked ? 'border-violet bg-violet' : 'border-line-strong bg-raised')}
       >
         <span className={cx('absolute top-0.5 size-3.5 rounded-full bg-white transition', checked ? 'left-[18px]' : 'left-0.5')} />
       </button>
       <span>
-        <span className="text-ink">{label}</span>
-        {hint && <span className="block text-xs text-faint">{hint}</span>}
+        <span id={`${id}-l`} className="text-ink">
+          {label}
+        </span>
+        {hint && (
+          <span id={`${id}-h`} className="block text-xs text-faint">
+            {hint}
+          </span>
+        )}
       </span>
     </label>
   );
