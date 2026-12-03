@@ -4,7 +4,30 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
-Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansion`. Nessuna release intermedia: uscirà come 0.3.0.
+## [0.3.0] — Platform Expansion (candidato, non rilasciato)
+
+Milestone Platform Expansion (M1–M5) più le correzioni dell'audit di rilascio del 2026-12-03. Include tutte le correzioni della [0.2.1](#021--aggiornamento-di-sicurezza).
+
+### Sicurezza e protezioni (audit di rilascio)
+- **Protezione dai cicli delle automazioni:**
+  - eventi e messaggi generati da StreamForge (azioni, risposte dei comandi, invii dalla dashboard, effetti, soundboard, OBS) portano la loro provenienza;
+  - **comportamento cambiato:** i messaggi inviati da StreamForge non attivano più il trigger «Messaggio in chat». Per riaverli serve l'opzione esplicita «Includi i messaggi inviati da StreamForge» sul trigger;
+  - un'azione non si riattiva da sola con ciò che ha prodotto, anche con l'opzione attiva;
+  - limite di profondità della catena (3 passaggi per le catene di chat, 16 in generale) e di esecuzioni per singola origine;
+  - un'azione che ricompare ripetutamente nella stessa catena, o che risponde a raffica ai messaggi dell'account collegato, viene **sospesa** con un avviso nella dashboard;
+  - ogni blocco finisce nel registro di audit (raggruppato, senza contenuti dei messaggi);
+  - **comportamento cambiato:** «Variabile globale cambiata» scatta solo quando il valore cambia davvero;
+  - l'esportazione per la 0.2.0 segnala le azioni che risponderebbero a sé stesse.
+- **Canale live della dashboard:** ogni messaggio arriva solo ai ruoli che hanno il permesso di leggerlo; un cambio di ruolo vale subito, senza nuovo accesso.
+- **Richieste HTTP in uscita:** **comportamento cambiato:** con «Consenti richieste verso la rete locale» il computer stesso (localhost, 127.0.0.1, ::1) resta escluso.
+- **API esterna via WebSocket:** limite di richieste per chiave (120 al minuto); oltre il limite la richiesta riceve un errore e la connessione resta aperta.
+- **Accesso:** il registro dei tentativi falliti ha una durata e una dimensione massime.
+- **Integrazioni spente:** le loro rotte restano chiuse qualunque sia la forma dell'indirizzo.
+- **Backup:** **comportamento cambiato:** il download del backup cifrato chiede la password dell'account.
+- **Widget personalizzati:** i percorsi relativi dei pacchetti importati (script, stili, immagini) si caricano dalla cartella del pacchetto; l'isolamento del frame resta invariato. Lo spazio di archiviazione dei widget compatibili StreamElements ha limiti di chiavi e dimensione per livello.
+- **CI:** le azioni dei workflow sono fissate per commit.
+- **Dipendenze di sviluppo:** `cross-spawn` 7.1.2 (solo lockfile, nessun cambiamento in produzione).
+- **Accessibilità:** gli interruttori della dashboard hanno un nome accessibile.
 
 ### M1 — Core modulare e performance
 - **Moduli attivabili:**
@@ -90,6 +113,14 @@ Milestone Platform Expansion, in sviluppo sul branch `milestone/platform-expansi
 - **Tornare alla 0.2.0 (R2, D-60):** procedura in [ROLLBACK.md, sezione E](docs/ROLLBACK.md#e-rollback-dalla-030-alla-020), con copia di `keys/` prima dell'aggiornamento. Provati: copia pre-migration; `.sfbak` dopo il rollback; copia mancante; rotazione della master key; recovery key sostituita. Tutto ciò che è stato fatto dopo l'aggiornamento si perde. Note di rilascio in bozza: [RELEASE_NOTES_0.3.0.md](docs/RELEASE_NOTES_0.3.0.md).
 - **Comportamento cambiato:** timeout, ban ed eliminazione dei messaggi delle automazioni agiscono sulla piattaforma dell'evento (predefinito «Quella dell'evento»); nella 0.2.0 andavano sempre a Twitch. Vale per le azioni già nel database aggiornato; i file importati dalla 0.2.0 restano su Twitch.
 - **Non verificato con servizi reali:** Twitch, YouTube, OBS, programma musicale, widget StreamElements, umbrelOS sul Mac Pro, rollback dall'interfaccia di Umbrel. Non coperti da test: `data/files/` nel rollback, token di Twitch rinnovati dopo l'aggiornamento. Verificato con eventi simulati, Chromium e umbrelOS in container.
+
+## [0.2.1] — Aggiornamento di sicurezza
+
+### Sicurezza
+- Corretto il modo in cui vengono serviti i file dei pacchetti overlay importati ([GHSA-j75p-xx8c-65vj](https://github.com/MichaelPiu/StreamForge/security/advisories/GHSA-j75p-xx8c-65vj)). Aggiornamento consigliato.
+
+### Note
+- Nessuna migrazione del database: dati, chiavi e configurazioni restano invariati. Prima di aggiornare scarica comunque un backup cifrato ([ROLLBACK.md](docs/ROLLBACK.md)).
 
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 

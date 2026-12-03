@@ -99,7 +99,9 @@ Al riavvio tutte le sessioni vanno rifatte. Gli URL degli overlay tornano quelli
 
 ## E. Rollback dalla 0.3.0 alla 0.2.0
 
-Dalla 0.3.0 alla 0.2.0 il database cambia: 8 migrazioni additive (`automation/0003_priority_trace`, `automation/0004_versions_drafts_templates`, `automation/0005_points_ledger`, `community/0001_init`, `core/0010_module_settings`, `creator/0001_init`, `moderation/0001_init`, `soundboard/0001_init`). La 0.2.0 non parte su un database migrato. Chiavi, backup e migrazioni funzionano nella 0.3.0 con lo stesso codice della 0.2.0 (nessuna differenza rispetto al tag `v0.2.0` in `core/security`, `core/backup.ts`, `core/db/migrate.ts`, `modules/security`).
+> **Vale anche per la 0.2.1**, che ha lo stesso schema della 0.2.0 (10 migrazioni) e la correzione di sicurezza dei pacchetti overlay: è la versione consigliata a cui tornare. Nei passi qui sotto, «0.2.0» vale anche per «0.2.1». Dalla 0.3.0 il download del backup chiede la password dell'account.
+
+Dalla 0.3.0 alla 0.2.0 il database cambia: 8 migrazioni additive (`automation/0003_priority_trace`, `automation/0004_versions_drafts_templates`, `automation/0005_points_ledger`, `community/0001_init`, `core/0010_module_settings`, `creator/0001_init`, `moderation/0001_init`, `soundboard/0001_init`). La 0.2.0 non parte su un database migrato. Chiavi, backup e migrazioni funzionano nella 0.3.0 con lo stesso codice della 0.2.0 (nessuna differenza rispetto al tag `v0.2.0` in `core/security`, `core/backup.ts`, `core/db/migrate.ts`; in `modules/security` cambia solo la richiesta della password per scaricare il backup, non il formato del file né il ripristino).
 
 **Come è provato.**
 - **«0.2.0 vera»**: `scripts/upgrade-check.mjs` con la 0.2.0 compilata dal tag. Gira in locale con processi (`upgrade-local.mjs`) e in umbrelOS containerizzato su amd64 e arm64 (`umbrel-update.yml`).

@@ -1,6 +1,6 @@
 {
   "name": "@streamforge/overlay",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,8 +9,8 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
-    "@streamforge/shared": "0.2.0",
-    "@streamforge/overlay-runtime": "0.2.0"
+    "@streamforge/shared": "0.3.0",
+    "@streamforge/overlay-runtime": "0.3.0"
   },
   "devDependencies": {
     "vite": "8.4.0"
