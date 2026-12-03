@@ -189,6 +189,8 @@ Ogni passo con "▶" richiede la tua autorizzazione esplicita al momento. Nulla 
 > Per portare qualcosa nella 0.2.0 prima del rollback: gli overlay si esportano in `.sf-overlay` (la 0.3.0 elenca cosa la 0.2.0 non può mostrare e chiede conferma). *Le automazioni con macro: vedi R1, testo da completare quando R1 è chiuso.*
 
 ### 6.3 Piani delle verifiche reali (R3, R4) — bozza da approvare
+> Piano completo, con le prove della protezione dai cicli su una chat reale: [REAL_TESTS_PLAN_0.3.0.md](REAL_TESTS_PLAN_0.3.0.md).
+
 Eseguiti dal proprietario nel proprio ambiente; i risultati si registrano come in MACPRO_REAL_HARDWARE_TEST.md (solo quelli riportati dal proprietario; una voce senza esito resta vuota). Nessun segreto si scrive nei documenti o in chat.
 
 | # | Prova | Prerequisiti | Esito atteso |
