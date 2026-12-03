@@ -218,8 +218,9 @@ async function restoreSfbak(label) {
   const points = (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort();
   if (stable(points) !== stable(st.points)) fail(`${label}: punti diversi`);
   const diag = await must('GET', '/api/v1/system/diagnostics');
-  // Immagine: 0.2.0; build locale di upgrade-local.mjs: 0.2.0-dev.
-  if (!/^0\.2\.0(-dev)?$/.test(diag.version)) fail(`${label}: versione ${diag.version}`);
+  // Versione di partenza (SF_OLD_VERSION, predefinita 0.2.0): immagine «x.y.z», build locale «x.y.z-dev».
+  const oldVersion = process.env.SF_OLD_VERSION ?? '0.2.0';
+  if (diag.version !== oldVersion && diag.version !== `${oldVersion}-dev`) fail(`${label}: versione ${diag.version}, attesa ${oldVersion}`);
   if (!(await fetch(`${base}/healthz`)).ok) fail(`${label}: /healthz`);
   ok(`${label}: dati identici a prima dell'aggiornamento (azioni, trigger, coda e 3 esecuzioni in attesa, globale, contatore, punti, migrazioni), integrità ok, versione ${diag.version}, copia pre-restore presente`);
 }
