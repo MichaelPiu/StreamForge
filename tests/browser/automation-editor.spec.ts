@@ -73,11 +73,14 @@ test('editor visuale: il salvataggio conserva nodi e trigger; la prova è simula
   await expect(page.getByText(/Prova completata in \d+ passi \(1 simulati\)/)).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText('simulato', { exact: true })).toBeVisible();
 
-  // Sul server: l'esecuzione è conclusa e il nodo di rete non è stato eseguito.
-  const runs = (await (await page.request.get(`/api/v1/automation/runs?actionId=${id}`)).json()) as { status: string; trace?: { nodeId: string; outcome: string }[]; vars?: Record<string, unknown> }[];
+  // Sul server: l'esecuzione è conclusa e il nodo di rete non è stato eseguito. L'elenco non porta
+  // la traccia (forma compatta): si legge l'esecuzione singola.
+  const runs = (await (await page.request.get(`/api/v1/automation/runs?actionId=${id}`)).json()) as { id: string; status: string }[];
   const done = runs.find((r) => r.status === 'done');
   expect(done).toBeTruthy();
-  expect(done!.trace?.find((t) => t.nodeId === 'e2efetch')?.outcome).toBe('simulated');
+  const run = (await (await page.request.get(`/api/v1/automation/runs/${done!.id}`)).json()) as { trace?: { nodeId: string; outcome: string }[] };
+  expect(run.trace?.find((t) => t.nodeId === 'e2efetch')?.outcome).toBe('simulated');
+  expect(run.trace?.find((t) => t.nodeId === 'e2eset')?.outcome).toBe('ok');
 
   expect(foreign).toEqual([]);
 });
