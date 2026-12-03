@@ -6,7 +6,7 @@ storage:
   dataRoot: data
 category: media
 name: StreamForge
-version: "0.2.0"
+version: "0.2.1"
 tagline: Self-hosted streaming automation, alerts and overlays
 # Community App Store: l'icona è un URL (lo store ufficiale la ospita altrove).
 icon: https://raw.githubusercontent.com/MichaelPiu/StreamForge/main/assets/icon.svg
@@ -44,12 +44,10 @@ description: >-
   and webhook routes are also excluded and protected by API keys and webhook
   tokens (stored as hashes, revocable).
 releaseNotes: >-
-  Overlay Studio with 37 original templates, .sf-overlay import/export,
-  automation engine (actions, triggers, queues, commands, timers), Interactive
-  GIF & Sound, Twitch and OBS integrations, external API and webhooks. Your
-  data is migrated automatically; a copy of the database is saved in
-  data/backups before the migration. Download an encrypted backup before
-  updating.
+  Security update: fixes how files from imported overlay packages are served
+  (see the security advisory GHSA-j75p-xx8c-65vj). Updating is recommended.
+  No data migration: your database, keys and settings are kept as they are.
+  Download an encrypted backup before updating.
 developer: MichaelPiu
 website: https://github.com/MichaelPiu/StreamForge
 dependencies: []

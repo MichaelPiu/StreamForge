@@ -4,6 +4,14 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
+## [0.2.1] — Aggiornamento di sicurezza
+
+### Sicurezza
+- Corretto il modo in cui vengono serviti i file dei pacchetti overlay importati ([GHSA-j75p-xx8c-65vj](https://github.com/MichaelPiu/StreamForge/security/advisories/GHSA-j75p-xx8c-65vj)). Aggiornamento consigliato.
+
+### Note
+- Nessuna migrazione del database: dati, chiavi e configurazioni restano invariati. Prima di aggiornare scarica comunque un backup cifrato ([ROLLBACK.md](docs/ROLLBACK.md)).
+
 ## [0.2.0] — Overlay Studio, import/export, parità con Streamer.bot, Interactive GIF & Sound (2026-11-29)
 
 ### Aggiunto
