@@ -267,7 +267,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | assertion-error | 2.0.1 | MIT | |
 | cacheable | 2.5.0 | MIT | |
 | chai | 6.3.0 | MIT | |
-| cross-spawn | 7.0.6 | MIT | |
+| cross-spawn | 7.1.2 | MIT | |
 | debug | 4.4.3 | MIT | |
 | deep-is | 0.1.4 | MIT | |
 | detect-libc | 2.1.2 | Apache-2.0 | |
