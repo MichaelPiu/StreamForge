@@ -1,6 +1,7 @@
 import { isCommandPayload, type OverlayEventPayload, type OverlayMode, type OverlayPayload, type OverlayServerMessage } from '@streamforge/shared';
 // Import diretti (non dall'indice del pacchetto): la Browser Source non contiene la libreria dei template.
 import { StudioRenderer } from '@streamforge/overlay-runtime/render';
+import { seStoreHandler } from '@streamforge/overlay-runtime/se-store';
 import { EffectsPlayer } from '@streamforge/overlay-runtime/effects-player';
 import '@streamforge/overlay-runtime/fonts';
 import '@streamforge/overlay-runtime/style.css';
@@ -148,15 +149,20 @@ function onConfig(msg: Extract<OverlayServerMessage, { type: 'config' | 'state' 
 }
 
 // Archivio chiave/valore dei widget compatibili StreamElements (SE_API.store): locale alla Browser Source.
+// SR-09: solo dagli iframe dei widget del documento, con limite di chiavi e byte per livello.
+const seStore = seStoreHandler({
+  storage: (() => {
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  })(),
+  frameLayer: (src) => studio?.frameLayer(src) ?? null,
+  notify: (key, value) => studio?.postToFrames({ type: 'streamforge:store', key, value }),
+});
 window.addEventListener('message', (ev) => {
-  const m = ev.data as { type?: string; key?: string; value?: unknown } | null;
-  if (!m || m.type !== 'streamforge:store:set' || typeof m.key !== 'string' || !/^\w{1,64}$/.test(m.key)) return;
-  try {
-    localStorage.setItem(`streamforge:se:${m.key}`, JSON.stringify(m.value ?? null).slice(0, 100_000));
-  } catch {
-    /* storage pieno o non disponibile */
-  }
-  studio?.postToFrames({ type: 'streamforge:store', key: m.key, value: m.value });
+  seStore({ source: ev.source, data: ev.data });
 });
 
 const STALE_EFFECT_MS = 30_000;

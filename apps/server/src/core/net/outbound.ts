@@ -14,7 +14,9 @@ import type { Logger } from '../logger.ts';
  *   un nome che risolve prima in un IP pubblico e poi in uno privato (DNS rebinding) viene
  *   bloccato al momento della connessione, non solo in un controllo preliminare.
  * - `lan`: ammessa anche la rete locale (dispositivi smart, OBS), mai i metadati cloud
- *   (169.254.169.254) né `0.0.0.0`.
+ *   (169.254.169.254), `0.0.0.0` né il loopback (127.0.0.0/8, ::1): il loopback è StreamForge
+ *   stesso o il suo container, e raggiungerlo darebbe accesso alle sue API interne e a cicli HTTP
+ *   (azione → webhook in entrata → azione) che nessuna catena di automazione vede.
  * - `trusted`: endpoint fissi decisi dal codice (per esempio le API ufficiali di Twitch o un
  *   server simulato nei test), senza controllo degli indirizzi ma con gli altri limiti.
  * - Solo `http:` e `https:`, niente credenziali nell'URL.
@@ -83,10 +85,22 @@ function alwaysBlocked(ip: string): boolean {
   return v === '169.254.169.254' || v === '0.0.0.0' || v === '::' || v === 'fd00:ec2::254';
 }
 
+/** Loopback, anche nelle forme IPv4-mapped (::ffff:127.0.0.1, ::ffff:7f00:1, ::127.0.0.1). */
+export function isLoopbackAddress(ip: string): boolean {
+  const v = ip.toLowerCase();
+  if (isIP(v) === 4) return v.startsWith('127.');
+  if (v === '::1') return true;
+  const mapped = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/.exec(v);
+  if (mapped) return mapped[1]!.startsWith('127.');
+  const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v);
+  return !!hexMapped && parseInt(hexMapped[1]!, 16) >> 8 === 127;
+}
+
 export function checkAddress(ip: string, policy: OutboundPolicy): string | null {
   if (policy === 'trusted') return null;
   if (alwaysBlocked(ip)) return 'Indirizzo bloccato (metadati o indirizzo non valido)';
   if (policy === 'public' && isNonPublicAddress(ip)) return 'Indirizzo della rete locale bloccato';
+  if (isLoopbackAddress(ip)) return 'Indirizzo locale (loopback) bloccato anche con la rete locale ammessa';
   return null;
 }
 

@@ -70,7 +70,7 @@ jobs:
           docker buildx version
       - name: Sorgenti per gli script di prova (clone anonimo)
         run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 https://github.com/MichaelPiu/StreamForge.git .
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
       - name: Pull anonimo per tag, per digest e (facoltativo) latest
@@ -103,7 +103,7 @@ jobs:
     steps:
       - name: Sorgenti (clone anonimo)
         run: GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 https://github.com/MichaelPiu/StreamForge.git sf
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
       - name: getumbrel/umbrel-apps e lint del pacchetto
@@ -115,7 +115,7 @@ jobs:
           npm ci --ignore-scripts
           cp -R ../sf/deploy/umbrel/michaelpiu-streamforge ./michaelpiu-streamforge
           npm run lint:apps -- michaelpiu-streamforge --check-images 2>&1 | tee ../lint.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: umbrel-lint

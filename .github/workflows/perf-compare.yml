@@ -35,10 +35,10 @@ jobs:
     env:
       ROUNDS: ${{ inputs.rounds || '5' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           cache: npm
@@ -103,7 +103,7 @@ jobs:
           set -o pipefail
           SF_BASE_SERVER_DIR="$RUNNER_TEMP/v020/apps/server" node scripts/upgrade-local.mjs | tee upgrade.log
           { echo; echo '**Aggiornamento 0.2.0 → commit e rollback (processi locali)**'; echo; echo '```'; cat upgrade.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: perf-compare-${{ matrix.arch }}

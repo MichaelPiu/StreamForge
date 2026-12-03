@@ -145,7 +145,10 @@ export function securityModule(ctx: AppContext, deps: { knownMigrations: () => S
 
       // --- Backup ---
 
-      app.post('/api/v1/backup', { preHandler: guards.mutate, config: sensitive }, async (req, reply) => {
+      // SR-10: il backup contiene l'intero database (cifrato) e la busta di recupero: si chiede di
+      // nuovo la password, come per la recovery key e la rotazione delle chiavi.
+      app.post('/api/v1/backup', { onRequest: guards.mutate, config: sensitive, schema: { body: Type.Object({ password: Password }, { additionalProperties: false }) } }, async (req, reply) => {
+        await reauth(req, (req.body as { password: string }).password);
         const out = await createBackup({ db: ctx.db, keys, appVersion: config.version, tmpDir: join(config.dataDir, 'tmp') }).catch(toHttp);
         audit.record({ ...actor(req), action: 'backup.created', details: { size: out.data.length, withRecovery: Boolean(out.header.recovery) } });
         return noStore(reply)

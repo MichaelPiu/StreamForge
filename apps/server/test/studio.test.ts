@@ -4,6 +4,7 @@ import { ENTER_PRESETS, LOOP_PRESETS, OVERLAY_PROTOCOL_VERSION, STYLE_LABELS, CA
 import { TEMPLATES } from '../../../packages/overlay-runtime/src/templates/index.ts';
 import { enterFrames, exitFrames, loopFrames } from '../../../packages/overlay-runtime/src/anim.ts';
 import { fillText, SAMPLE_EVENTS, SAMPLE_STATE } from '../../../packages/overlay-runtime/src/doc.ts';
+import { frameCsp } from '../../../packages/overlay-runtime/src/custom-frame.ts';
 import { cleanDoc } from '../src/modules/overlays/doc-validate.ts';
 import { readZip, writeZip } from '../src/core/zip.ts';
 import { FILE_CSP, isDocumentMime } from '../src/modules/overlays/studio.ts';
@@ -286,6 +287,52 @@ describe('overlay dello studio', () => {
     const png = (await upload('/api/v1/studio/assets?name=csp.png', PNG)).body.asset as { id: string };
     isolated(await fetch(`${s.base}/overlay/media/${tok}/${png.id}`));
     isolated(await fetch(`${s.base}/api/v1/studio/assets/${png.id}/raw`, { headers: { cookie: sess.cookie } }));
+  });
+
+  // F-01: il frame inserisce <base href> verso la cartella del pacchetto, ma la CSP aveva
+  // base-uri 'none' e il browser lo ignorava: i percorsi relativi (app.js, s.css, a.png) non si
+  // caricavano. Ora base-uri ammette solo quella cartella; sandbox e il resto della CSP invariati.
+  it('F-01: base-uri limitato alla cartella del pacchetto; i percorsi relativi risolvono nei file del pacchetto', async () => {
+    const zip = writeZip([
+      { path: 'cartella con spazi/index.html', data: Buffer.from('<div id="w">rel</div><link rel="stylesheet" href="s.css"><img src="a.png"><script src="app.js"></script>') },
+      { path: 'cartella con spazi/app.js', data: Buffer.from('document.getElementById("w").dataset.ok=1') },
+      { path: 'cartella con spazi/s.css', data: Buffer.from('#w{font-size:11px}') },
+      { path: 'cartella con spazi/a.png', data: PNG },
+    ]);
+    const r = await upload('/api/v1/studio/import?name=rel.zip', zip);
+    const pid = r.body.packageId as string;
+    await call(s.base, sess, 'POST', `/api/v1/studio/packages/${pid}/review`, { status: 'approved', grantedHosts: [] });
+    const inst = await call<{ overlays: string[] }>(s.base, sess, 'POST', `/api/v1/studio/packages/${pid}/install`);
+    const o = (await call<OverlayDto[]>(s.base, sess, 'GET', '/api/v1/overlays')).body.find((x) => x.id === inst.body.overlays[0])!;
+    const tok = tokenOf(o.url!);
+    const doc = (await call<{ doc: OverlayDoc }>(s.base, sess, 'GET', `/api/v1/studio/overlays/${o.id}`)).body.doc;
+    const frame = await fetch(`${s.base}/overlay/custom/${tok}/${doc.layers[0]!.id}`);
+    expect(frame.status).toBe(200);
+    const csp = frame.headers.get('content-security-policy')!;
+    const base = /<base href="([^"]+)">/.exec(await frame.text())?.[1];
+    // L'importazione toglie la cartella radice comune: la base è la radice del pacchetto, senza spazi grezzi.
+    expect(base!.startsWith(`${s.base}/overlay/pkg/${tok}/${pid}/`)).toBe(true);
+    expect(base).not.toMatch(/\s/);
+    // base-uri è esattamente la cartella del pacchetto, non l'origine né un'altra cartella.
+    expect(csp).toContain(`base-uri ${base}`);
+    expect(csp).not.toContain("base-uri 'none'");
+    expect(csp).not.toMatch(/base-uri [^;]*\*/);
+    // Isolamento invariato.
+    for (const d of ['sandbox allow-scripts', "default-src 'none'", "connect-src 'none'", "frame-src 'none'", "object-src 'none'", "form-action 'none'"]) expect(csp).toContain(d);
+    expect(csp).not.toContain('allow-same-origin');
+    // I percorsi relativi, risolti sulla base, sono i file del pacchetto (serviti isolati).
+    for (const f of ['app.js', 's.css', 'a.png']) {
+      const res = await fetch(new URL(f, base));
+      expect(res.status, f).toBe(200);
+      expect(res.headers.get('content-security-policy')).toContain('sandbox');
+    }
+  });
+
+  it('F-01: senza pacchetto, o con una base non valida, base-uri resta none', () => {
+    const code = { html: '<p>x</p>', css: '', js: '', fields: {} } as unknown as Parameters<typeof frameCsp>[0]['code'];
+    expect(frameCsp({ code, packageBase: null, allowHosts: [], nonce: 'n' }, 'http://h:1')).toContain("base-uri 'none'");
+    for (const bad of ["http://h:1/overlay/pkg/t/p/a b/", 'http://h:1/x;script-src *', "http://h:1/'unsafe-inline'/"])
+      expect(frameCsp({ code, packageBase: bad, allowHosts: [], nonce: 'n' }, 'http://h:1')).toContain("base-uri 'none'");
   });
 
   it('tipi che il browser aprirebbe come documento', () => {

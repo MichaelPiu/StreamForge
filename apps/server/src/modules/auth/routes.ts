@@ -24,8 +24,8 @@ function toHttp(e: unknown): never {
 /** Rate limit dedicato alle rotte di accesso, oltre al blocco per utente/IP del servizio. */
 const loginLimit = { rateLimit: { max: 10, timeWindow: '1 minute' } };
 
-export function registerAuthRoutes(app: App, deps: { auth: AuthService; guards: Guards; config: Config; audit: AuditLog; onSessionEnded: (id: string) => void; enabledModules?: () => string[] }): void {
-  const { auth, guards, config, audit, onSessionEnded } = deps;
+export function registerAuthRoutes(app: App, deps: { auth: AuthService; guards: Guards; config: Config; audit: AuditLog; onSessionEnded: (id: string) => void; onRoleChanged?: () => void; enabledModules?: () => string[] }): void {
+  const { auth, guards, config, audit, onSessionEnded, onRoleChanged } = deps;
   const maxAge = Math.floor(SESSION_ABSOLUTE_MS / 1000);
 
   app.get('/api/v1/auth/status', async (req): Promise<AuthStatus> => {
@@ -128,6 +128,8 @@ export function registerAuthRoutes(app: App, deps: { auth: AuthService; guards: 
       toHttp(e);
     }
     if (!ok) throw new HttpError(404, 'not_found', 'Utente non trovato');
+    // I canali live aperti seguono subito il nuovo ruolo (SR-03).
+    onRoleChanged?.();
     return { ok: true };
   });
   app.delete('/api/v1/auth/users/:id', { preHandler: guards.mutate, schema: { params: Type.Object({ id: Type.String({ maxLength: 40 }) }) } }, async (req) => {

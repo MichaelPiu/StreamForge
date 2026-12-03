@@ -62,7 +62,7 @@ function Globals() {
         )}
       </Card>
       <Card title="Rete delle automazioni" description="Le richieste HTTP delle automazioni non possono raggiungere indirizzi della rete locale (protezione SSRF), salvo questa autorizzazione.">
-        <Toggle checked={settings.data?.allowPrivateNetwork ?? false} onChange={(x) => void run('n', async () => { await api.put('/api/v1/automation/settings', { allowPrivateNetwork: x }); await qc.invalidateQueries({ queryKey: ['automation', 'settings'] }); }, 'Impostazione salvata')} label="Consenti richieste verso la rete locale" hint="Attivala solo se un’automazione deve chiamare un dispositivo di casa tua." />
+        <Toggle checked={settings.data?.allowPrivateNetwork ?? false} onChange={(x) => void run('n', async () => { await api.put('/api/v1/automation/settings', { allowPrivateNetwork: x }); await qc.invalidateQueries({ queryKey: ['automation', 'settings'] }); }, 'Impostazione salvata')} label="Consenti richieste verso la rete locale" hint="Attivala solo se un’automazione deve chiamare un dispositivo di casa tua. Il computer stesso (localhost, 127.0.0.1) resta sempre escluso." />
       </Card>
     </div>
   );

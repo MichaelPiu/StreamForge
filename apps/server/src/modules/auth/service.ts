@@ -40,6 +40,14 @@ export const SESSION_IDLE_MS = 7 * 86_400_000;
 export const SESSION_ABSOLUTE_MS = 30 * 86_400_000;
 const LOCK_AFTER = 5;
 const LOCK_MS = 5 * 60_000;
+/**
+ * SR-06: una voce dei tentativi falliti si elimina dopo un'ora senza nuovi errori, mai mentre il
+ * blocco è attivo. Un'ora (e non la durata del blocco) perché il conteggio non si azzeri prima:
+ * chi insiste riceve un nuovo blocco a ogni errore, come prima.
+ */
+const FAILURE_TTL_MS = 60 * 60_000;
+/** Numero massimo di voci: oltre, si eliminano le più vecchie non bloccate (mai un blocco attivo). */
+const FAILURE_MAX = 10_000;
 const USERNAME_RE = /^[a-zA-Z0-9_.-]{3,32}$/;
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -76,7 +84,8 @@ interface UserRow {
 }
 
 export class AuthService {
-  private readonly failures = new Map<string, { n: number; until: number }>();
+  /** Ordine di inserimento = ordine dell'ultimo errore (ogni aggiornamento reinserisce la voce). */
+  private readonly failures = new Map<string, { n: number; until: number; last: number }>();
   // Hash fittizio: anche con username inesistente si calcola un argon2, così i tempi di risposta non rivelano quali utenti esistono.
   private dummyHash: Promise<string> | null = null;
 
@@ -182,6 +191,25 @@ export class AuthService {
     return this.db.all<{ id: string }>('SELECT id FROM sessions WHERE user_id = ?', [userId]).map((r) => r.id);
   }
 
+  /** Elimina le voci scadute (dalle più vecchie) e, oltre il massimo, le più vecchie non bloccate. */
+  private pruneFailures(): void {
+    const t = this.now();
+    for (const [k, v] of this.failures) {
+      if (t - v.last < FAILURE_TTL_MS) break;
+      if (v.until <= t) this.failures.delete(k);
+    }
+    if (this.failures.size <= FAILURE_MAX) return;
+    for (const [k, v] of this.failures) {
+      if (this.failures.size <= FAILURE_MAX) break;
+      if (v.until <= t) this.failures.delete(k);
+    }
+  }
+
+  /** Per test e diagnostica: voci dei tentativi falliti in memoria. */
+  get failureEntries(): number {
+    return this.failures.size;
+  }
+
   private lockKey(username: string, ip: string) {
     return `${username.toLowerCase()}|${ip}`;
   }
@@ -201,7 +229,9 @@ export class AuthService {
 
     if (!row || !ok) {
       const n = (f?.n ?? 0) + 1;
-      this.failures.set(key, { n, until: n >= LOCK_AFTER ? this.now() + LOCK_MS : 0 });
+      this.failures.delete(key);
+      this.failures.set(key, { n, until: n >= LOCK_AFTER ? this.now() + LOCK_MS : 0, last: this.now() });
+      this.pruneFailures();
       this.audit.record({ actorType: 'anonymous', action: 'auth.login_failed', target: username.slice(0, 64), ip });
       throw new AuthError(n >= LOCK_AFTER ? 'locked' : 'invalid_credentials', n >= LOCK_AFTER ? 'Troppi tentativi falliti: riprova tra qualche minuto' : 'Nome utente o password non validi');
     }
@@ -255,6 +285,11 @@ export class AuthService {
     const a = Buffer.from(sha256(header));
     const b = Buffer.from(sha256(session.csrfToken));
     return timingSafeEqual(a, b);
+  }
+
+  /** Ruolo dell'utente di una sessione valida; `null` se la sessione non esiste o è scaduta. */
+  sessionRole(sessionId: string): string | null {
+    return this.db.get<{ role: string }>('SELECT u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?', [sessionId, this.now()])?.role ?? null;
   }
 
   sessionExists(sessionId: string): boolean {

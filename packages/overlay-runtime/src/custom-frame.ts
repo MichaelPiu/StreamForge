@@ -4,7 +4,8 @@ import type { CustomCode } from '@streamforge/shared';
  * Pagina HTML di un livello di codice personalizzato (widget importato o scritto nell'editor
  * avanzato). Generata dal server e servita con:
  *   - CSP propria: niente rete se l'utente non ha concesso domini (connect-src 'none'),
- *     niente form, niente plugin, base-uri none;
+ *     niente form, niente plugin; base-uri solo verso la cartella del pacchetto (F-01: il
+ *     `<base>` inserito qui serve ai percorsi relativi del pacchetto), altrimenti none;
  *   - CSP "sandbox allow-scripts" + iframe sandbox senza allow-same-origin: origine opaca,
  *     nessun accesso a cookie, storage, dashboard o pagina principale.
  * Gli eventi arrivano dalla pagina dell'overlay con postMessage.
@@ -119,7 +120,9 @@ export function frameCsp(o: FrameOptions, self: string): string {
     `connect-src ${hosts || "'none'"}`,
     "frame-src 'none'",
     "object-src 'none'",
-    "base-uri 'none'",
+    // F-01: il <base> che punta alla cartella del pacchetto è ammesso; qualunque altro è bloccato.
+    // Gli spazi e i ';' non possono comparire (token, id e percorso del pacchetto sono codificati).
+    `base-uri ${o.packageBase && /^[^\s;,']+$/.test(o.packageBase) ? o.packageBase : "'none'"}`,
     "form-action 'none'",
     'sandbox allow-scripts',
   ].join('; ');

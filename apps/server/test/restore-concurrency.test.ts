@@ -21,7 +21,7 @@ const serverDir = fileURLToPath(new URL('../', import.meta.url));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function downloadBackup(base: string, sess: Session): Promise<Buffer> {
-  const res = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie: sess.cookie, 'x-csrf-token': sess.csrf } });
+  const res = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie: sess.cookie, 'x-csrf-token': sess.csrf, 'content-type': 'application/json' }, body: JSON.stringify({ password: ADMIN_PASSWORD }) }); // SR-10: password richiesta
   expect(res.status).toBe(200);
   return Buffer.from(await res.arrayBuffer());
 }

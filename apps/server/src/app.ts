@@ -73,7 +73,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   const integrations = new IntegrationRegistry({ bus, log });
   const auth = new AuthService(db, audit, log.child({ module: 'auth' }));
   const { app, guards } = await createHttp({ config, log, auth });
-  const adminHub = new AdminHub((id) => auth.sessionExists(id), scheduler);
+  const adminHub = new AdminHub((id) => auth.sessionRole(id), scheduler);
   const registry = new ModuleRegistry({ db, forcedOff: parseDisabledEnv(process.env.STREAMFORGE_DISABLED_MODULES) });
   const outbound = new OutboundHttp({ log: log.child({ module: 'outbound' }) });
   adminHub.register(app, config);
@@ -105,7 +105,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   host.add({
     name: 'auth',
     migrations: AUTH_MIGRATIONS,
-    init: () => registerAuthRoutes(app, { auth, guards, config, audit, onSessionEnded: (id) => adminHub.endSession(id), enabledModules: () => registry.enabledIds() }),
+    init: () => registerAuthRoutes(app, { auth, guards, config, audit, onSessionEnded: (id) => adminHub.endSession(id), onRoleChanged: () => adminHub.refreshRoles(), enabledModules: () => registry.enabledIds() }),
   });
   host.add(eventsModule(ctx));
   const overlays = overlaysModule(ctx);
@@ -171,8 +171,21 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   ];
   const offPrefixes = integrationPrefixes.filter(([, id]) => !registry.isEnabled(id)).map(([p]) => p);
   if (offPrefixes.length) {
+    // SR-08: si confronta la rotta trovata dal router (percorso già decodificato e normalizzato),
+    // non `req.url` grezzo: `/api/v1/integrations/%74witch` arriva alla rotta di Twitch ma non
+    // inizia con il prefisso. Le richieste senza rotta finiscono comunque in 404.
+    // Si controlla anche il percorso decodificato, per una futura rotta con parametri (`/:id`).
+    const decoded = (raw: string) => {
+      const path = raw.split('?')[0] ?? '';
+      try {
+        return decodeURIComponent(path);
+      } catch {
+        return path;
+      }
+    };
     app.addHook('onRequest', async (req, reply) => {
-      if (offPrefixes.some((p) => req.url.startsWith(p))) return reply.code(404).send({ statusCode: 404, error: 'module_disabled', message: 'Modulo disattivato' });
+      const paths = [req.routeOptions?.url, decoded(req.url)].filter((x): x is string => !!x);
+      if (paths.some((u) => offPrefixes.some((p) => u.startsWith(p)))) return reply.code(404).send({ statusCode: 404, error: 'module_disabled', message: 'Modulo disattivato' });
     });
   }
   log.info({ modules: registry.enabledIds() }, 'Moduli attivi');

@@ -23,10 +23,10 @@ jobs:
         variant: [disk, tmpfs, pinned]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           cache: npm
@@ -49,7 +49,7 @@ jobs:
             node scripts/diag/profile-summary.mjs "$RUNNER_TEMP"/prof/*.cpuprofile 30 > "profile-${{ matrix.arch }}.json"
           fi
           node -e 'const o=require("./"+process.argv[1]); const c=o.checks; if(c.duplicates||c.notDone||c.events!==c.overlayMessages){console.error(c);process.exit(1)}' "$OUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: diag-${{ matrix.arch }}-${{ matrix.variant }}
           path: |

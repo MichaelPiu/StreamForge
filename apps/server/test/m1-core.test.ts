@@ -1,11 +1,12 @@
 import { createServer, type Server } from 'node:http';
+import { networkInterfaces } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { OVERLAY_PROTOCOL_VERSION, type ActionRunDto, type ModuleStateDto, type OverlayDto } from '@streamforge/shared';
 import { Scheduler } from '../src/core/scheduler.ts';
 import { PriorityBacklog, QueueManager, type Lane } from '../src/core/queue.ts';
 import { ModuleRegistry, ModuleError } from '../src/core/module-registry.ts';
-import { OutboundHttp, OutboundError, isNonPublicAddress } from '../src/core/net/outbound.ts';
+import { OutboundHttp, OutboundError, isLoopbackAddress, isNonPublicAddress } from '../src/core/net/outbound.ts';
 import { capabilityFor } from '../src/core/permissions.ts';
 import { registeredRoutes } from '../src/api/http.ts';
 import { Database } from '../src/core/db/database.ts';
@@ -432,16 +433,40 @@ describe('Richieste HTTP in uscita (SSRF)', () => {
     await expect(out.request({ url: `http://rebind.example:${port}/` })).rejects.toMatchObject({ code: 'blocked' });
   });
 
-  it('politica lan: rete locale ammessa, metadati cloud sempre bloccati anche dopo un redirect', async () => {
+  // SR-04 (0.3.0): prima questo test usava 127.0.0.1 come «rete locale», ma il loopback è
+  // StreamForge stesso. Ora la rete locale si prova con un indirizzo LAN reale della macchina
+  // (stessa copertura: ammessa, metadati bloccati, redirect ricontrollati) e il loopback è rifiutato.
+  const lanIp = Object.values(networkInterfaces()).flat().find((a) => a && a.family === 'IPv4' && !a.internal && isNonPublicAddress(a.address))?.address;
+  it.skipIf(!lanIp)('politica lan: rete locale ammessa, metadati cloud sempre bloccati anche dopo un redirect', async () => {
+    const lan = createServer(srv.listeners('request')[0] as Parameters<typeof createServer>[1]);
+    await new Promise<void>((r) => lan.listen(0, lanIp, () => r()));
+    const lp = (lan.address() as { port: number }).port;
+    try {
+      const out = new OutboundHttp({ lookup: async () => [{ address: lanIp!, family: 4 }] });
+      const ok = await out.request({ url: `http://${lanIp}:${lp}/`, policy: 'lan' });
+      expect(ok.json()).toEqual({ ok: true });
+      await expect(out.request({ url: 'http://169.254.169.254/', policy: 'lan' })).rejects.toMatchObject({ code: 'blocked' });
+      await expect(out.request({ url: `http://${lanIp}:${lp}/redirect-meta`, policy: 'lan', maxRedirects: 3 })).rejects.toMatchObject({ code: 'blocked' });
+      const followed = await out.request({ url: `http://${lanIp}:${lp}/redirect-ok`, policy: 'lan', maxRedirects: 3 });
+      expect(followed.status).toBe(200);
+      // Senza maxRedirects il redirect non viene seguito.
+      expect((await out.request({ url: `http://${lanIp}:${lp}/redirect-ok`, policy: 'lan' })).status).toBe(302);
+    } finally {
+      lan.closeAllConnections();
+      lan.close();
+    }
+  });
+
+  it('politica lan: loopback rifiutato in ogni forma, anche dopo un redirect o un DNS (SR-04)', async () => {
+    for (const ip of ['127.0.0.1', '127.1.2.3', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '::127.0.0.1']) expect(isLoopbackAddress(ip), ip).toBe(true);
+    for (const ip of ['10.0.0.1', '192.168.1.10', '::ffff:a00:1', 'fe80::1', '93.184.216.34']) expect(isLoopbackAddress(ip), ip).toBe(false);
     const out = new OutboundHttp({ lookup: async () => [{ address: '127.0.0.1', family: 4 }] });
-    const ok = await out.request({ url: `http://127.0.0.1:${port}/`, policy: 'lan' });
-    expect(ok.json()).toEqual({ ok: true });
-    await expect(out.request({ url: 'http://169.254.169.254/', policy: 'lan' })).rejects.toMatchObject({ code: 'blocked' });
-    await expect(out.request({ url: `http://127.0.0.1:${port}/redirect-meta`, policy: 'lan', maxRedirects: 3 })).rejects.toMatchObject({ code: 'blocked' });
-    const followed = await out.request({ url: `http://127.0.0.1:${port}/redirect-ok`, policy: 'lan', maxRedirects: 3 });
-    expect(followed.status).toBe(200);
-    // Senza maxRedirects il redirect non viene seguito.
-    expect((await out.request({ url: `http://127.0.0.1:${port}/redirect-ok`, policy: 'lan' })).status).toBe(302);
+    await expect(out.request({ url: `http://127.0.0.1:${port}/`, policy: 'lan' })).rejects.toMatchObject({ code: 'blocked' });
+    await expect(out.request({ url: `http://[::1]:${port}/`, policy: 'lan' })).rejects.toMatchObject({ code: 'blocked' });
+    // Un nome che risolve in loopback (anche «localhost») è bloccato alla connessione.
+    await expect(out.request({ url: `http://localhost:${port}/`, policy: 'lan' })).rejects.toMatchObject({ code: 'blocked' });
+    // trusted (endpoint fissi del codice, server simulati nei test) resta invariato.
+    expect((await out.request({ url: `http://127.0.0.1:${port}/`, policy: 'trusted' })).status).toBe(200);
   });
 
   it('limite di dimensione, timeout, limite per host', async () => {

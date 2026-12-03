@@ -349,7 +349,8 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     try {
       res = await outbound.request({ url, method, headers, body: ['GET', 'HEAD'].includes(method) ? null : ctx.sub(p.body), policy: o.allowPrivateNetwork() ? 'lan' : 'public', timeoutMs: 10_000, maxResponseBytes: 256 * 1024, signal: ctx.signal });
     } catch (e) {
-      if (e instanceof Error && 'code' in e && (e as { code: string }).code === 'blocked') throw new Error(`${e.message} (attiva la rete locale nelle impostazioni delle automazioni se necessario)`, { cause: e });
+      // Il suggerimento vale solo quando la rete locale è davvero spenta (non per loopback e metadati).
+      if (e instanceof Error && 'code' in e && (e as { code: string }).code === 'blocked' && !o.allowPrivateNetwork()) throw new Error(`${e.message} (attiva la rete locale nelle impostazioni delle automazioni se necessario)`, { cause: e });
       throw e;
     }
     const text = res.text();

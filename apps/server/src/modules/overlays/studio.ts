@@ -215,7 +215,8 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
     if (pkgId && (!pkg || (pkg.status !== 'approved' && !a.review))) throw new HttpError(403, 'not_approved', 'Pacchetto non approvato');
     const granted = a.review ? [] : [...new Set([...(c.allowNetwork ?? []), ...(pkg?.grantedHosts ?? [])])];
     const entryDir = c.entry && c.entry.includes('/') ? c.entry.slice(0, c.entry.lastIndexOf('/') + 1) : '';
-    const packageBase = pkgId ? `${self}/overlay/pkg/${token}/${pkgId}/${entryDir}` : null;
+    // Segmenti codificati (come gli URL dei file del pacchetto): il valore va anche in `base-uri` (F-01).
+    const packageBase = pkgId ? `${self}/overlay/pkg/${encodeURIComponent(token)}/${encodeURIComponent(pkgId)}/${entryDir.split('/').map(encodeURIComponent).join('/')}` : null;
     // Valori dei campi che puntano a risorse caricate: diventano URL serviti con lo stesso token.
     const fields = Object.fromEntries(Object.entries(c.fields ?? {}).map(([k, f]) => [k, typeof f.value === 'string' && /^asset:[0-9A-Z]{26}$/.test(f.value) ? { ...f, value: `${self}/overlay/media/${token}/${f.value.slice(6)}` } : f]));
     let code = { ...c, fields };

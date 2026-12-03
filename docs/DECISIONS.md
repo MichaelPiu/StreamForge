@@ -285,7 +285,8 @@ Ogni rotta `/api/v1` richiede una capability (`automation:write`, `effects:contr
 - **Altre protezioni:**
   - i redirect sono seguiti solo se richiesto, e ricontrollati;
   - limiti di dimensione (letta in streaming), timeout e richieste al minuto per host;
-  - i metadati cloud (169.254.169.254) sono bloccati anche con la rete locale ammessa.
+  - i metadati cloud (169.254.169.254) sono bloccati anche con la rete locale ammessa;
+  - dalla 0.3.0 anche il loopback (127.0.0.0/8, ::1) è bloccato con la rete locale ammessa: è StreamForge stesso (API interne, webhook in entrata). Resta raggiungibile solo dagli endpoint fissi del codice (`trusted`).
 
 ### D-22 — Scheduler unico e timer solo quando servono
 I compiti periodici passano da `core/scheduler.ts`: un solo timer di sistema, armato sulla scadenza più vicina.

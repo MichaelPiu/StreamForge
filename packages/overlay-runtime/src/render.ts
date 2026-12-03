@@ -206,6 +206,21 @@ export class StudioRenderer {
     each(this.nodes);
   }
 
+  /** SR-09: livello del widget personalizzato la cui finestra è `source`; `null` per qualunque altra finestra. */
+  frameLayer(source: unknown): string | null {
+    if (!source) return null;
+    let found: string | null = null;
+    const each = (ns: Node[]) => {
+      for (const n of ns) {
+        if (found) return;
+        if (n.frame?.contentWindow && n.frame.contentWindow === source) found = n.layer.id;
+        each(n.children);
+      }
+    };
+    each(this.nodes);
+    return found;
+  }
+
   postToFrames(msg: unknown): void {
     const each = (ns: Node[]) => {
       for (const n of ns) {

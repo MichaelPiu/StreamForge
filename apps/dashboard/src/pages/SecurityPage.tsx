@@ -190,7 +190,7 @@ export function SecurityPage() {
   const qc = useQueryClient();
   const status = useSecurityStatus();
   const [flow, setFlow] = useState<{ key: string | null } | null>(null);
-  const [prompt, setPrompt] = useState<'create' | 'rotate' | 'reset' | null>(null);
+  const [prompt, setPrompt] = useState<'create' | 'rotate' | 'reset' | 'backup' | null>(null);
   const [keepKey, setKeepKey] = useState('');
   const [resetText, setResetText] = useState('');
   const [unlockKey, setUnlockKey] = useState('');
@@ -208,15 +208,15 @@ export function SecurityPage() {
   const recoveryTone = s.recovery.status === 'confirmed' ? 'ok' : s.recovery.status === 'pending' ? 'warn' : 'bad';
   const recoveryLabel = { none: 'non creata', pending: 'da confermare', confirmed: 'confermata' }[s.recovery.status];
 
-  const backup = async () => {
+  // SR-10: la password si chiede di nuovo; un errore resta nella finestra (PasswordPrompt).
+  const backup = async (password: string) => {
     setBusy('backup');
     try {
-      const { blob, fileName, headers } = await downloadFile('/api/v1/backup');
+      const { blob, fileName, headers } = await downloadFile('/api/v1/backup', { password });
+      setPrompt(null);
       saveBlob(blob, fileName);
       toast('ok', headers.get('x-streamforge-backup-recovery') === 'included' ? 'Backup scaricato' : 'Backup scaricato, ma senza recovery key: si potrà ripristinare solo su questa installazione');
       refresh();
-    } catch (err) {
-      toast('bad', errorText(err));
     } finally {
       setBusy(null);
     }
@@ -278,6 +278,11 @@ export function SecurityPage() {
         </Modal>
       )}
       {flow && <RecoveryKeyFlow initialKey={flow.key} onDone={() => (setFlow(null), refresh())} />}
+      {prompt === 'backup' && (
+        <PasswordPrompt title="Scarica il backup" confirmLabel="Scarica" onClose={() => setPrompt(null)} onSubmit={backup}>
+          <p className="text-sm text-muted">Il backup contiene tutti i dati di StreamForge: per scaricarlo conferma la password.</p>
+        </PasswordPrompt>
+      )}
       {prompt === 'create' && (
         <PasswordPrompt
           title={s.recovery.status === 'none' ? 'Genera la recovery key' : 'Sostituisci la recovery key'}
@@ -425,7 +430,7 @@ export function SecurityPage() {
                 Senza, il backup si potrà ripristinare solo su questa installazione, con la sua master key.
               </Notice>
             )}
-            <Button variant="primary" onClick={backup} loading={busy === 'backup'} disabled={s.state !== 'ready'}>
+            <Button variant="primary" onClick={() => setPrompt('backup')} loading={busy === 'backup'} disabled={s.state !== 'ready'}>
               <Download className="size-4" /> Scarica backup
             </Button>
             <p className="text-xs text-faint">Su Umbrel, anche il backup di sistema dell'app include la cartella dati (e quindi la master key): in quel caso il ripristino funziona senza recovery key.</p>

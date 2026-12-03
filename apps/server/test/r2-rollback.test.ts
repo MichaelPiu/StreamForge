@@ -16,7 +16,7 @@ import { ADMIN_PASSWORD, type Session, type TestServer, call, cleanup, login, st
 const DB_FILES = ['streamforge.db', 'streamforge.db-wal', 'streamforge.db-shm'];
 
 async function backup(s: TestServer, sess: Session): Promise<{ data: Buffer; recovery: string | null }> {
-  const res = await fetch(`${s.base}/api/v1/backup`, { method: 'POST', headers: { cookie: sess.cookie, 'x-csrf-token': sess.csrf } });
+  const res = await fetch(`${s.base}/api/v1/backup`, { method: 'POST', headers: { cookie: sess.cookie, 'x-csrf-token': sess.csrf, 'content-type': 'application/json' }, body: JSON.stringify({ password: ADMIN_PASSWORD }) }); // SR-10: password richiesta
   expect(res.status).toBe(200);
   return { data: Buffer.from(await res.arrayBuffer()), recovery: res.headers.get('x-streamforge-backup-recovery') };
 }

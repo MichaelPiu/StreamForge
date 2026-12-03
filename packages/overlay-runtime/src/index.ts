@@ -8,3 +8,4 @@ export { playSynth, unlockAudio, audioReady } from './synth.ts';
 export { builtinVisual, startParticles } from './particles.ts';
 export { cssGradient } from './style-utils.ts';
 export { TEMPLATES, templateList, buildTemplate } from './templates/index.ts';
+export { seStoreHandler, SE_STORE_MAX_KEYS, SE_STORE_MAX_BYTES, SE_STORE_MAX_VALUE, type SeStoreResult } from './se-store.ts';

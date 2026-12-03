@@ -56,8 +56,10 @@ export function idempotencyKey(): string {
 }
 
 /** Richiesta con risposta binaria (download del backup). */
-export async function downloadFile(path: string): Promise<{ blob: Blob; fileName: string; headers: Headers }> {
-  const res = await fetch(path, { method: 'POST', headers: csrfToken ? { 'x-csrf-token': csrfToken } : {}, credentials: 'same-origin' });
+export async function downloadFile(path: string, body?: unknown): Promise<{ blob: Blob; fileName: string; headers: Headers }> {
+  const headers: Record<string, string> = body === undefined ? {} : { 'content-type': 'application/json' };
+  if (csrfToken) headers['x-csrf-token'] = csrfToken;
+  const res = await fetch(path, { method: 'POST', headers, credentials: 'same-origin', ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   if (!res.ok) {
     const data = await res.json().catch(() => null);
     if (res.status === 401) unauthorizedListeners.forEach((l) => l());

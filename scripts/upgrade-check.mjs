@@ -165,7 +165,8 @@ if (phase === 'seed') {
   const queued = (await runsOf(a.id)).filter((r) => r.status === 'queued').map((r) => r.id);
   if (queued.length !== 3) fail(`attese 3 esecuzioni in coda, trovate ${queued.length}`);
   // R2: backup .sfbak della 0.2.0 prima dell'aggiornamento (cifrato con la master key; nessuna chiave in chiaro).
-  const bk = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
+  // Dalla 0.3.0 il backup chiede la password (SR-10); la 0.2.0 ignora il corpo: vale per entrambe.
+  const bk = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ password }) });
   if (bk.status !== 200) fail(`backup .sfbak: HTTP ${bk.status}`);
   const sfbak = Buffer.from(await bk.arrayBuffer());
   if (!sfbak.subarray(0, 5).equals(Buffer.from('SFBAK'))) fail('backup .sfbak: formato inatteso');

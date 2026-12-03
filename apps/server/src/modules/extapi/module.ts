@@ -64,6 +64,26 @@ export function requireApiKey(db: Database, req: FastifyRequest, scope: string):
 export function extApiModule(ctx: AppContext, deps: { automation: AutomationModule }): AppModule {
   const { automation } = deps;
   const sockets = new Map<WebSocket, { key: KeyRow; events: Set<string> | null; alive: boolean }>();
+  /**
+   * SR-05: le richieste via WebSocket hanno lo stesso limite della API HTTP (120 al minuto),
+   * contato per chiave e condiviso da tutti i socket della stessa chiave. Finestra scorrevole;
+   * le voci senza richieste recenti si eliminano, quindi la mappa resta grande al più quanto le chiavi.
+   */
+  const WS_LIMIT = 120;
+  const WS_WINDOW_MS = 60_000;
+  const wsWindows = new Map<string, number[]>();
+  const wsAllow = (keyId: string): boolean => {
+    const t = Date.now();
+    const w = (wsWindows.get(keyId) ?? []).filter((x) => t - x < WS_WINDOW_MS);
+    if (w.length >= WS_LIMIT) {
+      wsWindows.set(keyId, w);
+      return false;
+    }
+    w.push(t);
+    wsWindows.set(keyId, w);
+    for (const [k, v] of wsWindows) if (!v.length || t - v[v.length - 1]! >= WS_WINDOW_MS) wsWindows.delete(k);
+    return true;
+  };
   let pingTask: { cancel(): void } | null = null;
   let syncPing: () => void = () => {};
 
@@ -213,6 +233,7 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
           }
           if (m.type === 'request' && typeof m.id === 'string') {
             const reply = (ok: boolean, data: unknown) => send({ type: 'response', id: m.id, ok, ...(ok ? { data } : { error: data }) });
+            if (!wsAllow(state.key.id)) return send({ type: 'response', id: m.id, ok: false, error: 'Troppe richieste: limite di 120 al minuto per chiave', code: 'rate_limited' });
             try {
               const p = m.params ?? {};
               const has = (s: string) => {

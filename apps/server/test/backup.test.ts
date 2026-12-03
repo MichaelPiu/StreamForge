@@ -6,7 +6,7 @@ import { generateRecoveryKey } from '../src/core/security/recovery-key.ts';
 import { ADMIN_PASSWORD, RawOverlayClient, type Session, type TestServer, call, cleanup, login, startServer, testEvent } from './helpers.ts';
 
 async function downloadBackup(s: TestServer, sess: Session): Promise<{ data: Buffer; recovery: string | null; name: string }> {
-  const res = await fetch(`${s.base}/api/v1/backup`, { method: 'POST', headers: { cookie: sess.cookie, 'x-csrf-token': sess.csrf } });
+  const res = await fetch(`${s.base}/api/v1/backup`, { method: 'POST', headers: { cookie: sess.cookie, 'x-csrf-token': sess.csrf, 'content-type': 'application/json' }, body: JSON.stringify({ password: ADMIN_PASSWORD }) }); // SR-10: password richiesta
   expect(res.status).toBe(200);
   expect(res.headers.get('cache-control')).toBe('no-store');
   const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')![1]!;
