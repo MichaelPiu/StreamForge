@@ -1,6 +1,6 @@
 # Procedura di rollback
 
-> Stato: **parzialmente verificato.** Versioni pubblicate: `0.2.0` (indice `sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, dal 2026-11-29) e `0.1.0` (indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`, dal 2026-11-28).
+> Stato: **parzialmente verificato.** Versioni pubblicate: `0.3.0` (indice `sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff`, dal 2026-12-04), `0.2.0` (indice `sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, dal 2026-11-29) e `0.1.0` (indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`, dal 2026-11-28).
 >
 > **Rollback 0.2.0 → 0.1.0 verificato in umbrelOS 2.0.2 containerizzato** (amd64 e arm64, workflow `umbrel-update.yml`): installazione della 0.1.0 dallo store, aggiornamento con `umbreld`, ritorno al pacchetto 0.1.0 con `apps.update.mutate` (umbreld lo accetta anche se la versione è più bassa), la 0.1.0 si ferma sul database migrato come previsto, ripristino della copia pre-migration (punto B, strada manuale), dati di prima dell'aggiornamento presenti. Comandi pronti per il Mac Pro: [INSTALL_MACPRO.md](INSTALL_MACPRO.md), sezione 7. Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
 

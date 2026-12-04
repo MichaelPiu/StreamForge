@@ -1,4 +1,4 @@
-# Installare StreamForge 0.2.0 su Umbrel
+# Installare StreamForge 0.3.0 su Umbrel
 
 > **Modo più semplice: dallo store.** Umbrel → App Store → **⋯** → **Community App Stores** → `https://github.com/MichaelPiu/umbrel-store-michaelpiu` → **StreamForge** → Install. Nessun SSH. Dettagli: [UMBREL_STORE_RELEASE_REPORT.md](UMBREL_STORE_RELEASE_REPORT.md). I metodi qui sotto restano come alternativa manuale.
 
@@ -12,9 +12,9 @@ Pubblica, nessun login e nessuna compilazione necessari. Docker sceglie da solo 
 
 | | Valore |
 |---|---|
-| Tag + digest da usare | `ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006` |
-| linux/amd64 (Mac Pro 6,1, PC Intel/AMD) | `sha256:010987c95cefea26528263ec4b224501a2f5e0d038dd0787a7aa464167ed666d` |
-| linux/arm64 (Raspberry Pi 4/5, Umbrel Home ARM) | `sha256:8151b5eae2a7e6f9837e39e15f9f37835eddedf1d413a3b83a0394588f9ed8ae` |
+| Tag + digest da usare | `ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff` |
+| linux/amd64 (Mac Pro 6,1, PC Intel/AMD) | `sha256:0b43c7bdffb49fb606041f8eec1b209641311a2075876f9d887c1b5a6fbaff23` |
+| linux/arm64 (Raspberry Pi 4/5, Umbrel Home ARM) | `sha256:13bec9968ee4a5b656a58afb3a0ecfda45e70f0cb7f8e3dc74403f612e320503` |
 
 ## Quale metodo usare
 
@@ -54,13 +54,13 @@ sudo ss -ltnp | grep ':3990 '
 Scarica l'immagine. Non serve nessun login e il comando deve terminare con `Status: Downloaded…`:
 
 ```bash
-sudo docker pull ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
+sudo docker pull ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
 ```
 
 Verifica l'architettura scaricata, che sul Mac Pro deve essere `amd64`:
 
 ```bash
-sudo docker image inspect ghcr.io/michaelpiu/streamforge@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006 --format '{{.Architecture}}'
+sudo docker image inspect ghcr.io/michaelpiu/streamforge@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff --format '{{.Architecture}}'
 ```
 
 ## Metodo A: app Umbrel caricata a mano (consigliato)
@@ -152,7 +152,7 @@ SETUP_TOKEN=$(openssl rand -hex 16); echo "Codice di configurazione: $SETUP_TOKE
 sudo docker run -d --name streamforge --restart unless-stopped --init \
   --user 1000:1000 --stop-timeout 10 -p 3990:3990 \
   -v ~/streamforge/data:/data -e SETUP_TOKEN="$SETUP_TOKEN" \
-  ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
+  ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
 ```
 
 Annota il codice stampato.
@@ -214,7 +214,7 @@ Prima scarica un backup e verifica di avere la recovery key.
 
 ```bash
 sudo docker rm -f streamforge
-sudo docker image rm ghcr.io/michaelpiu/streamforge@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
+sudo docker image rm ghcr.io/michaelpiu/streamforge@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
 ```
 
 I dati restano in `~/streamforge/data` finché non li cancelli: `sudo rm -rf ~/streamforge` è **irreversibile**.

@@ -2,7 +2,7 @@
 
 Piattaforma self-hosted per streamer (automazioni, alert, overlay e integrazioni), installabile su Umbrel OS.
 
-**Versione 0.2.0.**
+**Versione 0.3.0.**
 - **Automazioni:** azioni con sub-action, trigger, code, variabili, comandi di chat, timer e pianificazioni.
 - **Overlay Studio:** editor visuale con 37 template originali, import ed export `.sf-overlay` (anche widget StreamElements, con revisione di sicurezza).
 - **Interactive GIF & Sound:** GIPHY e Tenor, suoni, Channel Points, richieste dalla chat.
@@ -16,7 +16,7 @@ Piattaforma self-hosted per streamer (automazioni, alert, overlay e integrazioni
 Immagine Docker pubblica, multi-arch (`linux/amd64` e `linux/arm64`): nessun login e nessuna compilazione.
 
 ```
-ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
+ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
 ```
 
 | Dove | Come |
@@ -29,7 +29,7 @@ mkdir -p streamforge-data && sudo chown 1000:1000 streamforge-data
 SETUP_TOKEN=$(openssl rand -hex 16); echo "Codice di configurazione: $SETUP_TOKEN"
 docker run -d --name streamforge --restart unless-stopped --init -p 3990:3990 \
   -v "$PWD/streamforge-data:/data" -e SETUP_TOKEN="$SETUP_TOKEN" \
-  ghcr.io/michaelpiu/streamforge:0.2.0@sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006
+  ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
 ```
 
 Poi:

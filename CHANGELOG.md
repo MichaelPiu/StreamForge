@@ -4,7 +4,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
-## [0.3.0] — Platform Expansion (candidato, non rilasciato)
+## [0.3.0] — Platform Expansion (2026-12-04)
 
 Milestone Platform Expansion (M1–M5) più le correzioni dell'audit di rilascio del 2026-12-03. Include tutte le correzioni della [0.2.1](#021--aggiornamento-di-sicurezza).
 
@@ -110,7 +110,7 @@ Milestone Platform Expansion (M1–M5) più le correzioni dell'audit di rilascio
   - l'esportazione completa ha `version: 2` e la 0.2.0 la rifiuta senza scrivere nulla;
   - i file della 0.2.0 importati nella 0.3.0 fissano su Twitch timeout, ban ed eliminazione senza piattaforma;
   - nessuna azione YouTube diventa Twitch.
-- **Tornare alla 0.2.0 (R2, D-60):** procedura in [ROLLBACK.md, sezione E](docs/ROLLBACK.md#e-rollback-dalla-030-alla-020), con copia di `keys/` prima dell'aggiornamento. Provati: copia pre-migration; `.sfbak` dopo il rollback; copia mancante; rotazione della master key; recovery key sostituita. Tutto ciò che è stato fatto dopo l'aggiornamento si perde. Note di rilascio in bozza: [RELEASE_NOTES_0.3.0.md](docs/RELEASE_NOTES_0.3.0.md).
+- **Tornare alla 0.2.0 (R2, D-60):** procedura in [ROLLBACK.md, sezione E](docs/ROLLBACK.md#e-rollback-dalla-030-alla-020), con copia di `keys/` prima dell'aggiornamento. Provati: copia pre-migration; `.sfbak` dopo il rollback; copia mancante; rotazione della master key; recovery key sostituita. Tutto ciò che è stato fatto dopo l'aggiornamento si perde. Note di rilascio: [RELEASE_NOTES_0.3.0.md](docs/RELEASE_NOTES_0.3.0.md).
 - **Comportamento cambiato:** timeout, ban ed eliminazione dei messaggi delle automazioni agiscono sulla piattaforma dell'evento (predefinito «Quella dell'evento»); nella 0.2.0 andavano sempre a Twitch. Vale per le azioni già nel database aggiornato; i file importati dalla 0.2.0 restano su Twitch.
 - **Non verificato con servizi reali:** Twitch, YouTube, OBS, programma musicale, widget StreamElements, umbrelOS sul Mac Pro, rollback dall'interfaccia di Umbrel. Non coperti da test: `data/files/` nel rollback, token di Twitch rinnovati dopo l'aggiornamento. Verificato con eventi simulati, Chromium e umbrelOS in container.
 

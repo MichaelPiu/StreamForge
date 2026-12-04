@@ -1,7 +1,8 @@
-# StreamForge 0.3.0 — note di rilascio (bozza)
+# StreamForge 0.3.0 — note di rilascio
 
-> **Stato: bozza, NON pubblicata.**
-> - Nessuna immagine GHCR, nessun tag, nessuna release GitHub e nessun aggiornamento del Community App Store finché il proprietario non approva esplicitamente la pubblicazione.
+> **Pubblicata il 2026-12-04.**
+> - Codice: tag `v0.3.0` (commit `33b4d37`).
+> - Immagine: `ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff` (linux/amd64, linux/arm64).
 > - Lo stato delle verifiche è in [RELEASE_0.3.0_READINESS.md](RELEASE_0.3.0_READINESS.md).
 > - Il dettaglio delle modifiche è nel [CHANGELOG](../CHANGELOG.md).
 
