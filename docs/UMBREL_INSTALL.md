@@ -181,7 +181,7 @@ sudo docker start streamforge       # start
 
 ## Backup e ripristino (entrambi i metodi)
 
-- **Backup:** Dashboard → **Sicurezza dati** → **Scarica backup**. Il file `.sfbak` è cifrato: tienilo insieme alla recovery key, ma **non** nello stesso posto.
+- **Backup:** Dashboard → **Sicurezza dati** → **Scarica backup** (dalla 0.3.0 conferma con la password dell'account). Il file `.sfbak` è cifrato: tienilo insieme alla recovery key, ma **non** nello stesso posto.
 - **Ripristino:** Dashboard → **Sicurezza dati** → **Ripristino** → scegli il file → password, più la recovery key se il backup viene da un'altra installazione → **Ripristina e riavvia**. Dopo il ripristino valgono gli account e le password del backup.
 - **Metodo A:** anche il backup di sistema di Umbrel include la cartella dati, master key compresa.
 

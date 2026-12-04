@@ -46,8 +46,8 @@ const [phase, stateFile] = process.argv.slice(2);
 const base = process.env.SF_BASE ?? 'http://127.0.0.1:3990';
 const password = process.env.SF_PASSWORD;
 const dbPath = process.env.SF_DB ?? '/data/streamforge.db';
-if (!password || !['seed', 'upgraded', 'restarted', 'rolled-back', 'sfbak-restore', 'no-copy'].includes(phase) || !stateFile) {
-  console.error('Uso: SF_PASSWORD=… node upgrade-check.mjs seed|upgraded|restarted|rolled-back|sfbak-restore|no-copy <file-stato>');
+if (!password || !['seed', 'upgraded', 'restarted', 'rolled-back', 'sfbak-restore', 'no-copy', 'sfbak-forward'].includes(phase) || !stateFile) {
+  console.error('Uso: SF_PASSWORD=… node upgrade-check.mjs seed|upgraded|restarted|rolled-back|sfbak-restore|no-copy|sfbak-forward <file-stato>');
   process.exit(2);
 }
 const ok = (m) => console.log(`✓ ${m}`);
@@ -450,6 +450,47 @@ if (phase === 'upgraded') {
   if (before <= st.actionIds.length) fail('attese le azioni importate nella fase rolled-back');
   await restoreSfbak('ripristino .sfbak dopo il rollback');
   ok(`atteso: le ${before - st.actionIds.length} azioni importate dopo il rollback non ci sono più (il backup è precedente)`);
+} else if (phase === 'sfbak-forward') {
+  // SR-10: il .sfbak scaricato dalla versione di partenza si ripristina sulla candidata (database vuoto,
+  // stessa cartella keys/). Il download dalla candidata chiede la password; il formato non cambia.
+  const fresh = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id);
+  if (st.actionIds.some((id) => fresh.includes(id))) fail('il database non è vuoto: la prova richiede un database nuovo');
+  const noPw = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken } });
+  const wrong = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'non-è-la-password' }) });
+  if (noPw.status !== 400 || wrong.status !== 403 || noPw.headers.get('content-disposition') || wrong.headers.get('content-disposition')) fail(`candidata: download del backup senza password ${noPw.status}, con password sbagliata ${wrong.status}`);
+  ok('candidata: download del backup rifiutato senza password (400) e con password sbagliata (403), nessun file');
+  const up = await fetch(`${base}/api/v1/backup/restore/upload`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/octet-stream' }, body: Buffer.from(st.sfbak, 'base64') });
+  const info = await up.json();
+  if (up.status !== 200 || !info.restorable || !info.sameInstallation || info.needsRecoveryKey) fail(`candidata: .sfbak della versione di partenza non ripristinabile: HTTP ${up.status} ${JSON.stringify(info).slice(0, 300)}`);
+  ok('candidata: .sfbak della versione di partenza letto (stessa installazione, senza recovery key)');
+  const ap = await api('POST', '/api/v1/backup/restore/apply', { password });
+  if (ap.status !== 200 || !ap.body?.restartRequired) fail(`candidata: applicazione del ripristino: HTTP ${ap.status}`);
+  await sleep(1500);
+  if (!(await until(async () => {
+    try {
+      return (await signIn()) === 200;
+    } catch {
+      return false;
+    }
+  }, 60_000))) fail('candidata: il server non torna disponibile dopo il ripristino');
+  const m = migrations();
+  for (const id of st.migrationsBefore) if (!m.includes(id)) fail(`candidata: migrazione ${id} sparita dopo il ripristino`);
+  if (m.length <= st.migrationsBefore.length) fail('candidata: migrazioni nuove non applicate al backup ripristinato');
+  if (integrity() !== 'ok') fail('candidata: integrity_check fallito dopo il ripristino');
+  await sameAsBefore('candidata, .sfbak della versione di partenza');
+  const ids = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id).sort();
+  if (stable(ids) !== stable(st.actionIds)) fail(`candidata: elenco delle azioni diverso (${ids.length} invece di ${st.actionIds.length})`);
+  if ((await globalValue('agg_g')) !== 'v1' || (await counterValue('agg_c')) !== 7) fail('candidata: globale o contatore diversi');
+  if (!(await queueOf(st.queueId))?.paused || (await runsOf(st.a)).filter((r) => r.status === 'queued').length !== 3) fail('candidata: coda o esecuzioni in attesa diverse');
+  const points = (await must('GET', '/api/v1/automation/points?limit=100')).map((p) => [p.user.toLowerCase(), p.points]).sort();
+  if (stable(points) !== stable(st.points)) fail('candidata: punti diversi');
+  const diag = await must('GET', '/api/v1/system/diagnostics');
+  const oldVersion = process.env.SF_OLD_VERSION ?? '0.2.0';
+  if (diag.version === oldVersion || diag.version === `${oldVersion}-dev`) fail(`candidata: versione ${diag.version} (attesa la candidata)`);
+  ok(`candidata ${diag.version}: .sfbak della ${oldVersion} ripristinato e migrato (${m.length - st.migrationsBefore.length} migrazioni nuove), dati identici, integrità ok`);
+  const bk = await fetch(`${base}/api/v1/backup`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ password }) });
+  if (bk.status !== 200 || !Buffer.from(await bk.arrayBuffer()).subarray(0, 5).equals(Buffer.from('SFBAK'))) fail(`candidata: backup con la password giusta: HTTP ${bk.status}`);
+  ok('candidata: backup scaricato con la password giusta (formato SFBAK)');
 } else if (phase === 'no-copy') {
   // R2.3: senza copia pre-migration. La 0.2.0 parte su un database vuoto (stessa cartella keys/).
   const fresh = (await must('GET', '/api/v1/automation/actions')).map((x) => x.id);

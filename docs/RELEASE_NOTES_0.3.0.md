@@ -83,7 +83,7 @@ Un pacchetto `.sf-overlay` con funzioni della 0.3.0 si esporta solo dopo una con
 
 - **8 migrazioni additive.** Il database viene copiato in `data/backups/pre-migration-<data>.db` prima di applicarle.
 - **Prima di aggiornare:**
-  - scarica un backup `.sfbak`;
+  - scarica un backup `.sfbak` (sulla 0.2.x non chiede la password; dalla 0.3.0 sì; il formato del file è lo stesso);
   - controlla che la recovery key sia confermata;
   - copia la cartella `keys/` ([ROLLBACK.md](ROLLBACK.md), «Prima di ogni aggiornamento»).
 

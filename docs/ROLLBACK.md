@@ -29,7 +29,7 @@ Vale per i due metodi di [UMBREL_INSTALL.md](UMBREL_INSTALL.md). L'immagine è p
 
 ## Prima di ogni aggiornamento (2 minuti)
 
-1. Dashboard → **Sicurezza dati** → **Scarica backup**. Conserva il file `.sfbak` fuori da Umbrel.
+1. Dashboard → **Sicurezza dati** → **Scarica backup** (dalla 0.3.0 chiede la password dell'account). Conserva il file `.sfbak` fuori da Umbrel.
 2. Controlla di avere la **recovery key** salvata (stato "confermata").
 3. Copia la cartella delle chiavi (serve se dopo l'aggiornamento ruoti la master key, sezione E3): dalla cartella `data/`, `sudo cp -a keys backups/keys-prima-di-<versione>`. Contiene la master key: resta nella cartella dati, non copiarla altrove senza cifrarla.
 4. Annota il digest attuale: è la riga `image:` di `deploy/umbrel/michaelpiu-streamforge/docker-compose.yml` (Metodo A) o dell'ultimo `docker run` (Metodo B). Le versioni pubblicate sono elencate in [GHCR.md](GHCR.md).

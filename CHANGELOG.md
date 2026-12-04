@@ -23,7 +23,7 @@ Milestone Platform Expansion (M1–M5) più le correzioni dell'audit di rilascio
 - **API esterna via WebSocket:** limite di richieste per chiave (120 al minuto); oltre il limite la richiesta riceve un errore e la connessione resta aperta.
 - **Accesso:** il registro dei tentativi falliti ha una durata e una dimensione massime.
 - **Integrazioni spente:** le loro rotte restano chiuse qualunque sia la forma dell'indirizzo.
-- **Backup:** **comportamento cambiato:** il download del backup cifrato chiede la password dell'account.
+- **Backup:** **comportamento cambiato:** il download del backup cifrato chiede la password dell'account, in una finestra di conferma; una password sbagliata resta nella finestra. Serve il permesso «sicurezza dei dati» (solo il proprietario); al massimo 10 tentativi al minuto. Il formato `.sfbak` non cambia: i backup scaricati dalla 0.2.x si ripristinano sulla 0.3.0 (un backup della 0.3.0 resta non ripristinabile sulla 0.2.x, che non conosce le migrazioni nuove: come prima). Chi chiama `POST /api/v1/backup` da uno script deve inviare `{"password": "…"}`.
 - **Widget personalizzati:** i percorsi relativi dei pacchetti importati (script, stili, immagini) si caricano dalla cartella del pacchetto; l'isolamento del frame resta invariato. Lo spazio di archiviazione dei widget compatibili StreamElements ha limiti di chiavi e dimensione per livello.
 - **CI:** le azioni dei workflow sono fissate per commit.
 - **Dipendenze di sviluppo:** `cross-spawn` 7.1.2 (solo lockfile, nessun cambiamento in produzione).

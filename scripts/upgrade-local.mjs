@@ -26,11 +26,12 @@ const state = join(data, '..', `${data.split('/').pop()}-state.json`);
 const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: data, ADMIN_PASSWORD: PASSWORD, PUBLIC_DIR: 'dist/public', LOG_LEVEL: 'info' };
 
 let current = null;
+let allOut = '';
 function start(cwd, label) {
   const p = spawn(process.execPath, ['dist/main.js'], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   p.out = '';
-  p.stdout.on('data', (d) => (p.out += d));
-  p.stderr.on('data', (d) => (p.out += d));
+  p.stdout.on('data', (d) => ((p.out += d), (allOut += d)));
+  p.stderr.on('data', (d) => ((p.out += d), (allOut += d)));
   p.exited = new Promise((r) => p.once('exit', (code) => r(code)));
   p.label = label;
   current = p;
@@ -102,6 +103,18 @@ try {
   p = start(oldDir, '0.2.0 su database vuoto');
   await phase('no-copy');
   await stop(p);
+
+  console.log('— SR-10: .sfbak della versione di partenza ripristinato sulla candidata (database vuoto, stessa cartella keys/)');
+  const aside3 = join(data, 'backups', `forward-${Date.now()}`);
+  mkdirSync(aside3);
+  for (const f of ['streamforge.db', 'streamforge.db-wal', 'streamforge.db-shm']) if (existsSync(join(data, f))) renameSync(join(data, f), join(aside3, f));
+  p = start(newDir, 'candidata su database vuoto');
+  await phase('sfbak-forward');
+  await stop(p);
+
+  // Nessun processo ha scritto la password nei propri log (stdout e stderr di tutte le fasi).
+  if (allOut.includes(PASSWORD) || allOut.includes('non-è-la-password')) throw new Error('una password compare nei log del server');
+  console.log(`✓ nessuna password nei log dei server (${allOut.length} caratteri controllati)`);
   console.log('Aggiornamento e rollback locali superati');
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);

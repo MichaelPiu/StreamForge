@@ -226,6 +226,102 @@ describe('SR-10: scaricare il backup richiede di nuovo la password', () => {
   });
 });
 
+describe('SR-10: autorizzazione, input non validi, tentativi ripetuti e log', () => {
+  const backupReq = (headers: Record<string, string>, body?: string) => fetch(`${s.base}/api/v1/backup`, { method: 'POST', headers, ...(body === undefined ? {} : { body }) });
+  const json = { 'content-type': 'application/json' };
+  const auth = (sess: Session) => ({ cookie: sess.cookie, 'x-csrf-token': sess.csrf });
+  const created = () => s.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'backup.created'")!.n;
+  const tried: string[] = [];
+
+  it('autenticazione prima della validazione: senza sessione 401, senza CSRF 403, ruolo senza security:manage 403', async () => {
+    const before = created();
+    for (const body of [undefined, '{}', JSON.stringify({ password: ADMIN_PASSWORD })]) {
+      const r = await backupReq(body === undefined ? {} : json, body);
+      expect(r.status, `senza sessione, corpo ${body}`).toBe(401);
+      expect(r.headers.get('content-disposition')).toBeNull();
+    }
+    const noCsrf = await backupReq({ ...json, cookie: owner.cookie }, JSON.stringify({ password: ADMIN_PASSWORD }));
+    expect(noCsrf.status).toBe(403);
+    expect(noCsrf.headers.get('content-disposition')).toBeNull();
+    // Amministratore e moderatore, con la propria password giusta: niente backup (serve security:manage).
+    for (const [username, role] of [['sr10admin', 'admin'], ['sr10mod', 'moderator']] as const) {
+      const pw = `Sr10-${role}-password-4821`;
+      tried.push(pw);
+      expect((await call(s.base, owner, 'POST', '/api/v1/auth/users', { username, password: pw, role })).status).toBe(201);
+      const sess = await login(s.base, username, pw);
+      const r = await backupReq({ ...json, ...auth(sess) }, JSON.stringify({ password: pw }));
+      expect(r.status, role).toBe(403);
+      expect(r.headers.get('content-disposition')).toBeNull();
+    }
+    expect(created()).toBe(before);
+  });
+
+  it('input non validi: rifiutati senza file e senza eco della password', async () => {
+    const before = created();
+    const long = 'x'.repeat(257);
+    tried.push(long);
+    // Il numero diventa la stringa «12345» (coerceTypes del server, uguale per tutte le rotte):
+    // è una password sbagliata, quindi 403 senza file.
+    const cases: [string, string, number][] = [
+      ['vuota', JSON.stringify({ password: '' }), 400],
+      ['troppo lunga', JSON.stringify({ password: long }), 400],
+      ['campo in più', JSON.stringify({ password: ADMIN_PASSWORD, extra: 1 }), 400],
+      ['JSON non valido', '{"password": "Sr10-json-rotto', 400],
+      ['corpo non oggetto', JSON.stringify(ADMIN_PASSWORD), 400],
+      ['tipo sbagliato', JSON.stringify({ password: 12345 }), 403],
+    ];
+    for (const [name, body, status] of cases) {
+      const r = await backupReq({ ...json, ...auth(owner) }, body);
+      expect(r.status, name).toBe(status);
+      expect(r.headers.get('content-disposition'), name).toBeNull();
+      const text = await r.text();
+      expect(text, name).not.toContain(ADMIN_PASSWORD);
+      expect(text, name).not.toContain('xxxxxxxxxx');
+      expect(text, name).not.toContain('Sr10-json-rotto');
+    }
+    expect(created()).toBe(before);
+  });
+
+  it('password sbagliata: 403 generico, poi limite di 10 tentativi al minuto (429 anche con la password giusta)', async () => {
+    // Server dedicato: il limite per indirizzo non deve toccare gli altri test.
+    const t = await startServer();
+    try {
+      const o = await login(t.base);
+      const post = (password: string) => fetch(`${t.base}/api/v1/backup`, { method: 'POST', headers: { ...json, ...auth(o) }, body: JSON.stringify({ password }) });
+      const statuses: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        const wrong = `Sr10-sbagliata-${i}-tentativo`;
+        const r = await post(wrong);
+        statuses.push(r.status);
+        const text = await r.text();
+        expect(text).not.toContain(wrong);
+        if (r.status === 403) expect(JSON.parse(text)).toMatchObject({ error: 'wrong_password' });
+      }
+      expect(statuses).toEqual(Array(10).fill(403));
+      const blocked = await post(ADMIN_PASSWORD);
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers.get('content-disposition')).toBeNull();
+      expect(t.sf.ctx.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'backup.created'")!.n).toBe(0);
+      // Nessuna password (sbagliata o giusta) nei log del server, nel registro di audit o nelle risposte.
+      expect(t.logs.text.length).toBeGreaterThan(0);
+      for (let i = 0; i < 10; i++) expect(t.logs.text).not.toContain(`Sr10-sbagliata-${i}-tentativo`);
+      expect(t.logs.text).not.toContain(ADMIN_PASSWORD);
+      expect(JSON.stringify(t.sf.ctx.db.all('SELECT * FROM audit_log'))).not.toContain('Sr10-sbagliata');
+    } finally {
+      await t.close();
+      cleanup(t.dataDir);
+    }
+  });
+
+  it('nessuna password provata compare nei log o nel registro di audit di questo server', () => {
+    expect(s.logs.text.length).toBeGreaterThan(0);
+    for (const pw of [ADMIN_PASSWORD, ...tried, 'non-è-questa', 'Sr10-json-rotto']) {
+      expect(s.logs.text, pw.slice(0, 12)).not.toContain(pw);
+      expect(JSON.stringify(s.sf.ctx.db.all('SELECT * FROM audit_log')), pw.slice(0, 12)).not.toContain(pw);
+    }
+  });
+});
+
 describe('SR-04: rete locale ammessa, ma non StreamForge stesso', () => {
   it('net.fetch verso il server (loopback) bloccato anche con «Consenti richieste verso la rete locale»', async () => {
     expect((await call(s.base, owner, 'PUT', '/api/v1/automation/settings', { allowPrivateNetwork: true })).status).toBe(200);
