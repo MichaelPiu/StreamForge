@@ -28,7 +28,7 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Variabili globali/utente persistenti | ✅ | 🟡 (contatori) | ✅ 6 livelli | 3 | |
 | Code di esecuzione (queue/blocking) | ✅ | — | ✅ parallel/queue/drop/restart | 3 | |
 | Cooldown globale e per utente | ✅ | ✅ (comandi) | ✅ | 3 | |
-| Codice inline | ✅ C# con accesso completo al PC | 🟡 JS nei custom widget (solo browser) | ✅ JS in sandbox QuickJS | 6 | Volutamente **senza** accesso a file system/processi (sicurezza) |
+| Codice inline | ✅ C# con accesso completo al PC | 🟡 JS nei custom widget (solo browser) | ✅ JS in sandbox QuickJS (0.4.0, sub-action «Esegui script») | 6 | Processo separato con permission model; **senza** file system, rete, processi né timer (sicurezza). Vedi `SCRIPTING.md` |
 | Esegui un'altra azione / sub-routine | ✅ | ❌ | ✅ | 3 | |
 | Attesa/delay | ✅ | ❌ | ✅ persistente ai riavvii | 3 | |
 | Trigger personalizzati (custom event) | ✅ | ❌ | ✅ | 3 | |

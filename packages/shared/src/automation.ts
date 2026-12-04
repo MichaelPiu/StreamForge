@@ -2,7 +2,7 @@
 // I cataloghi descrivono trigger e sub-action (etichette, parametri): la dashboard
 // genera i moduli di modifica da qui, il server li usa per validare e per eseguire.
 
-export type ParamKind = 'text' | 'textarea' | 'number' | 'bool' | 'select' | 'action' | 'macro' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command' | 'json';
+export type ParamKind = 'text' | 'textarea' | 'number' | 'bool' | 'select' | 'action' | 'macro' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command' | 'json' | 'code';
 
 export interface ParamDef {
   key: string;
@@ -488,6 +488,14 @@ export const SUBACTION_CATALOG: SubActionDescriptor[] = [
   { type: 'file.read_lines', category: 'File', label: 'Leggi righe da file', params: [{ key: 'path', label: 'File', kind: 'text', required: true }, { key: 'mode', label: 'Modalità', kind: 'select', options: [{ value: 'all', label: 'Tutte' }, { value: 'random', label: 'Riga casuale' }, { value: 'line', label: 'Riga specifica' }], default: 'random' }, { key: 'line', label: 'Numero riga', kind: 'text' }, { key: 'into', label: 'Nell’argomento', kind: 'text', default: 'line' }] },
   { type: 'file.exists', category: 'File', label: 'Il file esiste?', params: [{ key: 'path', label: 'File', kind: 'text', required: true }, { key: 'into', label: 'Nell’argomento', kind: 'text', default: 'fileExists' }] },
   // Varie
+  { type: 'core.script', category: 'Script', label: 'Esegui script JavaScript', params: [
+    { key: 'code', label: 'Codice', kind: 'code', required: true, default: '// args (o event): argomenti dell’esecuzione; globals: le globali leggibili; action: { id, name }\n// sf.setArg(nome, valore) · sf.setGlobal(nome, valore) · console.log(...)\nreturn null;', hint: 'JavaScript in sandbox: niente rete, file o processi. "return" salva il risultato.' },
+    { key: 'into', label: 'Salva il risultato in', kind: 'text', default: 'scriptResult' },
+    { key: 'readGlobals', label: 'Globali leggibili', kind: 'text', hint: 'Nomi separati da virgole. Solo queste sono visibili in "globals".' },
+    { key: 'writeGlobals', label: 'Globali scrivibili', kind: 'text', hint: 'Nomi separati da virgole. sf.setGlobal su altri nomi fa fallire lo script.' },
+    { key: 'persisted', label: 'Globali persistenti', kind: 'bool', default: true },
+    { key: 'timeoutMs', label: 'Tempo massimo (ms)', kind: 'number', default: 1000, min: 10, max: 10000 },
+  ] },
   { type: 'core.log', category: 'Varie', label: 'Scrivi nel log', params: [{ key: 'message', label: 'Messaggio', kind: 'text', required: true }, { key: 'level', label: 'Livello', kind: 'select', options: ['info', 'warn', 'error'].map((l) => ({ value: l, label: l })), default: 'info' }] },
   { type: 'core.comment', category: 'Varie', label: 'Commento', params: [{ key: 'text', label: 'Testo', kind: 'textarea' }] },
   { type: 'bridge.notify', category: 'Desktop Bridge', label: 'Notifica sul PC (Bridge)', requires: 'bridge', params: [{ key: 'title', label: 'Titolo', kind: 'text', required: true }, { key: 'body', label: 'Testo', kind: 'text' }] },
@@ -526,6 +534,8 @@ const EFFECT_STATE = new Set([
  */
 export function subActionEffect(type: string, params: Record<string, unknown> = {}, descriptor?: SubActionDescriptor): SubActionEffect {
   if (type === 'core.run_action') return params.wait === false ? 'state' : 'none';
+  // Uno script cambia lo stato solo se può scrivere variabili globali; gli argomenti restano nell'esecuzione.
+  if (type === 'core.script') return typeof params.writeGlobals === 'string' && params.writeGlobals.trim() ? 'state' : 'none';
   if (EFFECT_NONE.has(type)) return 'none';
   if (EFFECT_STATE.has(type)) return 'state';
   return (descriptor ?? subActionDescriptor(type))?.effect ?? 'external';

@@ -58,6 +58,10 @@ function reconstructMit(license, manifest) {
   return `MIT License (text reconstructed: the package declares "MIT" in package.json but ships no LICENSE file)\n\nCopyright (c) ${author}\n\n${MIT_BODY}`;
 }
 
+// Dipendenze di sviluppo incorporate nell'immagine dal bundle del server (esbuild e copia del
+// file WASM, vedi apps/server/build.mjs): non sono in node_modules di produzione ma sono distribuite.
+const BUNDLED_IN_IMAGE = new Set(['quickjs-emscripten-core', '@jitl/quickjs-wasmfile-release-sync', '@jitl/quickjs-ffi-types']);
+
 const pkgs = [];
 for (const [path, meta] of Object.entries(lock.packages)) {
   if (!path.includes('node_modules/')) continue;
@@ -76,7 +80,7 @@ for (const [path, meta] of Object.entries(lock.packages)) {
     name,
     version: meta.version,
     license,
-    dev: Boolean(meta.dev),
+    dev: Boolean(meta.dev) && !BUNDLED_IN_IMAGE.has(name),
     optional: Boolean(meta.optional || meta.devOptional),
     installed: existsSync(dir),
     repo: typeof manifest.repository === 'string' ? manifest.repository : manifest.repository?.url,

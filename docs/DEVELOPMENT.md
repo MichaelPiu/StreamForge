@@ -14,6 +14,7 @@
 | `TRUST_PROXY` | — | Indirizzi dei proxy fidati per `X-Forwarded-*` (IP, CIDR, `loopback`, `uniquelocal`); su Umbrel: `uniquelocal` |
 | `ALLOWED_ORIGINS` | — | Origini extra ammesse per le richieste della dashboard, separate da virgola |
 | `API_RATE_LIMIT_PER_MINUTE` | `600` | Limite globale di richieste API per IP |
+| `SCRIPT_MEMORY_MB` | `64` | Memoria massima del processo sandbox degli script (24–512), vedi `SCRIPTING.md` |
 | `TEST_EVENTS_PER_MINUTE` | `60` | Limite degli eventi di test |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 

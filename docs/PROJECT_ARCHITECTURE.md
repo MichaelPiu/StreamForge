@@ -23,7 +23,7 @@ Un unico processo Node.js contiene tutti i moduli, che **non si chiamano diretta
 
 Perché non microservizi: su Umbrel ogni container Node costa 40–80 MB di RAM di base; 14 servizi separati costerebbero 1 GB solo per esistere, più la complessità di rete e deploy. Il monolite modulare offre gli stessi confini logici (ogni modulo ha la sua cartella, il suo schema DB, le sue API) e resta scomponibile in futuro. Vedi ADR-002 in `DECISIONS.md`.
 
-Il lavoro pesante o non fidato è isolato in **worker thread**: script utente e plugin girano in sandbox QuickJS (WASM) dentro worker con limiti di memoria e tempo.
+Il codice non fidato non gira nel processo principale: gli script utente delle automazioni girano in QuickJS (WASM) dentro un **processo figlio** avviato con il permission model di Node (niente file, rete, processi, ambiente), con limiti di memoria, tempo e output (vedi `SCRIPTING.md`). I plugin con codice seguiranno lo stesso modello (`SECURITY_PLAN.md` § 8).
 
 ```
                     ┌─────────────────────── Container "streamforge" ────────────────────────┐
@@ -154,7 +154,7 @@ interface ActionDefinition<I = unknown, O = unknown> {
 ## 7. Plugin System
 
 - **Manifest** `streamforge-plugin.json`: id, versione (semver), versione minima di StreamForge, dipendenze, **permessi dichiarati** (`network:outbound:<host>`, `events:read:<tipo>`, `actions:register`, `storage`, `secrets`, `overlay:widget`), entrypoint.
-- **Esecuzione**: codice JS del plugin in **QuickJS (WASM) dentro un worker thread**; nessun accesso a `fs`, `process`, `require`. Il plugin vede solo un'API host (`sf.events.on`, `sf.actions.register`, `sf.http.fetch` filtrato per host dichiarati, `sf.storage`). Limiti: memoria (es. 32 MB), tempo CPU per chiamata, rate limit.
+- **Esecuzione** (progetto, non ancora implementato): codice JS del plugin in **QuickJS (WASM) dentro un processo figlio** con permission model, come gli script delle automazioni (`SCRIPTING.md`); nessun accesso a `fs`, `process`, `require`. Il plugin vede solo un'API host (`sf.events.on`, `sf.actions.register`, `sf.http.fetch` filtrato per host dichiarati, `sf.storage`). Limiti: memoria (es. 32 MB), tempo CPU per chiamata, rate limit.
 - **Installazione**: da file `.sfplugin` (zip firmato con hash) caricato dall'utente; schermata di consenso che elenca i permessi. Nessun download automatico da URL arbitrari in v1.
 - **Widget overlay dei plugin**: girano nello stesso iframe sandbox degli alert personalizzati.
 

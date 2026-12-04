@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode, type TextareaHTMLAttributes } from 'react';
 import type { ParamDef } from '@streamforge/shared';
 import { ApiError } from '../lib/api.ts';
+import { CodeEditor } from './CodeEditor.tsx';
 import { cx, Field, Input, Select, useToast } from './ui.tsx';
 
 // Componenti di modulo riutilizzati dalle pagine della milestone (automazioni, effetti, studio).
@@ -71,7 +72,7 @@ export function ParamForm({ params, value, onChange, refs = {} }: { params: Para
     <div className="grid gap-3 sm:grid-cols-2">
       {params.map((p) => {
         const v = value[p.key] ?? p.default;
-        const wide = p.kind === 'textarea' || p.kind === 'json';
+        const wide = p.kind === 'textarea' || p.kind === 'json' || p.kind === 'code';
         const list = refs[p.kind as keyof RefLists];
         let input: ReactNode;
         if (p.kind === 'bool') input = <Toggle checked={v === true} onChange={(x) => set(p.key, x)} label={p.label} hint={p.hint} />;
@@ -96,6 +97,7 @@ export function ParamForm({ params, value, onChange, refs = {} }: { params: Para
             </datalist>
           </>
         );
+        else if (p.kind === 'code') input = <CodeEditor value={String(v ?? '')} onChange={(x) => set(p.key, x)} label={p.label} />;
         else if (p.kind === 'textarea' || p.kind === 'json') input = <Textarea value={String(v ?? '')} onChange={(e) => set(p.key, e.target.value)} rows={3} className="font-mono text-[12.5px]" />;
         else if (p.kind === 'number') input = <Input type="number" value={v === undefined || v === null ? '' : String(v)} min={p.min} max={p.max} onChange={(e) => set(p.key, e.target.value === '' ? undefined : Number(e.target.value))} />;
         else input = <Input value={String(v ?? '')} onChange={(e) => set(p.key, e.target.value)} />;

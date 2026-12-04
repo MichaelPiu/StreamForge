@@ -13,17 +13,19 @@
     "@fastify/helmet": "13.2.0",
     "@fastify/rate-limit": "11.3.0",
     "@fastify/static": "11.0.0",
-    "@fastify/websocket": "11.3.7",
     "@fastify/type-provider-typebox": "6.3.0",
+    "@fastify/websocket": "11.3.7",
+    "@streamforge/overlay-runtime": "0.3.0",
     "@streamforge/shared": "0.3.0",
     "fastify": "5.12.8",
     "pino": "10.4.0",
-    "typebox": "1.4.7",
-    "@streamforge/overlay-runtime": "0.3.0"
+    "typebox": "1.4.7"
   },
   "devDependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@types/ws": "8.18.2",
     "esbuild": "0.28.2",
+    "quickjs-emscripten-core": "0.32.0",
     "ws": "8.23.1"
   },
   "license": "MIT"

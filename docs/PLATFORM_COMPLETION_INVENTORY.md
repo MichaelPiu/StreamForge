@@ -210,3 +210,11 @@ Questi punti vanno corretti in ogni caso, indipendentemente dalle nuove funzioni
   - Il lavoro si estende su **molte sessioni**.
 - **Commit:** uno per sotto-fase, in locale, con la CI privata per ogni blocco.
 - **Prove reali:** non posso eseguire prove su hardware reale (PC con Stream Deck, controller MIDI, microfono, macOS, Windows o Linux desktop). Ogni funzione avrà test automatici con simulatori; la prova reale resterà dichiarata come **non verificata** finché non la fai tu.
+
+## 5. Decisioni approvate dal proprietario (2026-12-04)
+
+- **D-1:** QuickJS (WASM) in un processo figlio con il permission model di Node. Approvata la modifica del lockfile per `quickjs-emscripten-core` e `@jitl/quickjs-wasmfile-release-sync`.
+- **D-2:** Desktop Bridge senza dipendenze, distribuito come eseguibile Node SEA.
+- **D-3:** plugin Stream Deck con l'SDK ufficiale Elgato (`@elgato/streamdeck`, `@elgato/cli`), in un workspace separato. Approvata la modifica del lockfile.
+- **D-4:** motore vocale locale tramite un comando esterno nel Desktop Bridge, installato dall'utente. Web Speech solo con consenso esplicito.
+- **D-5, D-6, D-7, D-8:** approvate come proposte.

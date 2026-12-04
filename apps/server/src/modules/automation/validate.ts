@@ -42,13 +42,20 @@ export function typesIn(nodes: SubActionNode[] | undefined, out = new Set<string
 }
 const id = (v: unknown): string => (typeof v === 'string' && ID_RE.test(v) ? v : ulid());
 
-function cleanParams(p: unknown): Record<string, unknown> {
+/** Parametri testuali più lunghi del limite comune: il codice degli script (64 KB, come la sandbox). */
+const LONG_PARAMS: Readonly<Record<string, Readonly<Record<string, number>>>> = { 'core.script': { code: 64 * 1024 } };
+
+function cleanParams(p: unknown, type = ''): Record<string, unknown> {
   const o = p && typeof p === 'object' && !Array.isArray(p) ? (p as Record<string, unknown>) : {};
   const out: Record<string, unknown> = {};
+  const long = LONG_PARAMS[type];
   for (const [k, v] of Object.entries(o).slice(0, 40)) {
     if (!/^[A-Za-z_][\w]{0,40}$/.test(k)) continue;
-    if (typeof v === 'string') out[k] = v.slice(0, 10_000);
-    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    if (typeof v === 'string') {
+      const max = long?.[k] ?? 10_000;
+      if (long?.[k] && v.length > max) bad(`Codice dello script oltre ${max / 1024} KB`);
+      out[k] = v.slice(0, max);
+    } else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
     else if (typeof v === 'boolean' || v === null) out[k] = v;
   }
   return out;
@@ -72,7 +79,7 @@ export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }, keep: R
     const n = obj(raw, 'Sub-action');
     const type = str(n.type, '', 80);
     if (!knownSub(type) && !keep.has(type)) bad(`Tipo di sub-action sconosciuto: ${type}`);
-    const node: SubActionNode = { id: id(n.id), type, enabled: bool(n.enabled, true), params: cleanParams(n.params) };
+    const node: SubActionNode = { id: id(n.id), type, enabled: bool(n.enabled, true), params: cleanParams(n.params, type) };
     if (n.weight !== undefined) node.weight = num(n.weight, 1, 0, 1000);
     if (n.children !== undefined) node.children = cleanNodes(n.children, depth + 1, counter, keep);
     if (n.elseChildren !== undefined) node.elseChildren = cleanNodes(n.elseChildren, depth + 1, counter, keep);

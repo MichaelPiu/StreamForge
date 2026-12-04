@@ -19,7 +19,9 @@ const LEVEL_TONE: Record<string, 'neutral' | 'warn' | 'bad' | 'cyan'> = { info: 
 export function DiagnosticsPage() {
   const d = useQuery({ queryKey: ['diagnostics'], queryFn: () => api.get<Diagnostics>('/api/v1/system/diagnostics'), refetchInterval: 5000 });
   const logs = useQuery({ queryKey: ['logs'], queryFn: () => api.get<LogEntry[]>('/api/v1/system/logs?limit=200'), refetchInterval: 5000 });
+  const sbx = useQuery({ queryKey: ['script-sandbox'], queryFn: () => api.get<{ running: boolean; pid: number | null; starts: number; kills: number; runs: number; queued: number; memoryMb: number }>('/api/v1/automation/script/status'), refetchInterval: 5000 });
   const x = d.data;
+  const sb = sbx.data;
   return (
     <>
       <PageHeader title="Diagnostica" description="Consumi reali del processo, stato del database e ultimi log." />
@@ -49,6 +51,14 @@ export function DiagnosticsPage() {
           </dl>
         </Card>
       </div>
+      <Card className="mt-6" title="Sandbox degli script" description="Processo separato con QuickJS: si avvia al primo script e si ferma dopo 5 minuti di inattività.">
+        <dl className="grid gap-x-8 sm:grid-cols-2">
+          <Row k="Stato" v={sb ? sb.running ? <Badge tone="ok">attivo (pid {sb.pid})</Badge> : <Badge>fermo</Badge> : '—'} />
+          <Row k="Esecuzioni / in coda" v={sb ? `${sb.runs} / ${sb.queued}` : '—'} />
+          <Row k="Avvii / terminazioni forzate" v={sb ? `${sb.starts} / ${sb.kills}` : '—'} />
+          <Row k="Limite memoria" v={sb ? `${sb.memoryMb} MB` : '—'} />
+        </dl>
+      </Card>
       <Card className="mt-6" title="Log recenti" description="Segreti e token sono oscurati prima della scrittura.">
         <div className="max-h-[420px] overflow-auto rounded-lg border border-line bg-bg/60 font-mono text-[12px]">
           {(logs.data ?? [])

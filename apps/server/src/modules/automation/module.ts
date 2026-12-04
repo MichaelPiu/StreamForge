@@ -20,6 +20,8 @@ import { AutomationEngine, MAX_CHAT_CHAIN } from './engine.ts';
 import { readOrigin, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 import { AutomationDebugger, DebugError } from './debugger.ts';
 import { filesDirOf, registerCoreSubActions } from './core-subactions.ts';
+import { registerScriptSubAction } from './script.ts';
+import { SandboxHost } from '../../core/sandbox/host.ts';
 import { decide, matchCommand, userRoles } from './commands.ts';
 import { Scheduler } from './scheduler.ts';
 import { cleanAction, cleanCommand, cleanSchedule, cleanTimer, cleanTrigger, setKnownTypes, typesIn } from './validate.ts';
@@ -40,6 +42,8 @@ export interface AutomationModule extends AppModule {
   engine: AutomationEngine;
   scheduler: Scheduler;
   debug: AutomationDebugger;
+  /** Sandbox degli script (processo separato, avviato al primo script). */
+  sandbox: SandboxHost;
   /** Collegato dal modulo API esterna: invia un evento ai client WebSocket API. */
   setWsBroadcast(fn: (name: string, data: unknown) => void): void;
 }
@@ -82,6 +86,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
     broadcastWs: (name, data) => wsBroadcast(name, data),
     outbound: ctx.outbound,
   });
+  const sandbox = new SandboxHost({ log: ctx.log, memoryMb: ctx.config.scriptMemoryMb });
+  registerScriptSubAction(engine, sandbox);
 
   /** Risposta in chat sulla piattaforma d'origine, se l'integrazione è collegata. */
   const reply = async (platform: string, message: string, replyTo: string | null, origin: StreamForgeOrigin) => {
@@ -190,7 +196,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
       if (!remap.has(old)) remap.set(old, ulid());
       return remap.get(old)!;
     };
-    const result = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0, ...(pinTwitch ? { pinnedToTwitch: 0 } : {}) };
+    const result: { actions: number; triggers: number; queues: number; commands: number; timers: number; schedules: number; pinnedToTwitch?: number; scriptsDisabled?: string[] } = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0, ...(pinTwitch ? { pinnedToTwitch: 0 } : {}) };
+    const hasScript = (nodes: SubActionNode[] | undefined): boolean => (nodes ?? []).some((nd) => nd.type === 'core.script' || hasScript(nd.children) || hasScript(nd.elseChildren));
     const actionIds: string[] = [];
     ctx.db.transaction(() => {
       for (const q of b.queues ?? []) {
@@ -215,6 +222,12 @@ export function automationModule(ctx: AppContext): AutomationModule {
             }
           };
           pin(clean.subActions);
+        }
+        // Script da un file: l'azione arriva disattivata. Si attiva solo dopo aver letto il codice
+        // (SECURITY_PLAN § 8): un file di terzi non esegue codice al primo evento.
+        if (fromFile && clean.enabled && hasScript(clean.subActions)) {
+          clean.enabled = false;
+          (result.scriptsDisabled ??= []).push(clean.name);
         }
         store.saveAction(clean);
         store.replaceTriggers(clean.id, []);
@@ -349,6 +362,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
     engine,
     scheduler,
     debug,
+    sandbox,
     setWsBroadcast(fn) {
       wsBroadcast = fn;
     },
@@ -369,6 +383,12 @@ export function automationModule(ctx: AppContext): AutomationModule {
       const queueIds = () => store.queues().map((q) => q.id);
 
       app.get('/api/v1/automation/catalog', { preHandler: guards.auth }, async () => engine.catalog());
+      // Script: controllo della sintassi (nessuna esecuzione) e stato del processo sandbox.
+      app.post('/api/v1/automation/script/check', { preHandler: guards.mutate, config: { rateLimit: { max: 120, timeWindow: '1 minute' } }, bodyLimit: 300_000, schema: { body: Type.Object({ code: Type.String({ maxLength: 65_536 }) }, { additionalProperties: false }) } }, async (req) => {
+        const r = await sandbox.check((req.body as { code: string }).code);
+        return { ok: r.ok, error: r.error ?? null };
+      });
+      app.get('/api/v1/automation/script/status', { preHandler: guards.auth }, async () => sandbox.status());
 
       // --- Azioni ---------------------------------------------------------------
       app.get('/api/v1/automation/actions', { preHandler: guards.auth }, async () => {
@@ -776,6 +796,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       scheduler.stop();
       debug.stopAll();
       await engine.stop();
+      await sandbox.stop();
     },
   };
 }

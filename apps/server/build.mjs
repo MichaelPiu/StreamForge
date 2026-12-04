@@ -27,6 +27,27 @@ await build({
   logLevel: 'info',
 });
 
+// Sandbox degli script: un bundle autonomo (QuickJS incluso) e il binario WASM, in dist/sandbox/.
+// Il processo sandbox legge solo questa cartella (permission model di Node): niente node_modules.
+import { copyFileSync, mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+rmChunks(new URL('./dist/sandbox/', import.meta.url), { recursive: true, force: true });
+await build({
+  entryPoints: ['src/core/sandbox/runner.ts'],
+  outfile: 'dist/sandbox/runner.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node26',
+  sourcemap: false,
+  banner: { js: "import { createRequire as __sfCreateRequire } from 'node:module'; const require = __sfCreateRequire(import.meta.url);" },
+  logLevel: 'info',
+});
+const req = createRequire(import.meta.url);
+const wasm = req.resolve('@jitl/quickjs-wasmfile-release-sync/wasm');
+mkdirSync(new URL('./dist/sandbox/', import.meta.url), { recursive: true });
+copyFileSync(wasm, new URL('./dist/sandbox/quickjs.wasm', import.meta.url));
+
 // Interfaccia web: se dashboard e overlay sono già compilati, vengono copiati accanto al server.
 import { cpSync, existsSync, rmSync } from 'node:fs';
 const pub = new URL('./dist/public/', import.meta.url);

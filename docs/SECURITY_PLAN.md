@@ -111,7 +111,7 @@
 
 **Livelli di fiducia**: *ufficiale* (codice nel repository, revisionato, gira in L1) → *verificato* (firmato da chiave nota, L1+L2) → *non verificato* (opt-in esplicito con avviso, solo L3; se il container non è disponibile, l'installazione viene rifiutata).
 
-**Script utente nelle automazioni**: stesso modello (L1 + L4 + L5). Le automazioni importate che contengono script mostrano il codice e chiedono conferma prima di attivarsi.
+**Script utente nelle automazioni** (implementato per la 0.4.0, `SCRIPTING.md`): stesso modello (L1 + L4 + L5). L1: processo figlio con `--permission`, lettura solo di `sandbox/`, ambiente vuoto; L2 verificato in test: con `--permission` e senza `--allow-net` il permission model di Node 26 rifiuta anche le connessioni in uscita (`ERR_ACCESS_DENIED`). L4: lo script riceve copie dei soli dati dichiarati e le scritture sono richieste che l'host applica se ammesse. L5: memoria lineare WASM limitata, interruzione a scadenza, limiti di output/log/scritture, coda limitata, processo ricreato dopo un errore di memoria. Le automazioni importate da file che contengono script arrivano **disattivate**, con l'elenco nella pagina di importazione: si attivano dopo aver letto il codice.
 
 **Rischi residui dichiarati**: una vulnerabilità che attraversi tutti gli strati insieme (QuickJS + Node + kernel/container); un plugin con permessi legittimi che li usa in modo ostile entro i limiti concessi (mitigato da L4, audit e revoca).
 

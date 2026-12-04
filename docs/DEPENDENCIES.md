@@ -9,7 +9,7 @@ Runtime: Node.js >=26.0.0 (vedi `.node-version`). Il codice originale di StreamF
 
 | | Pacchetti | Licenze |
 |---|---|---|
-| Distribuite (immagine Docker, bundle di dashboard e overlay) | 123 | MIT 90, ISC 16, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 5 |
+| Distribuite (immagine Docker, bundle di dashboard e overlay) | 126 | MIT 93, ISC 16, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 5 |
 | Solo sviluppo e build | 211 | MIT 166, Apache-2.0 18, MPL-2.0 12, BSD-2-Clause 6, ISC 5, BSD-3-Clause 2, BlueOak-1.0.0 1, 0BSD 1 |
 
 Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, OFL-1.1. Nessuna dipendenza distribuita è copyleft. Licenze MPL-2.0 solo tra gli strumenti di build, che non finiscono nell'immagine né nei bundle: lightningcss, lightningcss-android-arm64, lightningcss-darwin-arm64, lightningcss-darwin-x64, lightningcss-freebsd-x64, lightningcss-linux-arm-gnueabihf, lightningcss-linux-arm64-gnu, lightningcss-linux-arm64-musl, lightningcss-linux-x64-gnu, lightningcss-linux-x64-musl, lightningcss-win32-arm64-msvc, lightningcss-win32-x64-msvc.
@@ -48,6 +48,8 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @fontsource-variable/space-grotesk | 5.3.0 | OFL-1.1 | |
 | @fontsource/press-start-2p | 5.3.0 | OFL-1.1 | |
 | @isaacs/nonrecursive-glob-match | 1.1.0 | BlueOak-1.0.0 | |
+| @jitl/quickjs-ffi-types | 0.32.0 | MIT | |
+| @jitl/quickjs-wasmfile-release-sync | 0.32.0 | MIT | |
 | @lukeed/ms | 2.0.2 | MIT | |
 | @pinojs/redact | 0.4.0 | MIT | |
 | @tanstack/query-core | 5.108.4 | MIT | |
@@ -119,6 +121,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | pino-std-serializers | 7.1.0 | MIT | |
 | process-warning | 5.1.1 | MIT | |
 | quick-format-unescaped | 4.0.4 | MIT | |
+| quickjs-emscripten-core | 0.32.0 | MIT | |
 | react | 19.3.1 | MIT | |
 | react-compiler-runtime | 1.0.0 | MIT | |
 | react-dom | 19.3.1 | MIT | |

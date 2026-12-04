@@ -26,6 +26,8 @@ export interface Config {
   apiRateLimitPerMinute: number;
   /** Limite di eventi di test al minuto (protegge overlay e code da invii a raffica). */
   testEventsPerMinute: number;
+  /** Tetto della memoria WASM del processo sandbox degli script, in MB (24–512). */
+  scriptMemoryMb: number;
 }
 
 function int(v: string | undefined, def: number, name: string): number {
@@ -58,5 +60,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     extraOrigins: (env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     apiRateLimitPerMinute: int(env.API_RATE_LIMIT_PER_MINUTE, 600, 'API_RATE_LIMIT_PER_MINUTE'),
     testEventsPerMinute: int(env.TEST_EVENTS_PER_MINUTE, 60, 'TEST_EVENTS_PER_MINUTE'),
+    scriptMemoryMb: Math.min(Math.max(int(env.SCRIPT_MEMORY_MB, 64, 'SCRIPT_MEMORY_MB'), 24), 512),
   };
 }
