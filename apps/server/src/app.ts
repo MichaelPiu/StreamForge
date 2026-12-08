@@ -25,6 +25,7 @@ import type { EffectsModule } from './modules/effects/module.ts';
 import { EFFECTS_MIGRATIONS } from './modules/effects/store.ts';
 import { registerEffectsStatic } from './modules/effects/static.ts';
 import { integrationsModule, registerIntegrationSubActions, type IntegrationsModule } from './modules/integrations/module.ts';
+import { bridgeModule, type BridgeModule } from './modules/bridge/module.ts';
 import { EXTAPI_MIGRATIONS } from './modules/extapi/migrations.ts';
 import { MODERATION_MIGRATIONS } from './modules/moderation/store.ts';
 import { COMMUNITY_MIGRATIONS } from './modules/community/store.ts';
@@ -47,7 +48,7 @@ export interface StreamForge {
   /** Si risolve quando un modulo chiede il riavvio (main.ts chiude e ricostruisce l'app). */
   restartRequested: Promise<string>;
   /** Moduli, per diagnostica e test. `effects` è null se il modulo è disattivato. */
-  modules: { automation: AutomationModule; overlays: OverlaysModule; effects: EffectsModule | null; integrations: IntegrationsModule; creator: CreatorModule | null };
+  modules: { automation: AutomationModule; overlays: OverlaysModule; effects: EffectsModule | null; integrations: IntegrationsModule; bridge: BridgeModule; creator: CreatorModule | null };
 }
 
 /**
@@ -118,6 +119,8 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   const integrationsMod = integrationsModule(ctx, { enabled: (id) => registry.isEnabled(id) });
   host.add(integrationsMod);
   registerIntegrationSubActions(automation.engine, ctx);
+  const bridgeMod = bridgeModule(ctx, { automation: automation.engine, enabled: () => registry.isEnabled('bridge') });
+  host.add(bridgeMod);
   host.add(systemModule(ctx, { overlayClients: () => overlays.gateway.count() }));
   // Schema di tutti i moduli, anche di quelli disattivati: il database resta coerente e i dati di
   // un modulo spento tornano disponibili quando lo si riattiva.
@@ -168,6 +171,8 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     ['/api/v1/integrations/twitch', 'twitch'],
     ['/api/v1/integrations/obs', 'obs'],
     ['/api/v1/bridge/', 'bridge'],
+    ['/api/bridge/v1/', 'bridge'],
+    ['/ws/bridge', 'bridge'],
   ];
   const offPrefixes = integrationPrefixes.filter(([, id]) => !registry.isEnabled(id)).map(([p]) => p);
   if (offPrefixes.length) {
@@ -194,7 +199,10 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   keys.open();
   if (restore.restored) {
     const revoked = auth.revokeAllSessions();
-    audit.record({ actorType: 'system', action: 'backup.restored', details: { backupCreatedAt: restore.backupCreatedAt, preRestoreDir: restore.preRestoreDir, sessionsRevoked: revoked } });
+    // Revoca anche i dispositivi Desktop Bridge presenti nel backup: impedisce che un ripristino
+    // riattivi dispositivi revocati dopo la creazione del backup.
+    const bridgeDevicesRevoked = db.run('UPDATE bridge_devices SET revoked_at = ? WHERE revoked_at IS NULL', [new Date().toISOString()]).changes;
+    audit.record({ actorType: 'system', action: 'backup.restored', details: { backupCreatedAt: restore.backupCreatedAt, preRestoreDir: restore.preRestoreDir, sessionsRevoked: revoked, bridgeDevicesRevoked } });
   }
 
   await host.init();
@@ -221,7 +229,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
     ctx,
     start,
     restartRequested,
-    modules: { automation, overlays, effects, integrations: integrationsMod, creator },
+    modules: { automation, overlays, effects, integrations: integrationsMod, bridge: bridgeMod, creator },
     async listen() {
       await start();
       const addr = await app.listen({ host: config.host, port: config.port });

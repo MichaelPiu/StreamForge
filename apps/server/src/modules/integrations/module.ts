@@ -1,67 +1,23 @@
 import { Type } from 'typebox';
 import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
-import type { Connector, ConnectorContext } from '../../core/integrations.ts';
 import { HttpError } from '../../api/http.ts';
 import { INTEGRATION_MIGRATIONS, IntegrationConfigStore } from '../../integrations/config-store.ts';
 import { TWITCH_ENDPOINTS, TWITCH_SCOPES, TwitchConnector, TwitchError } from '../../integrations/twitch/connector.ts';
 import { ObsConnector } from '../../integrations/obs/connector.ts';
 import type { AutomationEngine, RunCtx } from '../automation/engine.ts';
-import { freshOrigin, stripReserved, withOrigin } from '../../core/origin.ts';
+import { freshOrigin, withOrigin } from '../../core/origin.ts';
 
 /**
- * Integrazioni reali (Twitch, OBS Studio, Desktop Bridge): configurazione dalla dashboard,
+ * Integrazioni reali (Twitch, OBS Studio): configurazione dalla dashboard,
  * collegamento all'Integration Registry e sub-action che le usano.
- * YouTube e Kick: vedi docs/STREAMERBOT_FEATURE_PARITY.md (non incluse in questa milestone).
+ * Desktop Bridge vive nel modulo dedicato `modules/bridge/`.
  */
-
-/** Desktop Bridge: una pagina della dashboard aperta sul PC (Web MIDI, sintesi/riconoscimento vocale, gamepad). */
-class BridgeConnector implements Connector {
-  manifest = { id: 'bridge', name: 'Desktop Bridge', capabilities: ['events:midi', 'events:voice', 'events:hotkey', 'events:gamepad', 'actions:bridge.notify', 'actions:bridge.midi_out', 'actions:bridge.speak'] };
-  ctx: ConnectorContext | null = null;
-  lastSeen = 0;
-  features: string[] = [];
-  private timer: NodeJS.Timeout | null = null;
-  send: (cmd: { op: 'notify' | 'midi_out' | 'speak'; params: Record<string, string | number> }) => void = () => {};
-  start(ctx: ConnectorContext) {
-    this.ctx = ctx;
-    ctx.setStatus('disconnected', 'Apri la pagina Desktop Bridge sul PC');
-  }
-  stop() {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
-  }
-  /** Ogni heartbeat riarma un solo timeout: senza pagina Bridge aperta non c'è alcun timer. */
-  heartbeat(features: string[]) {
-    const was = this.lastSeen;
-    this.lastSeen = Date.now();
-    this.features = features;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.lastSeen = 0;
-      this.ctx?.setStatus('disconnected', 'Pagina Desktop Bridge chiusa');
-    }, 45_000);
-    this.timer.unref();
-    if (!was) this.ctx?.setStatus('connected', features.length ? `Funzioni: ${features.join(', ')}` : null);
-  }
-  info() {
-    return { account: this.features.length ? this.features.join(', ') : null, configured: true };
-  }
-  async invoke(action: string, p: Record<string, unknown>) {
-    const op = action.replace('bridge.', '') as 'notify' | 'midi_out' | 'speak';
-    const params: Record<string, string | number> = {};
-    for (const [k, v] of Object.entries(p)) if (typeof v === 'string' || typeof v === 'number') params[k] = typeof v === 'string' ? v.slice(0, 1000) : v;
-    this.send({ op, params });
-    return { sent: true };
-  }
-}
 
 export interface IntegrationsModule extends AppModule {
   config: IntegrationConfigStore;
   twitch: TwitchConnector;
   obs: ObsConnector;
-  bridge: BridgeConnector;
 }
 
 function endpointsFromEnv(): typeof TWITCH_ENDPOINTS {
@@ -70,13 +26,11 @@ function endpointsFromEnv(): typeof TWITCH_ENDPOINTS {
   return { id: e.SF_TEST_TWITCH_ID_URL ?? TWITCH_ENDPOINTS.id, api: e.SF_TEST_TWITCH_API_URL ?? TWITCH_ENDPOINTS.api, eventsub: e.SF_TEST_TWITCH_EVENTSUB_URL ?? TWITCH_ENDPOINTS.eventsub };
 }
 
-export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twitch' | 'obs' | 'bridge') => boolean } = {}): IntegrationsModule {
+export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twitch' | 'obs') => boolean } = {}): IntegrationsModule {
   const on = opts.enabled ?? (() => true);
   const config = new IntegrationConfigStore(ctx.db, ctx.keys);
   const twitch = new TwitchConnector(config, endpointsFromEnv(), ctx.outbound);
   const obs = new ObsConnector(config);
-  const bridge = new BridgeConnector();
-  bridge.send = (command) => ctx.adminHub.broadcast({ type: 'bridge', command });
 
   return {
     name: 'integrations',
@@ -85,7 +39,6 @@ export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twit
     config,
     twitch,
     obs,
-    bridge,
 
     init() {
       const { app, guards, integrations } = ctx;
@@ -95,8 +48,6 @@ export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twit
       else integrations.markDisabled('twitch', 'Twitch');
       if (on('obs')) integrations.register(obs);
       else integrations.markDisabled('obs', 'OBS Studio');
-      if (on('bridge')) integrations.register(bridge);
-      else integrations.markDisabled('bridge', 'Desktop Bridge');
       integrations.onStatus((dto) => ctx.adminHub.broadcast({ type: 'integration', integration: dto }));
       const audit = (req: { session: { user: { id: string } } | null; ip: string }, action: string) => ctx.audit.record({ actorType: 'user', actorId: req.session?.user.id ?? null, action, ip: req.ip });
       const tw = (e: unknown): never => {
@@ -178,16 +129,6 @@ export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twit
           if (e instanceof TwitchError) return tw(e);
           throw new HttpError(409, 'unavailable', e instanceof Error ? e.message : String(e));
         }
-        return { ok: true };
-      });
-      app.post('/api/v1/bridge/heartbeat', { preHandler: guards.mutate, schema: { body: Type.Object({ features: Type.Array(Type.String({ maxLength: 20 }), { maxItems: 10 }) }, { additionalProperties: false }) } }, async (req) => {
-        bridge.heartbeat((req.body as { features: string[] }).features);
-        return { ok: true };
-      });
-      app.post('/api/v1/bridge/event', { preHandler: guards.mutate, config: { rateLimit: { max: 300, timeWindow: '1 minute' } }, schema: { body: Type.Object({ type: Type.Union([Type.Literal('midi'), Type.Literal('voice'), Type.Literal('hotkey'), Type.Literal('gamepad')]), data: Type.Record(Type.String({ maxLength: 20 }), Type.Union([Type.String({ maxLength: 200 }), Type.Number(), Type.Boolean()])) }, { additionalProperties: false }) } }, async (req) => {
-        const b = req.body as { type: string; data: Record<string, unknown> };
-        bridge.heartbeat(bridge.features);
-        ctx.bus.publish({ platform: 'bridge', type: b.type, user: { id: req.session!.user.id, login: req.session!.user.username, displayName: req.session!.user.username }, data: stripReserved(b.data) });
         return { ok: true };
       });
     },
@@ -304,12 +245,4 @@ export function registerIntegrationSubActions(engine: AutomationEngine, ctx: App
     const into = c.sub(p.into);
     if (into) c.args.set(into, r);
   });
-
-  for (const op of ['notify', 'midi_out', 'speak'] as const) {
-    engine.register(`bridge.${op}`, async (c, p) => {
-      const params: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(p)) params[k] = typeof v === 'string' ? c.sub(v) : v;
-      await inv('bridge', `bridge.${op}`, params);
-    });
-  }
 }

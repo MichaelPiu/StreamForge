@@ -16,6 +16,7 @@ export * from './moderation.ts';
 export * from './community.ts';
 export * from './soundboard.ts';
 export * from './creator.ts';
+export * from './bridge.ts';
 import type { OverlayDoc, OverlayState } from './overlay-doc.ts';
 import type { EffectCommand, EffectJob } from './effects.ts';
 import type { ActionRunDto } from './automation.ts';
@@ -201,6 +202,8 @@ export type AdminServerMessage =
   | { type: 'creator'; topic: 'goal' | 'supporters' | 'now_playing' | 'profile' | 'settings'; id?: string }
   /** Comando per la pagina Desktop Bridge aperta su un PC (notifiche, MIDI in uscita, sintesi vocale). */
   | { type: 'bridge'; command: { op: 'notify' | 'midi_out' | 'speak'; params: Record<string, string | number> } }
+  /** Stato dei dispositivi Desktop Bridge nativi (abbinamento, connessione, revoca, modifica policy). */
+  | { type: 'bridge_device'; topic: 'connected' | 'disconnected' | 'updated' | 'revoked' | 'paired'; deviceId: string }
   | { type: 'ping'; t: number };
 
 export interface DeliveryStats {

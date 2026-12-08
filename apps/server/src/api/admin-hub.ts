@@ -22,6 +22,7 @@ export const MESSAGE_CAPABILITY = {
   soundboard: 'soundboard:read',
   creator: 'creator:read',
   bridge: 'bridge:use',
+  bridge_device: 'bridge:use',
   ping: null,
 } as const satisfies Record<AdminServerMessage['type'], Capability | null>;
 

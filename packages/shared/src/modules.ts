@@ -30,7 +30,7 @@ export const MODULES: readonly ModuleInfo[] = [
   { id: 'twitch', title: 'Twitch', description: 'Collegamento all’account Twitch (EventSub, chat, punti canale).', kind: 'optional', defaultEnabled: true, dependsOn: [] },
   { id: 'youtube', title: 'YouTube', description: 'Chat e moderazione delle live YouTube (progetto Google Cloud dell’utente, quota giornaliera).', kind: 'optional', defaultEnabled: false, dependsOn: [] },
   { id: 'obs', title: 'OBS Studio', description: 'Controllo di OBS tramite OBS WebSocket v5.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
-  { id: 'bridge', title: 'Desktop Bridge', description: 'Pagina sul PC di streaming: MIDI, scorciatoie, voce, notifiche.', kind: 'optional', defaultEnabled: true, dependsOn: [] },
+  { id: 'bridge', title: 'Desktop Bridge', description: 'Servizio locale sul PC di streaming (app da allowlist, audio, finestre, media, eventi OS) e Bridge nel browser (MIDI, voce, tasti, controller).', kind: 'optional', defaultEnabled: true, dependsOn: [] },
 ];
 
 export interface ModuleStateDto extends ModuleInfo {

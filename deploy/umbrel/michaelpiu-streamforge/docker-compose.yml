@@ -6,9 +6,11 @@ services:
       # OBS non può accedere con il login di Umbrel: solo le rotte dell'overlay sono escluse,
       # e sono protette dal token dell'overlay (256 bit, revocabile). Dashboard e API restano
       # dietro il login di Umbrel E il login di StreamForge.
-      # API esterne (Stream Deck, script) e webhook in entrata: protetti da chiavi API e token
-      # dei webhook (256 bit, salvati come hash, revocabili), mai dalla sola rete.
-      PROXY_AUTH_WHITELIST: "/overlay/*,/overlay-assets/*,/ws/overlay,/api/ext/*,/ws/ext,/hooks/*"
+      # API esterne (Stream Deck, script), Desktop Bridge (/api/bridge/*, /ws/bridge) e webhook
+      # in entrata: protetti da chiavi API, codici di abbinamento monouso e token dispositivo
+      # revocabili (256 bit, salvati come hash, mai dalla sola rete). Le rotte /api/v1/* restano
+      # dietro il login di Umbrel E il login/CSRF/RBAC di StreamForge.
+      PROXY_AUTH_WHITELIST: "/overlay/*,/overlay-assets/*,/ws/overlay,/api/ext/*,/ws/ext,/api/bridge/*,/ws/bridge,/hooks/*"
 
   web:
     # Immagine pubblica multi-arch (linux/amd64, linux/arm64), fissata con tag + digest dell'indice.

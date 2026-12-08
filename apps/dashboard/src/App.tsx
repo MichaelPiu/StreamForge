@@ -102,6 +102,7 @@ function Shell({ status }: { status: AuthStatus }) {
         setOverlayClients((x) => ({ ...x, [m.overlayId]: m.clients }));
       } else if (m.type === 'delivery_stats') setStats(m.stats);
       else if (m.type === 'bridge') window.dispatchEvent(new CustomEvent('sf:bridge', { detail: m.command }));
+      else if (m.type === 'bridge_device') void qc.invalidateQueries({ queryKey: ['bridge'] });
       else if (m.type === 'automation_debug') window.dispatchEvent(new CustomEvent('sf:automation-debug', { detail: m.session }));
       else if (m.type === 'automation_loop') {
         toast('bad', `Ciclo di automazione: «${m.actionName}» è stata sospesa. Correggi i trigger e riattivala.`);

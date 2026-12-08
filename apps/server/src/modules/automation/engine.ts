@@ -197,6 +197,14 @@ function triggerMatches(t: TriggerDef, e: StreamEvent): boolean {
   }
   if (t.type === 'bridge.hotkey' && str('key').toLowerCase() !== String(e.data.key ?? '').toLowerCase()) return false;
   if (t.type === 'bridge.gamepad' && num('button') !== null && Number(e.data.button) !== num('button')) return false;
+  if (t.type.startsWith('bridge.os_')) {
+    const dev = str('device').toLowerCase();
+    if (dev && String(e.data.deviceId ?? '').toLowerCase() !== dev && String(e.data.deviceName ?? '').toLowerCase() !== dev) return false;
+    const appFilter = str('app').toLowerCase();
+    if (appFilter && !String(e.data.app ?? '').toLowerCase().includes(appFilter)) return false;
+    const titleFilter = str('title').toLowerCase();
+    if (titleFilter && !String(e.data.title ?? '').toLowerCase().includes(titleFilter)) return false;
+  }
   return true;
 }
 
