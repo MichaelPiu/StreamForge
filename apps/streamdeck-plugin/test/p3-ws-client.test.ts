@@ -328,6 +328,94 @@ describe('ExternalWsClient — unit test (header, timeout, maxPayload, dispose)'
     c1001.dispose();
     cSync.dispose();
   });
+
+  it('non emette falsi close o error dopo failConnect() per handshake 401/403/429 o chiusura asincrona nextTick', async () => {
+    // 1. Server HTTP reale: 401, 403, 429 con ws@8.23.1 e attesa nextTick/setImmediate
+    let statusCode = 401;
+    const srv = http.createServer((_req, res) => {
+      res.writeHead(statusCode, statusCode === 429 ? { 'retry-after': '35' } : {});
+      res.end();
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as AddressInfo).port;
+
+    try {
+      for (const [code, expectedErr] of [
+        [401, 'unauthorized'],
+        [403, 'forbidden'],
+        [429, 'rate_limited'],
+      ] as const) {
+        statusCode = code;
+        const client = new ExternalWsClient({
+          baseUrl: `http://127.0.0.1:${port}`,
+          secretProvider: async () => SYNTHETIC_KEY,
+        });
+        const closes: WsCloseInfo[] = [];
+        const errors: ExternalWsError[] = [];
+        client.onClose((info) => closes.push(info));
+        client.onError((err) => errors.push(err));
+
+        await expect(client.connect()).rejects.toMatchObject({ code: expectedErr, statusCode: code });
+        await new Promise((r) => setImmediate(r));
+        expect(closes).toEqual([]);
+        expect(errors).toEqual([]);
+        client.dispose();
+      }
+
+      // 2. Mock che emette error + close in process.nextTick su terminate() (come ws abortHandshake)
+      class AsyncTerminateSocket extends MockWsSocket {
+        override terminate(): void {
+          if (this.terminated) return;
+          this.terminated = true;
+          this.readyState = 3;
+          process.nextTick(() => {
+            this.emit('error', new Error('aborted'));
+            this.emit('close', 1006, Buffer.alloc(0));
+          });
+        }
+      }
+      const sock = new AsyncTerminateSocket();
+      const asyncClient = new ExternalWsClient({
+        baseUrl: 'http://127.0.0.1:3990',
+        secretProvider: async () => SYNTHETIC_KEY,
+        handshakeTimeoutMs: 25,
+        socketFactory: () => sock,
+      });
+      const asyncCloses: WsCloseInfo[] = [];
+      const asyncErrors: ExternalWsError[] = [];
+      asyncClient.onClose((info) => asyncCloses.push(info));
+      asyncClient.onError((err) => asyncErrors.push(err));
+
+      await expect(asyncClient.connect()).rejects.toMatchObject({ code: 'timeout' });
+      await new Promise((r) => setImmediate(r));
+      expect(asyncCloses).toEqual([]);
+      expect(asyncErrors).toEqual([]);
+      asyncClient.dispose();
+
+      // 3. Chiusura reale post-welcome continua invece a propagarsi su onClose
+      const okSock = new MockWsSocket();
+      const okClient = new ExternalWsClient({
+        baseUrl: 'http://127.0.0.1:3990',
+        secretProvider: async () => SYNTHETIC_KEY,
+        socketFactory: () => {
+          queueMicrotask(() => {
+            okSock.emit('open');
+            okSock.emit('message', Buffer.from(JSON.stringify({ type: 'welcome', name: 'Ok', scopes: [], version: '0.4.0' })), false);
+          });
+          return okSock;
+        },
+      });
+      const okCloses: WsCloseInfo[] = [];
+      okClient.onClose((info) => okCloses.push(info));
+      await okClient.connect();
+      okSock.emit('close', 1006, Buffer.alloc(0));
+      expect(okCloses).toHaveLength(1);
+      expect(okCloses[0]).toMatchObject({ code: 1006, action: 'reconnect' });
+      okClient.dispose();
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
 });
 
 describe('ExternalWsClient — integrazione contro server StreamForge reale', () => {

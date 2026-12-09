@@ -299,10 +299,10 @@ export class ExternalWsClient {
     this.closingLocally = false;
 
     return new Promise<WsWelcomePayload>((resolve, reject) => {
-      let settled = false;
+      let connectPhase: 'pending' | 'welcomed' | 'failed' = 'pending';
       const failConnect = (err: ExternalWsError) => {
-        if (settled) return;
-        settled = true;
+        if (connectPhase !== 'pending') return;
+        connectPhase = 'failed';
         this.clearTimers();
         if (this.ws === socket) {
           this.ws = null;
@@ -322,7 +322,7 @@ export class ExternalWsClient {
       this.handshakeTimer.unref();
 
       socket.on('open', () => {
-        if (settled) return;
+        if (connectPhase !== 'pending') return;
         if (this.handshakeTimer) {
           clearTimeout(this.handshakeTimer);
           this.handshakeTimer = null;
@@ -351,11 +351,12 @@ export class ExternalWsClient {
       });
 
       socket.on('error', (err) => {
+        if (connectPhase === 'failed') return;
         const mapped =
           err instanceof TransportSecurityError
             ? new ExternalWsError('transport_error', err.message)
             : new ExternalWsError('network_error', 'Errore di connessione WebSocket');
-        if (!settled) {
+        if (connectPhase === 'pending') {
           failConnect(mapped);
         } else {
           this.emitError(mapped);
@@ -363,6 +364,7 @@ export class ExternalWsClient {
       });
 
       socket.on('message', (raw, isBinary) => {
+        if (connectPhase === 'failed') return;
         if (isBinary) {
           this.emitError(new ExternalWsError('invalid_response', 'Frame binario non supportato su /ws/ext'));
           return;
@@ -385,12 +387,12 @@ export class ExternalWsClient {
           return;
         }
 
-        if (!settled && msg.type === 'welcome') {
+        if (connectPhase === 'pending' && msg.type === 'welcome') {
           if (typeof msg.name !== 'string' || !Array.isArray(msg.scopes) || typeof msg.version !== 'string') {
             failConnect(new ExternalWsError('invalid_response', 'Payload welcome non valido'));
             return;
           }
-          settled = true;
+          connectPhase = 'welcomed';
           if (this.handshakeTimer) {
             clearTimeout(this.handshakeTimer);
             this.handshakeTimer = null;
@@ -421,7 +423,11 @@ export class ExternalWsClient {
         }
         this.welcomed = null;
 
-        if (!settled) {
+        if (connectPhase === 'failed') {
+          return;
+        }
+
+        if (connectPhase === 'pending') {
           if (this.disposed || this.closingLocally) {
             failConnect(new ExternalWsError('aborted', 'Client WebSocket arrestato'));
           } else if (code === 4401) {
