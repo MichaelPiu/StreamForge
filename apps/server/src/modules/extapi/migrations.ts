@@ -24,4 +24,11 @@ export const EXTAPI_MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    id: 'extapi/0002_key_revocation',
+    sql: `
+      ALTER TABLE api_keys ADD COLUMN revoked_at TEXT;
+      CREATE INDEX idx_api_keys_revoked ON api_keys(revoked_at);
+    `,
+  },
 ];
