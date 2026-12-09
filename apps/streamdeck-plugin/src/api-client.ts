@@ -43,13 +43,19 @@ export class ExternalApiError extends Error {
   readonly code: ExternalApiErrorCode;
   readonly statusCode?: number;
   readonly retryAfterMs?: number;
+  readonly serverCode?: string;
 
-  constructor(code: ExternalApiErrorCode, message: string, opts: { statusCode?: number; retryAfterMs?: number } = {}) {
+  constructor(
+    code: ExternalApiErrorCode,
+    message: string,
+    opts: { statusCode?: number; retryAfterMs?: number; serverCode?: string } = {},
+  ) {
     super(message);
     this.name = 'ExternalApiError';
     this.code = code;
     if (opts.statusCode !== undefined) this.statusCode = opts.statusCode;
     if (opts.retryAfterMs !== undefined) this.retryAfterMs = opts.retryAfterMs;
+    if (opts.serverCode !== undefined) this.serverCode = opts.serverCode;
   }
 }
 
@@ -415,30 +421,59 @@ export class ExternalApiClient {
     }
 
     const errObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    const serverCode = typeof errObj.error === 'string' ? errObj.error : '';
+    const rawServerCode = typeof errObj.error === 'string' ? errObj.error.trim() : '';
+    const serverCode = /^[A-Za-z0-9_.:-]{1,64}$/.test(rawServerCode) ? rawServerCode : undefined;
 
     if (res.status === 401) {
-      throw new ExternalApiError('unauthorized', 'Chiave API non valida o revocata', { statusCode: 401 });
+      throw new ExternalApiError('unauthorized', 'Chiave API non valida o revocata', {
+        statusCode: 401,
+        ...(serverCode ? { serverCode } : {}),
+      });
     }
     if (res.status === 403) {
-      throw new ExternalApiError('forbidden', 'Permesso (scope) insufficiente per questa operazione', { statusCode: 403 });
+      const msg = serverCode === 'scope'
+        ? 'Permesso (scope) insufficiente per questa operazione'
+        : 'Accesso negato dal server (HTTP 403)';
+      throw new ExternalApiError('forbidden', msg, {
+        statusCode: 403,
+        ...(serverCode ? { serverCode } : {}),
+      });
     }
     if (res.status === 404) {
-      throw new ExternalApiError('not_found', 'Risorsa non trovata su StreamForge', { statusCode: 404 });
+      throw new ExternalApiError('not_found', 'Risorsa non trovata su StreamForge', {
+        statusCode: 404,
+        ...(serverCode ? { serverCode } : {}),
+      });
     }
     if (res.status === 400 || res.status === 413) {
-      throw new ExternalApiError('invalid_input', 'Richiesta rifiutata per parametri non validi', { statusCode: res.status });
+      throw new ExternalApiError('invalid_input', 'Richiesta rifiutata per parametri non validi', {
+        statusCode: res.status,
+        ...(serverCode ? { serverCode } : {}),
+      });
     }
     if (res.status === 429) {
       const retryAfterMs = parseRetryAfterMs(res.headers['retry-after']);
-      throw new ExternalApiError('rate_limited', 'Limite richieste superato su StreamForge', { statusCode: 429, retryAfterMs });
+      throw new ExternalApiError('rate_limited', 'Limite richieste superato su StreamForge', {
+        statusCode: 429,
+        retryAfterMs,
+        ...(serverCode ? { serverCode } : {}),
+      });
     }
     if (res.status === 503 && serverCode === 'obs_unavailable') {
-      throw new ExternalApiError('obs_unavailable', 'OBS non collegato su StreamForge', { statusCode: 503 });
+      throw new ExternalApiError('obs_unavailable', 'OBS non collegato su StreamForge', {
+        statusCode: 503,
+        serverCode,
+      });
     }
     if (res.status >= 500) {
-      throw new ExternalApiError('server_error', `Errore server StreamForge (HTTP ${res.status})`, { statusCode: res.status });
+      throw new ExternalApiError('server_error', `Errore server StreamForge (HTTP ${res.status})`, {
+        statusCode: res.status,
+        ...(serverCode ? { serverCode } : {}),
+      });
     }
-    throw new ExternalApiError('invalid_response', `Risposta HTTP inattesa (${res.status})`, { statusCode: res.status });
+    throw new ExternalApiError('invalid_response', `Risposta HTTP inattesa (${res.status})`, {
+      statusCode: res.status,
+      ...(serverCode ? { serverCode } : {}),
+    });
   }
 }
