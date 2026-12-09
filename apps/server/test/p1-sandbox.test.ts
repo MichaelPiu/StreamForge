@@ -110,6 +110,39 @@ describe('sandbox degli script: limiti', () => {
     expect((await host.run('return 1 + 1;', input())).result).toBe(2);
   });
 
+  it('prologo fidato non interrotto con timeoutMs minimo (10 ms) né sotto contesa CPU; ciclo infinito comunque interrotto', async () => {
+    // 1. Esecuzioni ripetute con timeoutMs minimo: il prologo completa sempre e lo script valido ritorna ok.
+    for (let i = 0; i < 8; i++) {
+      const r = await host.run(`return ${i} + 1;`, input(), { timeoutMs: 10 });
+      expect(r.ok, JSON.stringify(r.error)).toBe(true);
+      expect(r.result).toBe(i + 1);
+    }
+    // 2. Contesa CPU: più processi sandbox avviati e invocati in parallelo con timeoutMs minimo (10 ms).
+    const hosts = Array.from({ length: 4 }, () => new SandboxHost({ idleMs: 10_000 }));
+    try {
+      const results = await Promise.all(
+        hosts.flatMap((h, idx) => [
+          h.run(`return { idx: ${idx}, ok: true };`, input(), { timeoutMs: 10 }),
+          h.run(`console.log("c", ${idx}); return args.v * 2;`, input({ v: idx + 1 }), { timeoutMs: 10 }),
+        ]),
+      );
+      for (const r of results) {
+        expect(r.ok, JSON.stringify(r.error)).toBe(true);
+        expect(r.error?.message ?? '').not.toMatch(/Prologo della sandbox non valido/);
+      }
+    } finally {
+      await Promise.all(hosts.map((h) => h.stop()));
+    }
+    // 3. Un ciclo infinito con timeoutMs minimo viene comunque interrotto entro il limite, senza errore di prologo.
+    const t0 = performance.now();
+    const inf = await host.run('while (true) {}', input(), { timeoutMs: 25 });
+    const elapsed = performance.now() - t0;
+    expect(inf.ok).toBe(false);
+    expect(inf.error?.kind).toBe('timeout');
+    expect(inf.error?.message).toBe('Tempo massimo superato (25 ms)');
+    expect(elapsed).toBeLessThan(1500);
+  });
+
   it('esaurimento della memoria: errore, processo ricreato, esecuzioni successive regolari', async () => {
     const before = host.status().starts;
     const r = await host.run('const a = []; while (true) a.push({ s: String(a.length).padEnd(4096, "y") });', input(), { timeoutMs: 8000 });

@@ -40,6 +40,8 @@ export interface SandboxResponse {
 
 const NAME_RE = /^[A-Za-z_][\w.-]{0,63}$/;
 const MAX_WRITES = 100;
+/** Limite separato per l'inizializzazione fidata (contesto + prologo): mai illimitato, ma non eroso da timeoutMs brevi. */
+const INIT_TIMEOUT_MS = 5000;
 
 let modPromise: Promise<QuickJSWASMModule> | null = null;
 function quickjs(): Promise<QuickJSWASMModule> {
@@ -94,10 +96,13 @@ async function handle(req: SandboxRequest): Promise<SandboxResponse> {
   const runtime = QuickJS.newRuntime();
   runtime.setMemoryLimit(req.limits.memoryBytes);
   runtime.setMaxStackSize(256 * 1024);
-  const deadline = Date.now() + req.limits.timeoutMs;
   let interrupted = false;
-  const shouldStop = shouldInterruptAfterDeadline(deadline);
+  let shouldStop = shouldInterruptAfterDeadline(Date.now() + INIT_TIMEOUT_MS);
   runtime.setInterruptHandler((rt) => (interrupted = shouldStop(rt) === true));
+  const armScriptTimeout = () => {
+    interrupted = false;
+    shouldStop = shouldInterruptAfterDeadline(Date.now() + req.limits.timeoutMs);
+  };
   // Nessun TypedArray/ArrayBuffer: allocazioni binarie fuori dal conteggio di QuickJS. (Eval serve a evalCode.)
   const vm: QuickJSContext = runtime.newContext({ intrinsics: { ...DefaultIntrinsics, TypedArrays: false } });
   let outBytes = 0;
@@ -131,6 +136,7 @@ async function handle(req: SandboxRequest): Promise<SandboxResponse> {
     setFn.dispose();
 
     if (req.op === 'check') {
+      armScriptTimeout();
       const r = vm.evalCode(`(function (args, event, globals, action) {"use strict";${req.code}\n})`, 'script.js', { compileOnly: true });
       if (r.error) {
         const e = vm.dump(r.error) as { message?: string; stack?: string };
@@ -155,12 +161,19 @@ async function handle(req: SandboxRequest): Promise<SandboxResponse> {
     vm.setProp(vm.global, '__sf_input', inHandle);
     inHandle.dispose();
     // La prima riga dello script resta la riga 1 (numeri di riga corretti negli errori).
+    // Il timeout dello script utente parte solo dopo l'inizializzazione fidata di contesto e prologo.
+    armScriptTimeout();
     const src = `(function (args, event, globals, action) {"use strict";${req.code}\n})`;
     const fn = vm.evalCode(src, 'script.js');
     if (fn.error) {
       const e = vm.dump(fn.error) as { name?: string; message?: string; stack?: string };
       fn.error.dispose();
-      res.error = { kind: e?.name === 'SyntaxError' ? 'syntax' : classify(String(e?.message ?? e), interrupted), message: String(e?.message ?? e), line: lineOf(e?.stack) };
+      const message = String(e?.message ?? e);
+      res.error = {
+        kind: e?.name === 'SyntaxError' ? 'syntax' : classify(message, interrupted),
+        message: interrupted ? `Tempo massimo superato (${req.limits.timeoutMs} ms)` : message,
+        line: interrupted ? undefined : lineOf(e?.stack),
+      };
       return res;
     }
     fn.value.dispose();

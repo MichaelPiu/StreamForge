@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionDef, ActionRunDto, AutomationCompatReport, DebugSessionDto } from '@streamforge/shared';
+import { resolveScriptTimeoutMs } from '../src/modules/automation/script.ts';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
 // Platform Completion, fase 1: sub-action «Esegui script» attraverso l'API HTTP e il motore reale
@@ -93,6 +94,67 @@ describe('core.script nel motore delle automazioni', () => {
     const r = await runAndWait(slow.id);
     expect(r.status).toBe('failed');
     expect(r.error).toMatch(/Tempo massimo superato \(200 ms\)/);
+  });
+
+  it('senza timeoutMs usa il default (1000 ms, non 10 ms); con timeoutMs esplicito interrompe i cicli infiniti senza interrompere il prologo', async () => {
+    // Lavoro sincrono > 30 ms dentro QuickJS: se il default venisse schiacciato a 10 ms fallirebbe.
+    const workCode = 'let s = 0; const end = Date.now() + 35; while (Date.now() < end) { s += 1; } return s > 0;';
+    const defRun = await action({ name: 'default timeout', subActions: [script(workCode, { into: 'ok' })] });
+    const rDef = await runAndWait(defRun.id);
+    expect(rDef.status, rDef.error ?? '').toBe('done');
+    expect(rDef.args?.ok).toBe(true);
+
+    const emptyTimeout = await action({ name: 'empty timeout', subActions: [script(workCode, { timeoutMs: '', into: 'ok' })] });
+    const rEmpty = await runAndWait(emptyTimeout.id);
+    expect(rEmpty.status, rEmpty.error ?? '').toBe('done');
+    expect(rEmpty.args?.ok).toBe(true);
+
+    // Con timeoutMs molto breve (20 ms), uno script valido completa (prologo non interrotto) e un ciclo infinito va in timeout.
+    const fast = await action({ name: 'fast 20ms', subActions: [script('return Number(args.n) + 1;', { timeoutMs: 20, into: 'v' })] });
+    const rFast = await runAndWait(fast.id, { n: 41 });
+    expect(rFast.status, rFast.error ?? '').toBe('done');
+    expect(rFast.args?.v).toBe(42);
+
+    const inf = await action({ name: 'inf 20ms', subActions: [script('while (true) {}', { timeoutMs: 20 })] });
+    const rInf = await runAndWait(inf.id);
+    expect(rInf.status).toBe('failed');
+    expect(rInf.error).toMatch(/Tempo massimo superato \(20 ms\)/);
+  });
+
+  it('limiti e casi limite di timeoutMs: 0, negativo, oltre 10000 e non numerico', async () => {
+    // Verifica deterministica del parser (default 1000 ms, clamp [10, 10000]).
+    expect(resolveScriptTimeoutMs('')).toBe(1000);
+    expect(resolveScriptTimeoutMs('   ')).toBe(1000);
+    expect(resolveScriptTimeoutMs('abc')).toBe(1000);
+    expect(resolveScriptTimeoutMs('Infinity')).toBe(1000);
+    expect(resolveScriptTimeoutMs('0')).toBe(10);
+    expect(resolveScriptTimeoutMs('-50')).toBe(10);
+    expect(resolveScriptTimeoutMs('99999')).toBe(10_000);
+    expect(resolveScriptTimeoutMs('250')).toBe(250);
+
+    // End-to-end: 0 e negativo vengono clampati a 10 ms (verificato dal messaggio di timeout effettivo).
+    const zeroInf = await action({ name: 'timeout 0', subActions: [script('while (true) {}', { timeoutMs: 0 })] });
+    const rZero = await runAndWait(zeroInf.id);
+    expect(rZero.status).toBe('failed');
+    expect(rZero.error).toMatch(/Tempo massimo superato \(10 ms\)/);
+
+    const negInf = await action({ name: 'timeout negativo', subActions: [script('while (true) {}', { timeoutMs: -50 })] });
+    const rNeg = await runAndWait(negInf.id);
+    expect(rNeg.status).toBe('failed');
+    expect(rNeg.error).toMatch(/Tempo massimo superato \(10 ms\)/);
+
+    // End-to-end: valore non numerico usa il default (1000 ms, non 10 ms) e completa lavoro > 30 ms.
+    const workCode = 'let s = 0; const end = Date.now() + 35; while (Date.now() < end) { s += 1; } return s > 0;';
+    const nonNum = await action({ name: 'timeout non numerico', subActions: [script(workCode, { timeoutMs: 'abc', into: 'ok' })] });
+    const rNonNum = await runAndWait(nonNum.id);
+    expect(rNonNum.status, rNonNum.error ?? '').toBe('done');
+    expect(rNonNum.args?.ok).toBe(true);
+
+    // End-to-end: valore > 10000 viene clampato a 10000 ms senza errori di validazione o esecuzione.
+    const overMax = await action({ name: 'timeout oltre massimo', subActions: [script('return 7;', { timeoutMs: 99_999, into: 'v' })] });
+    const rOver = await runAndWait(overMax.id);
+    expect(rOver.status, rOver.error ?? '').toBe('done');
+    expect(rOver.args?.v).toBe(7);
   });
 
   it('in simulazione: senza globali scrivibili lo script gira; con globali scrivibili è simulato', async () => {

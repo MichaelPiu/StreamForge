@@ -1,4 +1,4 @@
-import { MAX_SCRIPT_TIMEOUT_MS, type SandboxHost } from '../../core/sandbox/host.ts';
+import { DEFAULT_SCRIPT_LIMITS, MAX_SCRIPT_TIMEOUT_MS, type SandboxHost } from '../../core/sandbox/host.ts';
 import type { AutomationEngine, RunCtx } from './engine.ts';
 
 /**
@@ -51,6 +51,15 @@ function argsSnapshot(args: Map<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** Converte una stringa già espansa di `timeoutMs` applicando default (1000 ms) e clamp [10, MAX_SCRIPT_TIMEOUT_MS]. */
+export function resolveScriptTimeoutMs(expanded: string): number {
+  const trimmed = expanded.trim();
+  if (trimmed === '') return DEFAULT_SCRIPT_LIMITS.timeoutMs;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return DEFAULT_SCRIPT_LIMITS.timeoutMs;
+  return Math.min(Math.max(Math.round(parsed), 10), MAX_SCRIPT_TIMEOUT_MS);
+}
+
 export function registerScriptSubAction(engine: AutomationEngine, sandbox: SandboxHost): void {
   engine.register('core.script', async (ctx: RunCtx, p: Record<string, unknown>) => {
     const code = typeof p.code === 'string' ? p.code : '';
@@ -62,7 +71,7 @@ export function registerScriptSubAction(engine: AutomationEngine, sandbox: Sandb
       const v = engine.getGlobal(n);
       if (v !== undefined) globals[n] = v;
     }
-    const timeoutMs = Math.min(Math.max(Math.round(ctx.num(p.timeoutMs, 1000)), 10), MAX_SCRIPT_TIMEOUT_MS);
+    const timeoutMs = resolveScriptTimeoutMs(ctx.sub(p.timeoutMs));
     const r = await sandbox.run(code, { args: argsSnapshot(ctx.args), globals, action: { id: ctx.action.id, name: ctx.action.name } }, { timeoutMs });
 
     for (const l of r.logs) {
