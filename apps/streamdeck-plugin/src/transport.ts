@@ -1,4 +1,5 @@
-import { isIP } from 'node:net';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP, type LookupFunction } from 'node:net';
 
 /**
  * Policy di trasporto per il plugin Stream Deck (Fase 3, Step 3.3a).
@@ -22,7 +23,31 @@ export type TransportErrorCode =
   | 'unsupported_protocol'
   | 'insecure_lan_requires_opt_in'
   | 'insecure_remote_host'
-  | 'unclassifiable_host';
+  | 'unclassifiable_host'
+  | 'dns_rebinding'
+  | 'dns_resolution_failed';
+
+export class TransportSecurityError extends Error {
+  readonly code: TransportErrorCode;
+
+  constructor(code: TransportErrorCode, message: string) {
+    super(message);
+    this.name = 'TransportSecurityError';
+    this.code = code;
+  }
+}
+
+export interface ResolvedAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+export type DnsResolver = (hostname: string) => Promise<ResolvedAddress[]>;
+
+export const defaultDnsResolver: DnsResolver = async (hostname: string): Promise<ResolvedAddress[]> => {
+  const records = await dnsLookup(hostname, { all: true, verbatim: true });
+  return records.map((r) => ({ address: r.address, family: r.family === 6 ? 6 : 4 }));
+};
 
 export interface TransportPolicyOptions {
   allowInsecureLan?: boolean;
@@ -190,5 +215,126 @@ export function validateTransportUrl(rawUrl: string, options: TransportPolicyOpt
     hostClass,
     encrypted,
     ...(!encrypted && hostClass === 'private_lan' ? { warning: INSECURE_LAN_WARNING } : {}),
+  };
+}
+
+/**
+ * Verifica se un singolo IP risolto è coerente con la classe attesa dell'hostname e con la policy di trasporto.
+ * Gestisce IPv4, IPv6 e IPv4-mapped IPv6 (`::ffff:127.0.0.1`, `::ffff:7f00:1`, `::ffff:192.168.1.5`).
+ */
+export function isResolvedAddressAllowed(
+  expectedClass: TransportHostClass,
+  resolvedIp: string,
+  encrypted: boolean,
+  options: TransportPolicyOptions = {},
+): boolean {
+  const bare = stripBrackets(resolvedIp);
+  if (isIP(bare) === 0) return false;
+  const resolvedClass = classifyTransportHost(bare);
+  if (resolvedClass === 'unclassifiable') return false;
+
+  if (!encrypted) {
+    if (expectedClass === 'loopback') return resolvedClass === 'loopback';
+    if (expectedClass === 'private_lan') {
+      return options.allowInsecureLan === true && (resolvedClass === 'private_lan' || resolvedClass === 'loopback');
+    }
+    return false;
+  }
+
+  // Su HTTPS/WSS: impedisce comunque cross-network rebinding (es. FQDN pubblico che risolve a IP privato/loopback).
+  if (expectedClass === 'loopback') return resolvedClass === 'loopback';
+  if (expectedClass === 'private_lan') return resolvedClass === 'private_lan' || resolvedClass === 'loopback';
+  if (expectedClass === 'public_remote') return resolvedClass === 'public_remote';
+  return false;
+}
+
+/**
+ * Risolve gli indirizzi dell'host e verifica che TUTTI i record A/AAAA siano coerenti con la policy.
+ * In caso di risposte DNS miste (es. IP privato + IP pubblico) rifiuta l'intero set.
+ */
+export async function resolveVerifiedAddresses(
+  rawUrl: string,
+  options: TransportPolicyOptions = {},
+  resolver: DnsResolver = defaultDnsResolver,
+): Promise<{ validation: Extract<TransportValidationResult, { ok: true }>; addresses: ResolvedAddress[] }> {
+  const validation = validateTransportUrl(rawUrl, options);
+  if (!validation.ok) {
+    throw new TransportSecurityError(validation.code, validation.message);
+  }
+  const hostname = stripBrackets(new URL(validation.httpUrl).hostname);
+  const ipKind = isIP(hostname);
+  if (ipKind === 4 || ipKind === 6) {
+    const addr: ResolvedAddress = { address: hostname, family: ipKind };
+    if (!isResolvedAddressAllowed(validation.hostClass, addr.address, validation.encrypted, options)) {
+      throw new TransportSecurityError('dns_rebinding', 'Indirizzo IP non coerente con la policy di trasporto');
+    }
+    return { validation, addresses: [addr] };
+  }
+
+  let resolved: ResolvedAddress[];
+  try {
+    resolved = await resolver(hostname);
+  } catch {
+    throw new TransportSecurityError('dns_resolution_failed', 'Risoluzione DNS dell host non riuscita');
+  }
+  if (!resolved.length) {
+    throw new TransportSecurityError('dns_resolution_failed', 'Nessun indirizzo restituito dal DNS');
+  }
+
+  for (const r of resolved) {
+    if (!isResolvedAddressAllowed(validation.hostClass, r.address, validation.encrypted, options)) {
+      throw new TransportSecurityError(
+        'dns_rebinding',
+        'Risoluzione DNS rifiutata: almeno un indirizzo non è coerente con la policy di trasporto (possibile DNS rebinding)',
+      );
+    }
+  }
+  return { validation, addresses: resolved };
+}
+
+/**
+ * Crea una funzione `lookup` compatibile con `node:http` / `node:https` / `ws`:
+ * esegue risoluzione e verifica nel momento esatto del connect TCP del socket, evitando finestre TOCTOU
+ * tra validazione e connessione e preservando `Host` header e TLS SNI/certificato.
+ */
+export function createPinnedLookup(
+  rawUrl: string,
+  options: TransportPolicyOptions = {},
+  resolver: DnsResolver = defaultDnsResolver,
+): LookupFunction {
+  const validation = validateTransportUrl(rawUrl, options);
+  if (!validation.ok) {
+    throw new TransportSecurityError(validation.code, validation.message);
+  }
+  const expectedHostname = stripBrackets(new URL(validation.httpUrl).hostname);
+
+  return (hostname, lookupOpts, callback) => {
+    const bareRequested = stripBrackets(hostname);
+    if (bareRequested !== expectedHostname) {
+      callback(new TransportSecurityError('dns_rebinding', 'Hostname di connessione diverso da quello validato'), '', 4);
+      return;
+    }
+
+    void resolveVerifiedAddresses(rawUrl, options, resolver).then(
+      ({ addresses }) => {
+        const familyFilter = typeof lookupOpts === 'object' && lookupOpts !== null ? lookupOpts.family : undefined;
+        const filtered =
+          familyFilter === 4 || familyFilter === 6 ? addresses.filter((a) => a.family === familyFilter) : addresses;
+        if (!filtered.length) {
+          callback(new TransportSecurityError('dns_resolution_failed', 'Nessun indirizzo disponibile per la famiglia IP richiesta'), '', 4);
+          return;
+        }
+        const wantAll = typeof lookupOpts === 'object' && lookupOpts !== null && lookupOpts.all === true;
+        if (wantAll) {
+          (callback as unknown as (err: Error | null, addresses: ResolvedAddress[]) => void)(null, filtered);
+        } else {
+          callback(null, filtered[0]!.address, filtered[0]!.family);
+        }
+      },
+      (err: unknown) => {
+        const e = err instanceof Error ? err : new TransportSecurityError('dns_resolution_failed', 'Errore risoluzione DNS');
+        callback(e, '', 4);
+      },
+    );
   };
 }
