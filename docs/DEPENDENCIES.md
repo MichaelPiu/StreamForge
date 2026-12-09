@@ -9,8 +9,8 @@ Runtime: Node.js >=26.0.0 (vedi `.node-version`). Il codice originale di StreamF
 
 | | Pacchetti | Licenze |
 |---|---|---|
-| Distribuite (immagine Docker, bundle di dashboard e overlay) | 126 | MIT 93, ISC 16, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 5 |
-| Solo sviluppo e build | 211 | MIT 166, Apache-2.0 18, MPL-2.0 12, BSD-2-Clause 6, ISC 5, BSD-3-Clause 2, BlueOak-1.0.0 1, 0BSD 1 |
+| Distribuite (immagine Docker, bundle di dashboard e overlay) | 131 | MIT 98, ISC 16, OFL-1.1 6, BlueOak-1.0.0 6, BSD-3-Clause 5 |
+| Solo sviluppo e build | 271 | MIT 215, Apache-2.0 23, MPL-2.0 12, ISC 9, BSD-2-Clause 6, BSD-3-Clause 3, 0BSD 2, BlueOak-1.0.0 1 |
 
 Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, BlueOak-1.0.0, OFL-1.1. Nessuna dipendenza distribuita è copyleft. Licenze MPL-2.0 solo tra gli strumenti di build, che non finiscono nell'immagine né nei bundle: lightningcss, lightningcss-android-arm64, lightningcss-darwin-arm64, lightningcss-darwin-x64, lightningcss-freebsd-x64, lightningcss-linux-arm-gnueabihf, lightningcss-linux-arm64-gnu, lightningcss-linux-arm64-musl, lightningcss-linux-x64-gnu, lightningcss-linux-x64-musl, lightningcss-win32-arm64-msvc, lightningcss-win32-x64-msvc.
 
@@ -26,6 +26,9 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 
 | Pacchetto | Versione | Licenza | Note |
 |---|---|---|---|
+| @elgato/schemas | 0.6.0 | MIT | |
+| @elgato/streamdeck | 3.0.7 | MIT | |
+| @elgato/utils | 0.7.1 | MIT | |
 | @fastify/accept-negotiator | 2.1.2 | MIT | |
 | @fastify/ajv-compiler | 4.0.8 | MIT | |
 | @fastify/cookie | 11.1.5 | MIT | |
@@ -52,6 +55,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @jitl/quickjs-wasmfile-release-sync | 0.32.0 | MIT | |
 | @lukeed/ms | 2.0.2 | MIT | |
 | @pinojs/redact | 0.4.0 | MIT | |
+| @streamdeck/core | 0.1.1 | MIT | |
 | @tanstack/query-core | 5.108.4 | MIT | |
 | @tanstack/react-query | 5.108.4 | MIT | |
 | @types/d3-color | 3.1.3 | MIT | |
@@ -151,6 +155,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | util-deprecate | 1.0.2 | MIT | |
 | wrappy | 1.0.2 | ISC | |
 | ws | 8.23.1 | MIT | |
+| zod | 4.6.7 | MIT | |
 | zustand | 5.1.0 | MIT | |
 
 ## Dipendenze di sviluppo e build
@@ -159,6 +164,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 |---|---|---|---|
 | @cacheable/memory | 2.2.0 | MIT | |
 | @cacheable/utils | 2.5.0 | MIT | |
+| @elgato/cli | 1.10.6 | MIT | |
 | @emnapi/core | 1.11.3 | MIT | facoltativa (binario per piattaforma) |
 | @emnapi/runtime | 1.11.3 | MIT | facoltativa (binario per piattaforma) |
 | @emnapi/wasi-threads | 1.2.3 | MIT | facoltativa (binario per piattaforma) |
@@ -200,7 +206,24 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @humanfs/node | 0.16.8 | Apache-2.0 | |
 | @humanfs/types | 0.15.0 | Apache-2.0 | |
 | @humanwhocodes/module-importer | 1.0.1 | Apache-2.0 | |
+| @humanwhocodes/momoa | 3.3.15 | Apache-2.0 | |
 | @humanwhocodes/retry | 0.4.3 | Apache-2.0 | |
+| @inquirer/ansi | 1.0.2 | MIT | |
+| @inquirer/checkbox | 4.3.2 | MIT | |
+| @inquirer/confirm | 5.1.21 | MIT | |
+| @inquirer/core | 10.3.2 | MIT | |
+| @inquirer/editor | 4.2.23 | MIT | |
+| @inquirer/expand | 4.0.23 | MIT | |
+| @inquirer/external-editor | 1.0.3 | MIT | |
+| @inquirer/figures | 1.0.15 | MIT | |
+| @inquirer/input | 4.3.1 | MIT | |
+| @inquirer/number | 3.0.23 | MIT | |
+| @inquirer/password | 4.0.23 | MIT | |
+| @inquirer/prompts | 7.10.1 | MIT | |
+| @inquirer/rawlist | 4.1.11 | MIT | |
+| @inquirer/search | 3.2.2 | MIT | |
+| @inquirer/select | 4.4.2 | MIT | |
+| @inquirer/type | 3.0.10 | MIT | |
 | @jridgewell/gen-mapping | 0.3.13 | MIT | |
 | @jridgewell/remapping | 2.3.5 | MIT | |
 | @jridgewell/resolve-uri | 3.1.3 | MIT | |
@@ -264,16 +287,32 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | @vitejs/plugin-react | 6.3.0 | MIT | |
 | @vitest/mocker | 5.1.2 | MIT | |
 | @vitest/spy | 5.1.2 | MIT | |
+| @zip.js/zip.js | 2.25.1 | BSD-3-Clause | |
 | acorn | 8.19.0 | MIT | |
 | acorn-jsx | 5.3.2 | MIT | |
 | ajv | 6.15.0 | MIT | |
+| ansi-regex | 5.0.1 | MIT | |
+| ansi-styles | 4.3.0 | MIT | |
 | assertion-error | 2.0.1 | MIT | |
+| async | 3.2.6 | MIT | |
+| balanced-match | 1.0.2 | MIT | |
+| brace-expansion | 2.1.8 | MIT | |
 | cacheable | 2.5.0 | MIT | |
 | chai | 6.3.0 | MIT | |
+| chalk | 4.1.2 | MIT | |
+| chalk | 5.6.2 | MIT | |
+| chardet | 2.2.0 | MIT | |
+| cli-width | 4.1.0 | ISC | |
+| color-convert | 2.0.1 | MIT | |
+| color-name | 1.1.4 | MIT | |
+| commander | 12.1.0 | MIT | |
+| commander | 13.1.0 | MIT | |
 | cross-spawn | 7.1.2 | MIT | |
 | debug | 4.4.3 | MIT | |
 | deep-is | 0.1.4 | MIT | |
 | detect-libc | 2.1.2 | Apache-2.0 | |
+| ejs | 3.1.10 | Apache-2.0 | |
+| emoji-regex | 8.0.0 | MIT | |
 | enhanced-resolve | 5.27.0 | MIT | |
 | es-module-lexer | 2.3.2 | MIT | |
 | esbuild | 0.28.2 | MIT | |
@@ -293,21 +332,30 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | fast-levenshtein | 2.0.6 | MIT | |
 | fdir | 6.5.0 | MIT | |
 | file-entry-cache | 11.1.5 | MIT | |
+| filelist | 1.0.6 | Apache-2.0 | |
+| find-process | 1.4.11 | MIT | |
 | find-up | 5.0.0 | MIT | |
 | flat-cache | 6.1.23 | MIT | |
 | flatted | 3.4.4 | ISC | |
 | fsevents | 2.3.3 | MIT | facoltativa (binario per piattaforma) |
 | glob-parent | 6.0.2 | ISC | |
 | graceful-fs | 4.2.12 | BlueOak-1.0.0 | |
+| has-flag | 4.0.0 | MIT | |
 | hashery | 1.5.1 | MIT | |
 | hookified | 1.15.1 | MIT | |
 | hookified | 2.2.0 | MIT | |
+| iconv-lite | 0.7.3 | MIT | |
 | ignore | 5.3.2 | MIT | |
 | ignore | 7.0.17 | MIT | |
 | imurmurhash | 0.1.4 | MIT | |
+| inquirer | 12.11.1 | MIT | |
 | is-extglob | 2.1.1 | MIT | |
+| is-fullwidth-code-point | 3.0.0 | MIT | |
 | is-glob | 4.0.3 | MIT | |
+| is-interactive | 2.0.0 | MIT | |
+| is-unicode-supported | 2.1.0 | MIT | |
 | isexe | 2.0.0 | ISC | |
+| jake | 10.9.4 | Apache-2.0 | |
 | jiti | 2.7.0 | MIT | |
 | json-schema-traverse | 0.4.1 | MIT | |
 | json-stable-stringify-without-jsonify | 1.0.1 | MIT | |
@@ -326,8 +374,13 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | lightningcss-win32-arm64-msvc | 1.33.0 | MPL-2.0 | facoltativa (binario per piattaforma) |
 | lightningcss-win32-x64-msvc | 1.33.0 | MPL-2.0 | facoltativa (binario per piattaforma) |
 | locate-path | 6.0.0 | MIT | |
+| lodash | 4.18.1 | MIT | |
+| log-symbols | 7.0.1 | MIT | |
+| loglevel | 1.9.2 | MIT | |
 | magic-string | 1.4.5 | MIT | |
+| minimatch | 5.1.9 | ISC | |
 | ms | 2.1.3 | MIT | |
+| mute-stream | 2.0.0 | ISC | |
 | nanoid | 3.3.20 | MIT | |
 | napi-windows-process-start-time | 0.1.0 | MIT | facoltativa (binario per piattaforma) |
 | natural-compare | 1.4.0 | MIT | |
@@ -345,11 +398,19 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | prelude-ls | 1.2.1 | MIT | |
 | punycode | 2.3.1 | MIT | |
 | qified | 0.10.1 | MIT | |
+| rage-edit | 1.2.0 | MIT | |
 | rolldown | 1.3.4 | MIT | |
+| run-async | 4.0.6 | MIT | |
+| rxjs | 7.8.2 | Apache-2.0 | |
+| safer-buffer | 2.1.2 | MIT | |
 | shebang-command | 2.0.0 | MIT | |
 | shebang-regex | 3.0.0 | MIT | |
+| signal-exit | 4.1.0 | ISC | |
 | source-map-js | 1.2.4 | BSD-3-Clause | |
 | std-env | 4.3.0 | MIT | |
+| string-width | 4.2.3 | MIT | |
+| strip-ansi | 6.0.1 | MIT | |
+| supports-color | 7.2.0 | MIT | |
 | tailwindcss | 4.3.5 | MIT | |
 | tapable | 2.3.4 | MIT | |
 | tinybench | 6.2.5 | MIT | |
@@ -357,6 +418,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | tinyglobby | 0.2.17 | MIT | |
 | ts-api-utils | 2.5.0 | MIT | |
 | tslib | 2.8.1 | 0BSD | facoltativa (binario per piattaforma) |
+| tslib | 2.9.1 | 0BSD | |
 | type-check | 0.4.0 | MIT | |
 | typescript | 6.0.3 | Apache-2.0 | |
 | typescript-eslint | 8.74.0 | MIT | |
@@ -367,4 +429,7 @@ Licenze ammesse per le dipendenze distribuite: MIT, ISC, BSD-2-Clause, BSD-3-Cla
 | which | 2.0.2 | ISC | |
 | why-is-node-running | 3.2.1 | MIT | |
 | word-wrap | 1.2.5 | MIT | |
+| wrap-ansi | 6.2.0 | MIT | |
 | yocto-queue | 0.1.0 | MIT | |
+| yoctocolors | 2.2.0 | MIT | |
+| yoctocolors-cjs | 2.1.3 | MIT | |

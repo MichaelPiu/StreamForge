@@ -24,6 +24,7 @@ COPY packages/overlay-runtime/package.json packages/overlay-runtime/
 COPY apps/server/package.json apps/server/
 COPY apps/dashboard/package.json apps/dashboard/
 COPY apps/overlay/package.json apps/overlay/
+COPY apps/streamdeck-plugin/package.json apps/streamdeck-plugin/
 RUN npm ci --no-audit --no-fund
 COPY . .
 ARG VERSION=dev
@@ -31,11 +32,12 @@ RUN STREAMFORGE_VERSION=${VERSION} npm run build
 
 # Dipendenze di produzione del solo server, dalla stessa lockfile (installazione riproducibile).
 RUN mkdir -p /prod && cp package.json package-lock.json /prod/ \
- && for p in packages/shared packages/overlay-runtime apps/server apps/dashboard apps/overlay; do mkdir -p /prod/$p && cp $p/package.json /prod/$p/; done \
+ && for p in packages/shared packages/overlay-runtime apps/server apps/dashboard apps/overlay apps/streamdeck-plugin; do mkdir -p /prod/$p && cp $p/package.json /prod/$p/; done \
  && cd /prod && npm ci --omit=dev --workspace @streamforge/server --no-audit --no-fund --ignore-scripts \
  && rm -rf node_modules/@streamforge \
  # I caratteri dei template sono già inclusi nei bundle web (public/): non servono al server.
  && rm -rf node_modules/@fontsource node_modules/@fontsource-variable \
+ && if [ -d node_modules/@elgato ]; then echo 'Dipendenze Elgato trovate nell immagine di produzione' >&2; exit 1; fi \
  && if find node_modules -name '*.node' | grep -q .; then echo 'Moduli nativi trovati: l immagine non sarebbe multi-arch' >&2; exit 1; fi
 
 FROM ${NODE_IMAGE}

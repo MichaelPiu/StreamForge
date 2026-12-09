@@ -1,0 +1,20 @@
+{
+  "name": "@streamforge/streamdeck-plugin",
+  "version": "0.4.0",
+  "private": true,
+  "description": "StreamForge official Elgato Stream Deck plugin (out-of-process, excluded from Docker image)",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "validate": "node build.mjs --validate",
+    "pack": "node build.mjs --pack",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.6"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "3.0.7"
+  }
+}

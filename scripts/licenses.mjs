@@ -84,7 +84,7 @@ for (const [path, meta] of Object.entries(lock.packages)) {
     optional: Boolean(meta.optional || meta.devOptional),
     installed: existsSync(dir),
     repo: typeof manifest.repository === 'string' ? manifest.repository : manifest.repository?.url,
-    licenseText: licenseFile ? readFileSync(join(dir, licenseFile), 'utf8').trim() : reconstructMit(license, manifest),
+    licenseText: licenseFile ? readFileSync(join(dir, licenseFile), 'utf8').replace(/\r\n/g, '\n').trim() : reconstructMit(license, manifest),
   });
 }
 

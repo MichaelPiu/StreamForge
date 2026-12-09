@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "Name": "StreamForge",
+  "Version": "0.4.0.0",
+  "Author": "MichaelPiu",
+  "Description": "Control StreamForge automations, OBS scenes, and live status from Elgato Stream Deck.",
+  "UUID": "com.michaelpiu.streamforge",
+  "Icon": "imgs/plugin-icon",
+  "Category": "StreamForge",
+  "CategoryIcon": "imgs/category-icon",
+  "CodePath": "bin/plugin.js",
+  "SDKVersion": 2,
+  "Nodejs": {
+    "Version": "24"
+  },
+  "Software": {
+    "MinimumVersion": "7.1"
+  },
+  "OS": [
+    {
+      "Platform": "mac",
+      "MinimumVersion": "13"
+    },
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Actions": []
+}
