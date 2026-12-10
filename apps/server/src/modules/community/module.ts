@@ -3,9 +3,15 @@ import { Type } from 'typebox';
 import {
   BADGE_METRICS,
   COMMUNITY_LIMITS,
+  DEFAULT_COMMUNITY_SETTINGS,
+  MULTIPLIER_LIMITS,
+  MULTIPLIER_ROLES,
+  MULTIPLIER_SOURCES,
   QUEST_METRICS,
   type BadgeDef,
   type CommunitySettings,
+  type MultiplierSettings,
+  type MultiplierWindow,
   type QuestDef,
   type ShopItem,
 } from '@streamforge/shared';
@@ -40,6 +46,60 @@ const str = (v: unknown, max: number, d = '') => (typeof v === 'string' ? v.trim
 const ROLES = ['broadcaster', 'moderator', 'vip', 'subscriber'];
 const roleList = (v: unknown) => (Array.isArray(v) ? v.map(String).filter((r) => ROLES.includes(r)) : []);
 const MAXP = COMMUNITY_LIMITS.maxPoints;
+
+/** Fattore valido (M-7): da 1,00 a 10,00, troncato a due decimali. Valori non numerici: `d`. */
+const factor = (v: unknown, d: number) => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return d;
+  const f = Math.floor(v * 100 + 1e-9) / 100;
+  return Math.min(Math.max(f, MULTIPLIER_LIMITS.minFactor), MULTIPLIER_LIMITS.maxFactor);
+};
+/** Nome di una finestra: niente caratteri di controllo o di direzione del testo, lunghezza limitata. */
+const label = (v: unknown) =>
+  typeof v === 'string'
+    ? v
+        .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, MULTIPLIER_LIMITS.maxWindowName)
+    : '';
+const timeMs = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MULTIPLIER_LIMITS.maxTimeMs ? v : null);
+
+/** Moltiplicatori (Step 4.3): fonti filtrate su MULTIPLIER_SOURCES, finestre coerenti, al massimo 20. */
+export function cleanMultipliers(v: unknown, cur: MultiplierSettings): MultiplierSettings {
+  if (!isObj(v)) return cur;
+  const roles: MultiplierSettings['roles'] = {};
+  const r = isObj(v.roles) ? v.roles : isObj(cur.roles) ? cur.roles : {};
+  for (const role of MULTIPLIER_ROLES) {
+    const f = factor(r[role], 1);
+    if (f > 1) roles[role] = f;
+  }
+  let windows: MultiplierWindow[] = Array.isArray(cur.windows) ? cur.windows : [];
+  if (v.windows !== undefined) {
+    if (!Array.isArray(v.windows)) throw new HttpError(400, 'invalid_input', 'Finestre dei moltiplicatori non valide');
+    if (v.windows.length > MULTIPLIER_LIMITS.maxWindows) throw new HttpError(400, 'invalid_input', `Al massimo ${MULTIPLIER_LIMITS.maxWindows} finestre`);
+    const ids = new Set<string>();
+    windows = v.windows.map((w) => {
+      if (!isObj(w)) throw new HttpError(400, 'invalid_input', 'Finestra non valida');
+      const name = label(w.name);
+      if (!name) throw new HttpError(400, 'invalid_input', 'Ogni finestra deve avere un nome');
+      const start = timeMs(w.start);
+      const end = timeMs(w.end);
+      if (start === null || end === null) throw new HttpError(400, 'invalid_input', `Inizio e fine della finestra «${name}» non validi`);
+      if (start >= end) throw new HttpError(400, 'invalid_input', `La finestra «${name}» deve finire dopo l'inizio`);
+      let id = typeof w.id === 'string' && /^[0-9A-Za-z_-]{1,40}$/.test(w.id) ? w.id : ulid();
+      if (ids.has(id)) id = ulid();
+      ids.add(id);
+      const sources = Array.isArray(w.sources) ? [...new Set(w.sources.map(String))].filter((s): s is MultiplierWindow['sources'][number] => (MULTIPLIER_SOURCES as readonly string[]).includes(s)) : [];
+      return { id, name, start, end, factor: factor(w.factor, 1), sources };
+    });
+  }
+  return {
+    enabled: typeof v.enabled === 'boolean' ? v.enabled : cur.enabled === true,
+    maxMultiplier: factor(v.maxMultiplier, factor(cur.maxMultiplier, 3)),
+    roles,
+    windows,
+  };
+}
 
 export function cleanSettings(b: unknown, cur: CommunitySettings): CommunitySettings {
   const o = isObj(b) ? b : {};
@@ -76,6 +136,7 @@ export function cleanSettings(b: unknown, cur: CommunitySettings): CommunitySett
       xpBonuses: Object.fromEntries(Object.entries(c.xpBonuses).map(([k, v]) => [k, int(xb[k], v, 0, 100_000)])) as CommunitySettings['earning']['xpBonuses'],
       countTestEvents: typeof e.countTestEvents === 'boolean' ? e.countTestEvents : c.countTestEvents,
     },
+    multipliers: cleanMultipliers(o.multipliers, cur.multipliers ?? DEFAULT_COMMUNITY_SETTINGS.multipliers),
     levels: { base: int(l.base, cur.levels.base, 1, 1_000_000), exponent: num(l.exponent, cur.levels.exponent, 1, 4), max: int(l.max, cur.levels.max, 2, 1000) },
     games,
   };
@@ -281,7 +342,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       app.put('/api/v1/community/settings', { preHandler: guards.mutate, schema: { body: Type.Unknown() } }, async (req) => {
         const s = cleanSettings(req.body, service.settings());
         store.saveSettings(s);
-        audit(req, 'community.settings_changed', null, { games: s.games.enabled, earning: s.earning.enabled });
+        audit(req, 'community.settings_changed', null, { games: s.games.enabled, earning: s.earning.enabled, multipliers: s.multipliers.enabled });
         ports.notify('settings');
         return s;
       });

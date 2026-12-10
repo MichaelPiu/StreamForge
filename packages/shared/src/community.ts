@@ -30,6 +30,11 @@ export interface CommunitySettings {
     /** Eventi di prova contano (solo per provare la configurazione). */
     countTestEvents: boolean;
   };
+  /**
+   * Moltiplicatori dei punti (Step 4.3, decisioni M-1…M-9). Valgono solo per le fonti in
+   * MULTIPLIER_SOURCES, mai per l'XP né per eventi legati al denaro (D-39): l'esclusione è nel codice.
+   */
+  multipliers: MultiplierSettings;
   levels: { base: number; exponent: number; max: number };
   games: {
     /** Interruttore generale dei giochi (spento per impostazione predefinita, D-40). */
@@ -42,6 +47,33 @@ export interface CommunitySettings {
     /** Perdita netta massima per utente al giorno (0 = senza limite). */
     dailyLossCap: number;
   };
+}
+
+/** Uniche fonti moltiplicabili (M-2). Bits, donazioni, superchat, sub e Channel Points: mai. */
+export const MULTIPLIER_SOURCES = ['chat', 'follow', 'raid'] as const;
+export type MultiplierSource = (typeof MULTIPLIER_SOURCES)[number];
+/** Ruoli con fattore proprio (M-4: `subscriber` senza distinzione di tier). */
+export const MULTIPLIER_ROLES = ['broadcaster', 'moderator', 'vip', 'subscriber'] as const;
+export type MultiplierRole = (typeof MULTIPLIER_ROLES)[number];
+export const MULTIPLIER_LIMITS = { minFactor: 1, maxFactor: 10, maxWindows: 20, maxWindowName: 40, maxTimeMs: 8_640_000_000_000_000 } as const;
+
+/** Finestra a tempo con nome (M-5): inizio incluso, fine esclusa, ms UTC confrontati con `receivedAt`. */
+export interface MultiplierWindow {
+  id: string;
+  name: string;
+  start: number;
+  end: number;
+  factor: number;
+  /** Fonti a cui si applica (vuoto = tutte le fonti moltiplicabili). */
+  sources: MultiplierSource[];
+}
+
+export interface MultiplierSettings {
+  enabled: boolean;
+  /** Tetto del prodotto ruolo × finestra (M-1). */
+  maxMultiplier: number;
+  roles: Partial<Record<MultiplierRole, number>>;
+  windows: MultiplierWindow[];
 }
 
 export const DEFAULT_COMMUNITY_SETTINGS: CommunitySettings = {
@@ -61,6 +93,7 @@ export const DEFAULT_COMMUNITY_SETTINGS: CommunitySettings = {
     xpBonuses: { follow: 25, sub: 100, raid: 50 },
     countTestEvents: false,
   },
+  multipliers: { enabled: false, maxMultiplier: 3, roles: {}, windows: [] },
   levels: { base: 100, exponent: 1.5, max: 100 },
   games: { enabled: false, dice: true, roulette: true, minBet: 10, maxBet: 500, cooldownSec: 30, dailyLossCap: 2000 },
 };

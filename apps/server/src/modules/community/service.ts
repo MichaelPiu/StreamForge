@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
   COMMUNITY_LIMITS,
+  MULTIPLIER_LIMITS,
+  MULTIPLIER_ROLES,
   ROULETTE_RED,
   levelForXp,
   xpForLevel,
@@ -10,6 +12,8 @@ import {
   type GameResult,
   type GiveawayDef,
   type GiveawayDto,
+  type MultiplierSettings,
+  type MultiplierSource,
   type PollDef,
   type PollDto,
   type QuestMetric,
@@ -77,6 +81,71 @@ export function weekStart(t: number): number {
   const d = new Date(dayStart(t));
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
   return d.getTime();
+}
+
+/**
+ * Fonti moltiplicabili, fissate nel codice (M-2, D-39): bits, donazioni, superchat, sub, resub,
+ * gift_sub, membership e Channel Points non compaiono qui e restano sempre a fattore 1.
+ */
+const MULTIPLIABLE: Readonly<Record<string, MultiplierSource>> = Object.freeze({ chat_message: 'chat', follow: 'follow', raid: 'raid' });
+
+export interface Multiplier {
+  /** Fattore in centesimi (100 = ×1): aritmetica intera, nessun errore di arrotondamento. */
+  hundredths: number;
+  /** Etichette per la motivazione: ruolo e/o finestra che hanno deciso il fattore. */
+  labels: string[];
+}
+const NO_MULTIPLIER: Multiplier = Object.freeze({ hundredths: 100, labels: [] }) as Multiplier;
+
+/** Fattore in centesimi, da 100 a 1000; valori non validi o sotto 1 valgono 100 (M-7). */
+const hundredths = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(Math.floor(v * 100 + 1e-9), MULTIPLIER_LIMITS.minFactor * 100), MULTIPLIER_LIMITS.maxFactor * 100) : 100;
+
+/**
+ * Funzione pura (Step 4.3): massimo tra i ruoli dell'evento × massimo tra le finestre attive,
+ * limitato da `maxMultiplier` (M-1). Le finestre si confrontano con `receivedAt`, assegnato dal
+ * server all'ingresso nel bus: un replay dà lo stesso risultato dell'elaborazione originale (M-5).
+ */
+export function multiplierFor(e: Pick<StreamEvent, 'type' | 'receivedAt' | 'data'>, m: MultiplierSettings | undefined): Multiplier {
+  const source = Object.hasOwn(MULTIPLIABLE, e.type) ? MULTIPLIABLE[e.type] : undefined;
+  if (!source || !m || m.enabled !== true) return NO_MULTIPLIER;
+  const labels: string[] = [];
+  let role = 100;
+  const roles = Array.isArray(e.data?.roles) ? e.data.roles.map((r) => String(r).toLowerCase()) : [];
+  let roleName = '';
+  for (const r of MULTIPLIER_ROLES) {
+    if (!roles.includes(r)) continue;
+    const f = hundredths(m.roles?.[r]);
+    if (f > role) [role, roleName] = [f, r];
+  }
+  if (roleName) labels.push(roleName);
+  let win = 100;
+  let winName = '';
+  const t = Date.parse(e.receivedAt);
+  if (Number.isFinite(t) && Array.isArray(m.windows)) {
+    for (const w of m.windows) {
+      if (!(t >= w.start && t < w.end)) continue;
+      if (Array.isArray(w.sources) && w.sources.length && !w.sources.includes(source)) continue;
+      const f = hundredths(w.factor);
+      if (f > win) [win, winName] = [f, String(w.name ?? '')];
+    }
+  }
+  if (winName) labels.push(winName);
+  const total = Math.min(Math.floor((role * win) / 100), hundredths(m.maxMultiplier));
+  return total > 100 ? { hundredths: total, labels } : NO_MULTIPLIER;
+}
+
+/** Applica il fattore a un importo base, arrotondando per difetto (M-7). */
+export function applyMultiplier(base: number, m: Multiplier): number {
+  return Math.floor((base * m.hundredths) / 100);
+}
+
+/** Motivazione nel registro (M-8): solo testo fisso, nome del ruolo e nome della finestra. */
+export function multiplierReason(base: string, m: Multiplier): string {
+  if (m.hundredths <= 100) return base;
+  const f = String(m.hundredths / 100).replace('.', ',');
+  const tail = m.labels.length ? ` (${m.labels.join(', ')})` : '';
+  return `${base} ×${f}${tail}`.slice(0, 120);
 }
 
 const CHAT_PLATFORMS = new Set(['twitch', 'youtube', 'kick']);
@@ -266,10 +335,13 @@ export class CommunityService {
       };
       const pair = bonus[e.type];
       if (!pair || !s.earning.enabled) return;
-      const [pts, xp] = pair;
+      const [base, xp] = pair;
+      // Solo follow e raid sono moltiplicabili; l'XP mai (M-2, M-3).
+      const mult = multiplierFor(e, s.multipliers);
+      const pts = base > 0 ? applyMultiplier(base, mult) : base;
       this.store.touch(key, name, now);
       if (pts > 0) {
-        const r = this.p.ledger.post({ user: key, displayName: name, delta: pts, kind: 'reward', idemKey: `bonus:${e.id}`, ref: e.type, reason: `Bonus ${e.type}` });
+        const r = this.p.ledger.post({ user: key, displayName: name, delta: pts, kind: 'reward', idemKey: `bonus:${e.id}`, ref: e.type, reason: multiplierReason(`Bonus ${e.type}`, mult) });
         if (r.ok && !r.duplicate) {
           this.bump(key, 'earned', pts);
           this.questProgress(key, name, 'earned', pts);
@@ -308,10 +380,12 @@ export class CommunityService {
       this.checkBadges(key);
       return;
     }
-    let pts = s.earning.chatPoints;
+    // Moltiplicatore prima del tetto giornaliero (M-6); il tetto resta sul giorno locale del server.
+    const mult = multiplierFor(e, s.multipliers);
+    let pts = applyMultiplier(s.earning.chatPoints, mult);
     if (s.earning.dailyCap > 0) pts = Math.max(0, Math.min(pts, s.earning.dailyCap - this.p.ledger.sumSince(key, dayStart(now), ['earn'])));
     if (pts > 0) {
-      const r = this.p.ledger.post({ user: key, displayName: name, delta: pts, kind: 'earn', idemKey: `earn:${e.id}`, ref: 'chat', reason: 'Messaggio in chat' });
+      const r = this.p.ledger.post({ user: key, displayName: name, delta: pts, kind: 'earn', idemKey: `earn:${e.id}`, ref: 'chat', reason: multiplierReason('Messaggio in chat', mult) });
       if (r.ok && !r.duplicate) {
         this.bump(key, 'earned', pts);
         this.questProgress(key, name, 'earned', pts);
