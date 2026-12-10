@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AddressInfo } from 'node:net';
@@ -5,6 +6,17 @@ import { type Session, type TestServer, call, cleanup, login, startServer, tempD
 
 // Fase 3, Step 3.2 — External API (`extapi`) per integrazione Stream Deck:
 // chiavi sfk_*, revoca persistente, scope granulari, allowlist OBS, hardening /ws/ext, audit e rate limit.
+
+/**
+ * Segreto di una chiave `sfk_<id>_<segreto>`: stesso formato verificato dal server. L'id (ULID) non
+ * contiene `_`, il segreto base64url sì; per questo non si usa `split('_')`, che lo troncherebbe.
+ */
+function apiKeySecret(key: string): string {
+  const m = /^sfk_([0-9A-Z]{26})_([A-Za-z0-9_-]{40,64})$/.exec(key);
+  if (!m) throw new Error('formato della chiave non valido');
+  return m[2]!;
+}
+const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
 
 interface MockObsServer {
   port: number;
@@ -189,12 +201,16 @@ describe('Fase 3 Step 3.2 — External API (extapi) per Stream Deck', () => {
     expect(created.status).toBe(201);
     const { id, key } = created.body;
     expect(key).toMatch(/^sfk_[0-9A-Z]{26}_[A-Za-z0-9_-]{40,64}$/);
-    const rawSecret = key.split('_')[2]!;
+    const rawSecret = apiKeySecret(key);
+    // Il segreto estratto è quello intero: ricompone la chiave e corrisponde all'hash salvato.
+    expect(`sfk_${id}_${rawSecret}`).toBe(key);
+    expect(rawSecret).toHaveLength(43);
 
     const row = s.sf.ctx.db.get<{ id: string; hash: string; revoked_at: string | null }>('SELECT id, hash, revoked_at FROM api_keys WHERE id = ?', [id]);
     expect(row).toBeTruthy();
     expect(row!.hash).not.toContain(rawSecret);
     expect(row!.hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(row!.hash).toBe(sha256(rawSecret));
     expect(row!.revoked_at).toBeNull();
 
     // Uso valido aggiorna lastUsed.
@@ -228,6 +244,34 @@ describe('Fase 3 Step 3.2 — External API (extapi) per Stream Deck', () => {
     expect(auditsJson).not.toContain(rawSecret);
     expect(logsJson).not.toContain(key);
     expect(auditsJson).not.toContain(key);
+  });
+
+  it('API key con underscore nel segreto: estrazione completa, verifica e zero segreti nei log', async () => {
+    // Caso deterministico: il segreto base64url generato contiene `_` solo per caso (≈ metà delle
+    // chiavi), quindi la riga è inserita direttamente con l'hash, come la scrive il server.
+    const id = '01JZZZZZZZZZZZZZZZZZZZZZZZ';
+    const secret = '_inizio_e__doppio-con-trattino_fine_________';
+    const key = `sfk_${id}_${secret}`;
+    expect(apiKeySecret(key)).toBe(secret);
+    expect(key.split('_')[2]).toBe(''); // controprova: l'estrazione precedente dava un frammento vuoto
+    expect(apiKeySecret(`sfk_${id}_abc_${'x'.repeat(40)}`)).toBe(`abc_${'x'.repeat(40)}`);
+    expect(() => apiKeySecret(`sfk_${id}_corto_`)).toThrow();
+    s.sf.ctx.db.run('INSERT INTO api_keys (id, name, hash, scopes, created_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL)', [
+      id,
+      'underscore',
+      sha256(secret),
+      JSON.stringify(['status:read']),
+      new Date().toISOString(),
+    ]);
+    expect((await extReq(s.base, 'GET', '/api/ext/v1/status', key)).status).toBe(200);
+    // Un segreto incompleto (formato valido, hash diverso) non autentica.
+    expect((await extReq(s.base, 'GET', '/api/ext/v1/status', `sfk_${id}_${secret.slice(0, 40)}`)).status).toBe(401);
+    const logsJson = JSON.stringify(s.sf.ctx.logRing.list(500));
+    const auditsJson = JSON.stringify(s.sf.ctx.db.all('SELECT * FROM audit_log'));
+    for (const v of [secret, key]) {
+      expect(logsJson).not.toContain(v);
+      expect(auditsJson).not.toContain(v);
+    }
   });
 
   it('OBS disconnesso, connessione mock OBS, allowlist rigorosa e controllo scope', async () => {
