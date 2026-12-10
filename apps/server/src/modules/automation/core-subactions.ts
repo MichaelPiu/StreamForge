@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { OutboundHttp, isNonPublicAddress } from '../../core/net/outbound.ts';
-import { BreakSignal, failedNodeType, weightedPick, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
+import { BreakSignal, failedNodeType, subActionKey, weightedPick, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
 import { stringify } from './vars.ts';
 import type { SubActionNode } from '@streamforge/shared';
 
@@ -300,20 +301,22 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     const platform = String(ctx.args.get('platform') ?? 'twitch');
     return { key: login.includes(':') ? login : `${platform === 'system' ? 'twitch' : platform}:${login}`, login };
   };
-  r('points.add', (ctx, p) => {
+  // Le tre sotto-azioni sui punti usano una chiave stabile tra i tentativi (subActionKey): un nuovo
+  // tentativo della stessa esecuzione non accredita né trasferisce due volte.
+  r('points.add', (ctx, p, node) => {
     const u = pointsUser(ctx, p.user);
-    const res = store.addPoints(u.key, u.login, Math.trunc(ctx.num(p.amount, 0)), false, { kind: 'automation', ref: ctx.runId, reason: `Azione ${ctx.action.name}`.slice(0, 120) });
+    const res = store.addPoints(u.key, u.login, Math.trunc(ctx.num(p.amount, 0)), false, { kind: 'automation', idemKey: subActionKey(ctx, node), ref: ctx.runId, reason: `Azione ${ctx.action.name}`.slice(0, 120) });
     ctx.args.set('points', res.balance);
   });
   r('points.get', (ctx, p) => setArg(ctx, p.into || 'points', store.points(pointsUser(ctx, p.user).key)));
-  r('points.transfer', (ctx, p) => {
+  r('points.transfer', (ctx, p, node) => {
     const from = pointsUser(ctx, p.from);
     const to = pointsUser(ctx, p.to);
     const amount = Math.trunc(ctx.num(p.amount, 0));
     if (amount <= 0) throw new Error('Importo non valido');
     if (from.key === to.key) throw new Error('Trasferimento a sé stessi');
     // Un'unica transazione: o entrambe le righe del registro o nessuna.
-    const ok = store.ledger.transfer({ from: from.key, fromName: from.login, to: to.key, toName: to.login, amount, actor: null, reason: `Azione ${ctx.action.name}`.slice(0, 120) });
+    const ok = store.ledger.transfer({ from: from.key, fromName: from.login, to: to.key, toName: to.login, amount, idemKey: subActionKey(ctx, node), actor: null, reason: `Azione ${ctx.action.name}`.slice(0, 120) });
     ctx.args.set('transferOk', ok.ok);
   });
   r('points.leaderboard', (ctx, p) => {
@@ -325,10 +328,16 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     });
     ctx.args.set(`${prefix}Text`, list.map((e, i) => `${i + 1}. ${e.displayName} (${e.points})`).join(' · '));
   });
-  r('points.award_active', (ctx, p) => {
+  r('points.award_active', (ctx, p, node) => {
     const amount = Math.trunc(ctx.num(p.amount, 0));
     const users = store.activeChatters(Math.max(1, Number(p.minutes ?? 10)) * 60_000);
-    for (const u of users) store.addPoints(u.user.includes(':') ? u.user : `twitch:${u.user}`, u.displayName, amount, false, { kind: 'automation', ref: ctx.runId, reason: 'Punti agli attivi' });
+    const base = subActionKey(ctx, node);
+    for (const u of users) {
+      const key = u.user.includes(':') ? u.user : `twitch:${u.user}`;
+      // Impronta dell'utente: la chiave resta sotto i 200 caratteri del registro anche con nomi lunghi.
+      const who = createHash('sha256').update(key.toLowerCase()).digest('hex').slice(0, 24);
+      store.addPoints(key, u.displayName, amount, false, { kind: 'automation', idemKey: `${base}:${who}`, ref: ctx.runId, reason: 'Punti agli attivi' });
+    }
     ctx.args.set('awardedUsers', users.length);
   });
 

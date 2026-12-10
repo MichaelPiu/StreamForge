@@ -59,6 +59,33 @@ export interface RunCtx {
    * non vengono eseguiti e restano nella traccia come "simulated". Ereditata da macro e azioni in linea.
    */
   simulate: boolean;
+  /**
+   * Idempotenza delle sotto-azioni con effetti sul registro dei punti (condivisa con macro e azioni in linea).
+   * `runKey` è l'id del primo tentativo e resta uguale nei nuovi tentativi e nella ripresa dopo un riavvio;
+   * `counts` numera le esecuzioni di ciascun nodo, così cicli e macro ripetute restano operazioni distinte.
+   */
+  idem: { runKey: string; counts: Map<string, number> };
+}
+
+/** Argomento riservato che porta l'id del primo tentativo nei nuovi tentativi della stessa esecuzione. */
+export const RUN_KEY_ARG = '__runKey';
+
+function withoutRunKey(args: Record<string, unknown>): Record<string, unknown> {
+  if (!(RUN_KEY_ARG in args)) return args;
+  const out = { ...args };
+  delete out[RUN_KEY_ARG];
+  return out;
+}
+
+/**
+ * Chiave di idempotenza deterministica per l'n-esima esecuzione di un nodo in un'esecuzione:
+ * identica tra un tentativo e il successivo, diversa per nodi, azioni e ripetizioni diverse.
+ */
+export function subActionKey(ctx: RunCtx, node: SubActionNode): string {
+  const id = `${ctx.action.id}:${node.id}`;
+  const n = (ctx.idem.counts.get(id) ?? 0) + 1;
+  ctx.idem.counts.set(id, n);
+  return `sa:${ctx.idem.runKey}:${id}:${n}`;
 }
 
 export type SubActionHandler = (ctx: RunCtx, params: Record<string, unknown>, node: SubActionNode) => Promise<Flow> | Flow;
@@ -529,6 +556,8 @@ export class AutomationEngine {
 
   /** Crea un'esecuzione in coda con backpressure: coda piena → esecuzione registrata come fallita. */
   private createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; priority?: number }): string | null {
+    // Una nuova esecuzione (evento, avvio manuale o API) ha sempre una chiave propria.
+    r = { ...r, args: withoutRunKey(r.args) };
     if (this.store.pendingCount(r.queueId) >= this.maxQueued) {
       const id = this.store.createRun({ ...r, status: 'failed' });
       if (id) {
@@ -553,7 +582,7 @@ export class AutomationEngine {
 
   /** Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). */
   createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string): string {
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args, status: 'running', priority: a.priority });
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: withoutRunKey(args), status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -567,7 +596,10 @@ export class AutomationEngine {
       // Un'azione interrotta a metà viene ripetuta solo se prevede nuovi tentativi (azioni idempotenti).
       // Le sessioni del debugger non si ripetono mai da sole.
       if (a && r.attempt < a.maxAttempts && !r.source.startsWith('debug:')) {
-        this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args: JSON.parse(r.args) as Record<string, unknown>, attempt: r.attempt + 1, priority: a.priority });
+        const args = JSON.parse(r.args) as Record<string, unknown>;
+        // Stessa chiave del primo tentativo: un'esecuzione interrotta non ripete accrediti già registrati.
+        if (typeof args[RUN_KEY_ARG] !== 'string') args[RUN_KEY_ARG] = r.id;
+        this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args, attempt: r.attempt + 1, priority: a.priority });
       }
     }
     this.store.pruneRuns(HISTORY_MS);
@@ -703,6 +735,8 @@ export class AutomationEngine {
     args.set('runId', runId);
     args.set('attempt', attempt);
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
+    const runKey = rawArgs[RUN_KEY_ARG];
+    if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
     if (debug) {
       ctx.beforeNode = debug.beforeNode;
       ctx.simulate = debug.simulate === true;
@@ -738,7 +772,7 @@ export class AutomationEngine {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
       if (attempt < action.maxAttempts && !debug) {
         const delay = Math.min(action.retryDelayMs * 2 ** (attempt - 1), 300_000);
-        this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: rawArgs, attempt: attempt + 1, notBefore: Date.now() + delay, priority: action.priority });
+        this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: { ...rawArgs, [RUN_KEY_ARG]: ctx.idem.runKey }, attempt: attempt + 1, notBefore: Date.now() + delay, priority: action.priority });
       }
     }
     if (this.onRun) {
@@ -805,6 +839,7 @@ export class AutomationEngine {
     const args: Record<string, unknown> = {};
     for (const [k, v] of parent.args) args[k] = v;
     args.__chain = chain;
+    delete args[RUN_KEY_ARG];
     if (typeof args.__root !== 'string' || !args.__root) args.__root = `run:${parent.runId}`;
     this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
@@ -827,6 +862,7 @@ export class AutomationEngine {
       clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
+      idem: parent?.idem ?? { runKey: runId, counts: new Map() },
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),
