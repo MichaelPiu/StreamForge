@@ -39,7 +39,7 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Simulazione/test eventi | ✅ | ✅ (emulate) | ✅ + debugger con traccia | 3 | |
 | Import/export | ✅ (stringa compressa) | ❌ | ✅ JSON versionato | 3 | |
 | Tasti/hotkey/avvio programmi sul PC | ✅ | ❌ | ✅ via Desktop Bridge locale (0.4.0: app da allowlist, audio, finestre, media, eventi OS) + Bridge browser | 6 | Il server non è il PC di gioco; vedi `DESKTOP_BRIDGE.md` (prove OS reali da fare) |
-| Stream Deck | ✅ plugin | ❌ | 🟡 via API HTTP/WS (Companion, plugin generici) | 6 | Plugin Stream Deck dedicato = fuori scope v1 |
+| Stream Deck | ✅ plugin | ❌ | ✅ plugin Elgato dedicato (0.4.0: stato, scena OBS, stream/registrazione/replay, mute, esecuzione azioni; aggiornamento live) + API HTTP/WS per Companion e altri client | 6 | macOS e Windows; profili non inclusi; vedi `STREAMDECK.md` (prova nell'app reale da fare) |
 | MIDI, controller, voice control | ✅ | ❌ | ❌ v1 (eventuale plugin + Bridge) | — | Richiede hardware sul PC |
 | Gruppi/cartelle, abilita/disabilita in blocco | ✅ | — | ✅ | 3 | |
 | Credits di fine live | ✅ | ❌ | 🟡 widget overlay "credits" | 5 | |

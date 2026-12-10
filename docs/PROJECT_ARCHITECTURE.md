@@ -16,6 +16,7 @@ Questi vincoli sono stati verificati in Fase 0 e determinano quasi tutte le scel
 | V5 | Il server non ha casse né schermo. | "Riproduci audio/video" e "mostra overlay" vengono eseguiti **dentro le Browser Source di OBS** (overlay renderer), non sul server. |
 | V6 | I redirect OAuth verso `http://umbrel.local` non sono accettati da tutti i provider (Twitch richiede HTTPS salvo `localhost`). | Usare **Device Code Flow** dove esiste (Twitch: già in produzione nel progetto `twitch-first-chat`; Google: da verificare per gli scope YouTube). Fallback: redirect su `localhost` del PC + incolla codice. |
 | V7 | Umbrel protegge ogni app con il proprio login (app_proxy). OBS non può fare login. | Rotte overlay escluse dall'auth Umbrel tramite `PROXY_AUTH_WHITELIST` (meccanismo già usato in produzione nel tuo store) e protette da token propri. |
+| V8 | L'**app Stream Deck** gira sul PC dello streamer (macOS o Windows) ed esegue i plugin in un proprio runtime Node 24. | Il **plugin Stream Deck** (`apps/streamdeck-plugin`, SDK ufficiale Elgato, fuori dall'immagine Docker) gira sul PC e si collega in uscita all'API esterna (`/api/ext/v1/*`, `/ws/ext`) con una chiave a scope revocabile, conservata nel Keychain o nel Credential Manager; `/api/ext/*` e `/ws/ext` sono nella `PROXY_AUTH_WHITELIST` di Umbrel (vedi `STREAMDECK.md`). |
 
 ## 2. Stile architetturale: monolite modulare event-driven
 
@@ -204,7 +205,8 @@ streamforge/
 │  │     └─ db/               # kysely, migrations/
 │  ├─ dashboard/              # SPA React
 │  ├─ overlay/                # runtime Browser Source
-│  └─ desktop-bridge/         # (Fase 2b/6) agente opzionale sul PC per Meld/azioni locali
+│  ├─ desktop-bridge/         # (Fase 2b/6) agente opzionale sul PC per Meld/azioni locali
+│  └─ streamdeck-plugin/      # (0.4.0, fase 3) plugin Elgato Stream Deck sul PC, fuori dall'immagine
 ├─ packages/
 │  ├─ shared/                 # tipi StreamEvent, schemi TypeBox, costanti
 │  ├─ ui/                     # design system (componenti, token colore)

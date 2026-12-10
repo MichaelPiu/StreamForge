@@ -74,10 +74,27 @@ Questi punti vanno corretti in ogni caso, indipendentemente dalle nuove funzioni
   - gli adattatori per macOS, Windows e Linux hanno test con un simulatore dell'OS;
   - la prova reale su ogni OS è dichiarata a parte.
 
-### 2.3 Fase 3 — Stream Deck: 🟡 solo tramite l'API esterna
+### 2.3 Fase 3 — Stream Deck: ✅ implementato con simulatori, 🟡 prova nell'app reale da fare
 
-- **Cosa c'è:** le chiavi API con scope (`actions:run`, `events:read`), REST e WebSocket.
-- **Cosa manca:**
+**Stato al 2026-12-10 (Step 3.4, chiusura della fase; dettaglio in [STREAMDECK.md](STREAMDECK.md)):**
+
+| Criterio d'uscita | Stato | Evidenza |
+|---|---|---|
+| Si abbina con una chiave dedicata | ✅ test | chiave a scope, archivio Keychain/Credential Manager (`p3-credentials`, `p3-client-integration` Scenario A) |
+| Esegue azioni e cambia la scena | ✅ test | cinque azioni: Status, Switch Scene, Stream/Record/Replay, Audio Mute, Run Action (`p3-actions`, Scenario A) |
+| Pulsanti aggiornati entro 1 s da un evento | ✅ test | `p3-latency`: evento OBS simulato → server → `/ws/ext` → stato → `setImage` del tasto ≤ 1000 ms, tre cicli per scena e per stream; il tratto SDK → app → dispositivo non è misurato |
+| Torna operativo da solo dopo il riavvio del server | ✅ test | Scenario B (riavvio sulla stessa porta e dati), backoff 1–30 s |
+| Testato contro un simulatore del protocollo Stream Deck | 🟡 parziale | ✅ test superati sulle parti simulate: il plugin è testato attraverso un'interfaccia SDK simulata (`StreamDeckSdk` finto, `p3-plugin-wiring`); il Property Inspector esercita il protocollo `registerPropertyInspector` contro un socket simulato (`p3-inspector-ui`). ❌ Il protocollo WebSocket reale tra app Stream Deck e plugin (gestito da `@elgato/streamdeck`) non è verificato: resta nelle prove manuali nell'app reale (`STREAMDECK.md`, voci 1–4 e 8) |
+| Prova su un dispositivo reale, dichiarata a parte | ❌ non eseguita | piano di prova manuale in `STREAMDECK.md`, da eseguire dal proprietario prima della Fase 4 |
+
+- **Pacchetto:** `npm run pack:streamdeck` produce il `.streamDeckPlugin` (23 file, con `THIRD_PARTY_NOTICES.txt` generato dal bundle), ispezionato localmente e non pubblicato; `validate:streamdeck` è aggiunto al workflow CI (non ancora eseguito su GitHub Actions).
+- **Rinviato o assente:** profili Stream Deck (rinviati dal proprietario, decisione A dello Step 3.4); pagina Stream Deck nella dashboard (fase 8); Elgato Marketplace (D-3); dial/Stream Deck+.
+- **Limiti dichiarati:** L1 (esito tardivo attribuibile tra sessioni del Property Inspector, serve un ID di correlazione nel protocollo), L2 (plugin che non risponde: si riapre il Property Inspector), nessuna lettura dello stato mute nell'API esterna.
+
+**Inventario iniziale (fase 0, 2026-12-04):**
+
+- **Cosa c'era:** le chiavi API con scope (`actions:run`, `events:read`), REST e WebSocket.
+- **Cosa mancava:**
   - il plugin dedicato (SDK ufficiale Elgato, `@elgato/streamdeck` con licenza MIT, pacchetto `.streamDeckPlugin` creato con `@elgato/cli pack`);
   - un endpoint di stato per i pulsanti dinamici;
   - le azioni OBS esposte all'API esterna;

@@ -1,6 +1,6 @@
 # StreamForge — External API (`extapi`)
 
-API esterna fuori processo per integrazioni dedicate (plugin ufficiale Elgato Stream Deck SDK v2, script, bot). Il server StreamForge resta l'unica fonte autorevole per autenticazione, autorizzazioni, audit, stato e revoca.
+API esterna fuori processo per integrazioni dedicate (plugin ufficiale Elgato Stream Deck SDK v2, vedi [STREAMDECK.md](STREAMDECK.md); script; bot). Il server StreamForge resta l'unica fonte autorevole per autenticazione, autorizzazioni, audit, stato e revoca.
 
 > **Nota:** tutti gli esempi in questo documento usano segnaposto chiaramente fittizi (`sfk_<KEY_ID>_<API_KEY_SECRET>`). Non inserire mai chiavi reali in file, repository o log.
 
@@ -34,8 +34,8 @@ Nessuna chiave possiede privilegi impliciti. Non sono ammessi scope vuoti, arbit
 | `events:write` | `POST /api/ext/v1/events`, WS `publish` |
 | `globals:read` | `GET /api/ext/v1/globals/:name`, WS `getGlobal` (variabili `__*` bloccate) |
 | `globals:write` | `PUT /api/ext/v1/globals/:name` (variabili `__*` bloccate) |
-| `creator:now_playing` | Endpoint Creator now-playing (se modulo Creator attivo) |
-| `creator:goal_adjust` | Endpoint Creator goal adjust (se modulo Creator attivo) |
+| `creator:now_playing` | `PUT` e `DELETE /api/ext/v1/creator/now-playing` (solo con il modulo Creator attivo) |
+| `creator:goal_adjust` | `POST /api/ext/v1/creator/goals/:id/adjust` (solo con il modulo Creator attivo) |
 
 ---
 
@@ -56,6 +56,9 @@ Tutte le richieste richiedono header `Authorization: Bearer sfk_<KEY_ID>_<API_KE
 | `POST /api/ext/v1/events` | `events:write` | `{ name, data?, user? }` | `201 { eventId }` |
 | `GET /api/ext/v1/globals/:name` | `globals:read` | — | `{ name, value }` |
 | `PUT /api/ext/v1/globals/:name` | `globals:write` | `{ value, persisted? }` | `{ ok: true }` |
+| `PUT /api/ext/v1/creator/now-playing` | `creator:now_playing` | brano in riproduzione | brano salvato (modulo Creator) |
+| `DELETE /api/ext/v1/creator/now-playing` | `creator:now_playing` | — | `{ ok: true }` (modulo Creator) |
+| `POST /api/ext/v1/creator/goals/:id/adjust` | `creator:goal_adjust` | `{ delta: number }`; `:id` è l'id o il nome dell'obiettivo | obiettivo aggiornato (modulo Creator) |
 
 ### Allowlist OBS obbligatoria
 
@@ -119,5 +122,7 @@ curl -X POST http://127.0.0.1:3990/api/ext/v1/obs/scene \
 
 ## 6. Limiti e funzionalità non ancora implementate
 
-- Le azioni del plugin Elgato Stream Deck (`run-action`, `obs-scene`, `obs-output`, `obs-mute`, `live-status`, `emit-event`) e il `CredentialStore` nativo (macOS Keychain / Windows DPAPI) saranno implementati negli step successivi della Fase 3.
+- Il plugin Elgato Stream Deck usa solo le rotte e i metodi descritti sopra: cinque azioni (StreamForge Status, OBS Switch Scene, OBS Stream / Record / Replay, OBS Audio Mute, Run StreamForge Action) e archivio credenziali nativo (Keychain su macOS, Credential Manager su Windows). Dettagli, scope consigliati e limiti in [STREAMDECK.md](STREAMDECK.md).
+- Non esiste una lettura dello stato mute degli ingressi OBS: `POST /api/ext/v1/obs/mute` restituisce lo stato solo dopo un comando.
+- Per il replay buffer è disponibile solo `save`: avvio e arresto non sono esposti.
 - L'API esterna non espone esecuzione di comandi desktop arbitrari, shell o JavaScript; eventuali automazioni che usano il Desktop Bridge restano soggette ai controlli server e all'allowlist locale del Bridge.

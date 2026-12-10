@@ -46,6 +46,10 @@ jobs:
         run: npm run typecheck
       - name: 6. Test automatici
         run: npm test
+      # Plugin Stream Deck (fuori dall'immagine): bundle e validazione di manifest e struttura con il
+      # validatore ufficiale @elgato/cli. Nessun pacchetto .streamDeckPlugin generato né conservato.
+      - name: Validazione plugin Stream Deck
+        run: npm run validate:streamdeck
       - name: 7. Build frontend (dashboard)
         run: npm run build --workspace @streamforge/dashboard
       - name: 9. Build overlay
