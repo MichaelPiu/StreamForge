@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72" fill="none">
+  <defs>
+    <linearGradient id="sfRunBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#181c24" />
+      <stop offset="100%" stop-color="#11141a" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="68" height="68" rx="10" fill="url(#sfRunBg)" stroke="#6366f1" stroke-width="2" />
+  <circle cx="58" cy="14" r="3" fill="#818cf8" />
+  <path d="M40 14L20 39H35L32 58L52 33H37L40 14Z" stroke="#a5b4fc" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" fill="#6366f1" fill-opacity="0.28" />
+</svg>

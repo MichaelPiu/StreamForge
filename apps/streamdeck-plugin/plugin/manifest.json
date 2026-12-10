@@ -26,5 +26,76 @@
       "MinimumVersion": "10"
     }
   ],
-  "Actions": []
+  "Actions": [
+    {
+      "UUID": "com.michaelpiu.streamforge.status",
+      "Name": "StreamForge Status",
+      "Tooltip": "Show StreamForge connection and OBS live status, or refresh status.",
+      "Icon": "imgs/actions/status",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/actions/status-key"
+        }
+      ]
+    },
+    {
+      "UUID": "com.michaelpiu.streamforge.obs-scene",
+      "Name": "OBS Switch Scene",
+      "Tooltip": "Display and switch the active OBS program scene via StreamForge.",
+      "Icon": "imgs/actions/obs-scene",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/actions/obs-scene-key"
+        }
+      ]
+    },
+    {
+      "UUID": "com.michaelpiu.streamforge.obs-output",
+      "Name": "OBS Stream / Record / Replay",
+      "Tooltip": "Control OBS streaming, recording, or replay buffer save via StreamForge.",
+      "Icon": "imgs/actions/obs-output",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/actions/obs-output-key"
+        }
+      ]
+    },
+    {
+      "UUID": "com.michaelpiu.streamforge.obs-mute",
+      "Name": "OBS Audio Mute",
+      "Tooltip": "Toggle, mute, or unmute an OBS audio input via StreamForge.",
+      "Icon": "imgs/actions/obs-mute",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/actions/obs-mute-key"
+        }
+      ]
+    },
+    {
+      "UUID": "com.michaelpiu.streamforge.run-action",
+      "Name": "Run StreamForge Action",
+      "Tooltip": "Trigger a configured StreamForge automation action.",
+      "Icon": "imgs/actions/run-action",
+      "Controllers": ["Keypad"],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/actions/run-action-key"
+        }
+      ]
+    }
+  ]
 }
