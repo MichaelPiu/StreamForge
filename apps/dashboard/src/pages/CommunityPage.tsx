@@ -1,20 +1,45 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Dices, Gift, Plus, RotateCcw, Trash2, Trophy, Undo2 } from 'lucide-react';
+import { Dices, Gift, Pencil, Plus, RotateCcw, Trash2, Trophy, Undo2 } from 'lucide-react';
 import {
   BADGE_METRICS,
+  MULTIPLIER_LIMITS,
+  MULTIPLIER_ROLES,
+  MULTIPLIER_SOURCES,
   QUEST_METRICS,
   type AuthStatus,
   type BadgeDef,
   type CommunityProfileDto,
   type CommunitySettings,
   type GiveawayDto,
+  type MultiplierRole,
+  type MultiplierSettings,
+  type MultiplierSource,
   type PollDto,
   type QuestDef,
   type RedemptionDto,
   type ShopItem,
 } from '@streamforge/shared';
 import { api } from '../lib/api.ts';
+import {
+  EMPTY_WINDOW,
+  MAX_WINDOWS,
+  ROLE_LABEL,
+  SOURCE_LABEL,
+  draftFromWindow,
+  formatFactor,
+  localDateTimeToMs,
+  msToLocalDateTime,
+  multipliersPayload,
+  parseFactor,
+  previewFactor,
+  previewPoints,
+  readMultipliers,
+  removeWindow,
+  upsertWindow,
+  windowFromDraft,
+  type WindowDraft,
+} from '../lib/multipliers.ts';
 import { EMPTY_LEDGER_FILTERS, LEDGER_PAGE, ledgerRange, ledgerUrl, type LedgerFilters } from '../lib/ledger-filters.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader, Select, Stat } from '../components/ui.tsx';
 import { Tabs, Textarea, Toggle, useRun } from '../components/forms.tsx';
@@ -146,6 +171,7 @@ function OverviewTab({ data }: { data: Overview }) {
           ))}
         </div>
       </Card>
+      <MultipliersCard settings={s} disabled={d} />
       <Card title="Livelli" description="XP per salire dal livello n: base × n^esponente.">
         <div className="grid grid-cols-3 gap-3">
           <NumField label="Base" value={s.levels.base} disabled={d} min={1} onSave={(v) => void save({ levels: { base: v } })} />
@@ -168,6 +194,205 @@ function OverviewTab({ data }: { data: Overview }) {
         </div>
       </Card>
     </div>
+  );
+}
+
+const browserTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'locale';
+const sameMultipliers = (a: MultiplierSettings, b: MultiplierSettings) => JSON.stringify(multipliersPayload(a)) === JSON.stringify(multipliersPayload(b));
+
+/**
+ * Moltiplicatori Loyalty (Step 4.3.2). Le modifiche restano in bozza finché non si preme «Salva»:
+ * il salvataggio invia solo la sezione `multipliers`, le altre impostazioni Community non cambiano.
+ * Le sole fonti selezionabili sono chat, follow e raid; l'XP non è mai moltiplicato (D-39, M-2, M-3).
+ */
+function MultipliersCard({ settings, disabled }: { settings: CommunitySettings; disabled: boolean }) {
+  const qc = useQueryClient();
+  const { run, busy } = useRun();
+  const saved = useMemo(() => readMultipliers(settings), [settings]);
+  const [draft, setDraft] = useState<MultiplierSettings>(saved);
+  const [roleText, setRoleText] = useState<Record<MultiplierRole, string>>(() => Object.fromEntries(MULTIPLIER_ROLES.map((r) => [r, saved.roles[r] ? String(saved.roles[r]) : ''])) as Record<MultiplierRole, string>);
+  const [maxText, setMaxText] = useState(String(saved.maxMultiplier));
+  const [editing, setEditing] = useState<WindowDraft | null>(null);
+  const [winError, setWinError] = useState('');
+  const [pv, setPv] = useState<{ roles: MultiplierRole[]; source: MultiplierSource; at: string }>(() => ({ roles: ['subscriber'], source: 'chat', at: msToLocalDateTime(Date.now()) }));
+
+  const roleErrors = MULTIPLIER_ROLES.filter((r) => roleText[r].trim() && parseFactor(roleText[r]) === null);
+  const maxValue = parseFactor(maxText);
+  const invalid = roleErrors.length > 0 || maxValue === null || editing !== null;
+  // Anche un campo con testo non ancora valido conta come modifica: «Annulla modifiche» resta disponibile.
+  const textDirty = maxText !== String(saved.maxMultiplier) || MULTIPLIER_ROLES.some((r) => roleText[r] !== (saved.roles[r] ? String(saved.roles[r]) : ''));
+  const dirty = !sameMultipliers(draft, saved) || textDirty;
+  const reset = (m: MultiplierSettings) => {
+    setDraft(m);
+    setRoleText(Object.fromEntries(MULTIPLIER_ROLES.map((r) => [r, m.roles[r] ? String(m.roles[r]) : ''])) as Record<MultiplierRole, string>);
+    setMaxText(String(m.maxMultiplier));
+    setEditing(null);
+    setWinError('');
+  };
+  const setRole = (r: MultiplierRole, text: string) => {
+    setRoleText({ ...roleText, [r]: text });
+    const f = text.trim() ? parseFactor(text) : 1;
+    const roles = { ...draft.roles };
+    if (f !== null && f > 1) roles[r] = f;
+    else delete roles[r];
+    setDraft({ ...draft, roles });
+  };
+  const setMax = (text: string) => {
+    setMaxText(text);
+    const f = parseFactor(text);
+    if (f !== null) setDraft({ ...draft, maxMultiplier: f });
+  };
+  const commitWindow = () => {
+    if (!editing) return;
+    const w = windowFromDraft(editing);
+    if ('error' in w) return setWinError(w.error);
+    const r = upsertWindow(draft.windows, w.window);
+    if ('error' in r) return setWinError(r.error);
+    setDraft({ ...draft, windows: r.windows });
+    setEditing(null);
+    setWinError('');
+  };
+  const save = () =>
+    run('mult', async () => {
+      const r = await api.put<CommunitySettings>('/api/v1/community/settings', multipliersPayload(draft));
+      reset(readMultipliers(r));
+      await qc.invalidateQueries({ queryKey: ['community'] });
+    }, 'Moltiplicatori salvati');
+
+  const at = localDateTimeToMs(pv.at);
+  const p = at === null ? null : previewFactor(draft, { roles: pv.roles, source: pv.source, at });
+  const base = pv.source === 'chat' ? settings.earning.chatPoints : settings.earning.bonuses[pv.source];
+  const tz = browserTz();
+
+  return (
+    <Card
+      className="lg:col-span-2"
+      title="Moltiplicatori"
+      description="Aumentano i punti di chat, follow e raid per ruolo o durante finestre a tempo. Fattore finale = ruolo più alto × finestra attiva più alta, entro il tetto globale."
+      action={dirty ? <Badge tone="warn" className="whitespace-nowrap">Modifiche non salvate</Badge> : draft.enabled ? <Badge tone="ok">attivi</Badge> : <Badge>spenti</Badge>}
+    >
+      <Notice tone="info" title="Cosa non viene mai moltiplicato">
+        Bits, donazioni, superchat, abbonamenti (sub, resub, gift sub, membership) e Channel Points restano sempre all’importo base, e l’XP non è mai moltiplicato. Il tetto giornaliero dei punti di chat ({settings.earning.dailyCap > 0 ? settings.earning.dailyCap : 'nessuno'}) si applica dopo il moltiplicatore e segue il giorno locale del server, che può avere un fuso diverso dal tuo browser.
+      </Notice>
+      <div className="my-3 flex flex-wrap items-end gap-4">
+        <Toggle checked={draft.enabled} onChange={(v) => !disabled && setDraft({ ...draft, enabled: v })} label="Moltiplicatori attivi" hint="Spenti per impostazione predefinita: spenti, i punti restano quelli di base." />
+        <div className="w-40">
+          <Field label="Tetto globale" hint="da 1 a 10">
+            <Input aria-label="Tetto globale" inputMode="decimal" value={maxText} disabled={disabled} onChange={(ev) => setMax(ev.target.value)} aria-invalid={maxValue === null} />
+          </Field>
+        </div>
+      </div>
+      {maxValue === null && <div className="mb-2 text-xs text-bad">Il tetto globale va da 1 a 10.</div>}
+
+      <div className="text-[13px] font-semibold text-muted">Fattore per ruolo (solo messaggi in chat: follow e raid non portano ruoli)</div>
+      <div className="mt-1 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {MULTIPLIER_ROLES.map((r) => (
+          <Field key={r} label={ROLE_LABEL[r]} hint={r === 'subscriber' ? 'qualsiasi tier' : 'vuoto = ×1'}>
+            <Input aria-label={`Fattore ${ROLE_LABEL[r]}`} inputMode="decimal" placeholder="1" value={roleText[r]} disabled={disabled} onChange={(ev) => setRole(r, ev.target.value)} aria-invalid={roleErrors.includes(r)} />
+          </Field>
+        ))}
+      </div>
+      {roleErrors.length > 0 && <div className="mt-1 text-xs text-bad">I fattori vanno da 1 a 10 (due decimali).</div>}
+
+      <div className="mt-4 flex items-center justify-between">
+        <div className="text-[13px] font-semibold text-muted">
+          Finestre a tempo ({draft.windows.length}/{MAX_WINDOWS}) · orari nel fuso del browser ({tz})
+        </div>
+        {!disabled && (
+          <Button className="!px-2" disabled={editing !== null || draft.windows.length >= MAX_WINDOWS} title={draft.windows.length >= MAX_WINDOWS ? `Al massimo ${MAX_WINDOWS} finestre` : undefined} onClick={() => (setEditing({ ...EMPTY_WINDOW }), setWinError(''))}>
+            <Plus className="h-4 w-4" /> Nuova finestra
+          </Button>
+        )}
+      </div>
+      <div className="mt-1 space-y-1 text-sm">
+        {draft.windows.map((w) => (
+          <div key={w.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2">
+            <span>
+              <b>{w.name}</b> <Badge tone="violet">{formatFactor(w.factor)}</Badge>{' '}
+              <span className="text-muted">
+                {new Date(w.start).toLocaleString()} → {new Date(w.end).toLocaleString()} · {w.sources.length ? w.sources.map((x) => SOURCE_LABEL[x]).join(', ') : 'chat, follow e raid'}
+              </span>
+            </span>
+            {!disabled && (
+              <span className="flex gap-1">
+                <Button className="!px-2" aria-label={`Modifica ${w.name}`} disabled={editing !== null} onClick={() => (setEditing(draftFromWindow(w)), setWinError(''))}><Pencil className="h-3.5 w-3.5" /></Button>
+                <Button className="!px-2" aria-label={`Elimina ${w.name}`} disabled={editing !== null} onClick={() => setDraft({ ...draft, windows: removeWindow(draft.windows, w.id) })}><Trash2 className="h-3.5 w-3.5" /></Button>
+              </span>
+            )}
+          </div>
+        ))}
+        {!draft.windows.length && !editing && <div className="text-faint">Nessuna finestra.</div>}
+      </div>
+      {editing && (
+        <div className="mt-2 rounded-lg border border-violet/40 p-3" role="group" aria-label="Finestra in modifica">
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Nome"><Input value={editing.name} maxLength={MULTIPLIER_LIMITS.maxWindowName} onChange={(ev) => setEditing({ ...editing, name: ev.target.value })} placeholder="Maratona" /></Field>
+            <Field label="Inizio (incluso)"><Input type="datetime-local" value={editing.start} onChange={(ev) => setEditing({ ...editing, start: ev.target.value })} /></Field>
+            <Field label="Fine (esclusa)"><Input type="datetime-local" value={editing.end} onChange={(ev) => setEditing({ ...editing, end: ev.target.value })} /></Field>
+            <Field label="Fattore" hint="da 1 a 10"><Input inputMode="decimal" value={editing.factor} onChange={(ev) => setEditing({ ...editing, factor: ev.target.value })} /></Field>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
+            <span className="text-muted">Fonti (nessuna = tutte e tre):</span>
+            {MULTIPLIER_SOURCES.map((src) => (
+              <label key={src} className="flex items-center gap-1.5">
+                <input type="checkbox" className="size-4 accent-violet" checked={editing.sources.includes(src)} onChange={(ev) => setEditing({ ...editing, sources: ev.target.checked ? [...editing.sources, src] : editing.sources.filter((x) => x !== src) })} />
+                {SOURCE_LABEL[src]}
+              </label>
+            ))}
+          </div>
+          {winError && <div className="mt-2 text-xs text-bad" role="alert">{winError}</div>}
+          <div className="mt-2 flex gap-2">
+            <Button variant="primary" onClick={commitWindow}>{editing.id ? 'Aggiorna finestra' : 'Aggiungi finestra'}</Button>
+            <Button onClick={() => (setEditing(null), setWinError(''))}>Annulla</Button>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-4 rounded-lg border border-line p-3">
+        <div className="text-[13px] font-semibold text-muted">Anteprima (con le impostazioni in bozza)</div>
+        <div className="mt-2 flex flex-wrap items-end gap-4 text-sm">
+          <div className="flex flex-wrap gap-3">
+            {MULTIPLIER_ROLES.map((r) => (
+              <label key={r} className="flex items-center gap-1.5">
+                <input type="checkbox" className="size-4 accent-violet" checked={pv.roles.includes(r)} onChange={(ev) => setPv({ ...pv, roles: ev.target.checked ? [...pv.roles, r] : pv.roles.filter((x) => x !== r) })} />
+                {ROLE_LABEL[r]}
+              </label>
+            ))}
+          </div>
+          <div className="w-32">
+            <Field label="Fonte">
+              <Select aria-label="Fonte dell’anteprima" value={pv.source} onChange={(ev) => setPv({ ...pv, source: ev.target.value as MultiplierSource })}>
+                {MULTIPLIER_SOURCES.map((src) => <option key={src} value={src}>{SOURCE_LABEL[src]}</option>)}
+              </Select>
+            </Field>
+          </div>
+          <div className="w-56">
+            <Field label="Istante"><Input type="datetime-local" aria-label="Istante dell’anteprima" value={pv.at} onChange={(ev) => setPv({ ...pv, at: ev.target.value })} /></Field>
+          </div>
+        </div>
+        <div className="mt-2 text-sm" aria-live="polite">
+          {p === null ? (
+            <span className="text-bad">Istante non valido.</span>
+          ) : (
+            <>
+              Fattore <b>{formatFactor(p.hundredths / 100)}</b>
+              {p.role && <> · ruolo {ROLE_LABEL[p.role]}</>}
+              {p.window && <> · finestra «{p.window}»</>}
+              {p.capped && <> · limitato dal tetto globale</>}
+              {!draft.enabled && <> · moltiplicatori spenti</>} — {base} → <b>{previewPoints(base, p)}</b> punti{pv.source === 'chat' && settings.earning.dailyCap > 0 ? ', poi il tetto giornaliero' : ''}; XP invariato.
+            </>
+          )}
+        </div>
+      </div>
+
+      {!disabled && (
+        <div className="mt-3 flex gap-2">
+          <Button variant="primary" disabled={!dirty || invalid} loading={busy === 'mult'} onClick={() => void save()}>Salva moltiplicatori</Button>
+          <Button disabled={!dirty} onClick={() => reset(saved)}>Annulla modifiche</Button>
+          {editing && <span className="self-center text-xs text-faint">Completa o annulla la finestra in modifica prima di salvare.</span>}
+        </div>
+      )}
+    </Card>
   );
 }
 
