@@ -1,3 +1,5 @@
+import { Type } from 'typebox';
+import { HttpError } from '../../api/http.ts';
 import type { Database } from '../../core/db/database.ts';
 import type { Migration } from '../../core/db/migrate.ts';
 import { ulid } from '../../core/ids.ts';
@@ -43,7 +45,53 @@ export const LEDGER_MIGRATIONS: Migration[] = [
         FROM automation_points WHERE points <> 0;
     `,
   },
+  {
+    // Fase 4 (Step 4.2): storico ordinato per (created_at, id) con cursore stabile. Solo indici,
+    // nessuna riga toccata: lo storico senza filtri e quello di un utente restano letture indicizzate.
+    id: 'automation/0006_ledger_history_index',
+    sql: `
+      CREATE INDEX points_ledger_time ON points_ledger(created_at, id);
+      CREATE INDEX points_ledger_user_time ON points_ledger(user, created_at, id);
+    `,
+  },
 ];
+
+/** Massimo valore di una data in JavaScript (ms dall'epoca Unix, UTC). */
+export const MAX_TIME_MS = 8_640_000_000_000_000;
+
+/** Querystring dello storico, condivisa dalle due rotte. Parametri sconosciuti ignorati (client 0.3.0). */
+export const LEDGER_QUERY_SCHEMA = Type.Object({
+  user: Type.Optional(Type.String({ maxLength: 120 })),
+  currency: Type.Optional(Type.Union([Type.Literal('points'), Type.Literal('xp')])),
+  kind: Type.Optional(Type.String({ maxLength: 20 })),
+  before: Type.Optional(Type.String({ maxLength: 40 })),
+  from: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_TIME_MS })),
+  to: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_TIME_MS })),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
+});
+
+/** Storico per le rotte: 400 per intervallo vuoto o cursore inesistente, poi `list()`. Sola lettura. */
+export function ledgerHistory(ledger: PointsLedger, q: LedgerQuery): LedgerEntry[] {
+  const bad = ledger.checkQuery(q);
+  if (bad === 'invalid_range') throw new HttpError(400, bad, 'Intervallo non valido: «from» deve precedere «to»');
+  if (bad === 'invalid_cursor') throw new HttpError(400, bad, 'Cursore «before» sconosciuto');
+  return ledger.list(q);
+}
+
+/**
+ * Filtri dello storico (`GET /api/v1/community/ledger`, `GET /api/v1/automation/points/ledger`).
+ * Ordine: dal più recente, `created_at DESC, id DESC` (l'id ULID è crescente nello stesso millisecondo).
+ * `before` è l'id dell'ultima riga della pagina precedente; `from` incluso e `to` escluso, in ms UTC.
+ */
+export interface LedgerQuery {
+  user?: string;
+  currency?: Currency;
+  kind?: string;
+  before?: string;
+  from?: number;
+  to?: number;
+  limit?: number;
+}
 
 export const LEDGER_KINDS = ['opening', 'earn', 'spend', 'command', 'admin', 'refund', 'reversal', 'game', 'transfer', 'reset', 'reward', 'automation'] as const;
 export type LedgerKind = (typeof LEDGER_KINDS)[number];
@@ -235,7 +283,7 @@ export class PointsLedger {
     });
   }
 
-  list(q: { user?: string; currency?: Currency; kind?: string; before?: string; limit?: number } = {}): LedgerEntry[] {
+  list(q: LedgerQuery = {}): LedgerEntry[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (q.user) {
@@ -250,14 +298,36 @@ export class PointsLedger {
       where.push('l.kind = ?');
       params.push(q.kind);
     }
+    if (q.from !== undefined) {
+      where.push('l.created_at >= ?');
+      params.push(q.from);
+    }
+    if (q.to !== undefined) {
+      where.push('l.created_at < ?');
+      params.push(q.to);
+    }
     if (q.before) {
-      where.push('l.id < ?');
-      params.push(q.before);
+      // Cursore keyset: le righe che vengono dopo quella indicata nell'ordine dello storico.
+      // Il registro è append-only, quindi la riga del cursore esiste sempre e non cambia.
+      const c = this.db.get<{ created_at: number }>('SELECT created_at FROM points_ledger WHERE id = ?', [q.before]);
+      if (!c) return [];
+      where.push('(l.created_at, l.id) < (?, ?)');
+      params.push(c.created_at, q.before);
     }
     params.push(Math.min(Math.max(q.limit ?? 100, 1), 500));
     return this.db
-      .all<Row>(`SELECT l.*, (SELECT r.id FROM points_ledger r WHERE r.reverses = l.id) AS reversed_by FROM points_ledger l ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY l.id DESC LIMIT ?`, params)
+      .all<Row>(
+        `SELECT l.*, (SELECT r.id FROM points_ledger r WHERE r.reverses = l.id) AS reversed_by FROM points_ledger l ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY l.created_at DESC, l.id DESC LIMIT ?`,
+        params,
+      )
       .map(toEntry);
+  }
+
+  /** Controlli dei filtri dello storico che lo schema della rotta non può esprimere. */
+  checkQuery(q: LedgerQuery): 'invalid_range' | 'invalid_cursor' | null {
+    if (q.from !== undefined && q.to !== undefined && q.from >= q.to) return 'invalid_range';
+    if (q.before && !this.db.get('SELECT 1 FROM points_ledger WHERE id = ?', [q.before])) return 'invalid_cursor';
+    return null;
   }
 
   entry(id: string): LedgerEntry | null {

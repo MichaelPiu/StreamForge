@@ -18,6 +18,7 @@ import type { AutomationModule } from '../automation/module.ts';
 import type { RunCtx } from '../automation/engine.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
+import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from '../automation/ledger.ts';
 import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
 
 /**
@@ -341,8 +342,8 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       });
       app.get(
         '/api/v1/community/ledger',
-        { preHandler: guards.auth, schema: { querystring: Type.Object({ user: Type.Optional(Type.String({ maxLength: 120 })), currency: Type.Optional(Type.Union([Type.Literal('points'), Type.Literal('xp')])), kind: Type.Optional(Type.String({ maxLength: 20 })), before: Type.Optional(Type.String({ maxLength: 40 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })) }) } },
-        async (req) => ports.ledger.list(req.query as { user?: string }),
+        { preHandler: guards.auth, schema: { querystring: LEDGER_QUERY_SCHEMA } },
+        async (req) => ledgerHistory(ports.ledger, req.query as LedgerQuery),
       );
       app.post('/api/v1/community/ledger/:id/reverse', { preHandler: guards.mutate, schema: { params: Id, body: Type.Object({ reason: Type.String({ minLength: 3, maxLength: 300 }), allowNegative: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req) => {
         const { id } = req.params as { id: string };

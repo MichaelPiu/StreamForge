@@ -16,6 +16,7 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
+import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from './ledger.ts';
 import { AutomationEngine, MAX_CHAT_CHAIN } from './engine.ts';
 import { readOrigin, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 import { AutomationDebugger, DebugError } from './debugger.ts';
@@ -718,8 +719,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
       // Registro dei punti (M4): storico, verifica dell'invariante e correzioni tracciate.
       app.get(
         '/api/v1/automation/points/ledger',
-        { preHandler: guards.auth, schema: { querystring: Type.Object({ user: Type.Optional(Type.String({ maxLength: 120 })), currency: Type.Optional(Type.Union([Type.Literal('points'), Type.Literal('xp')])), kind: Type.Optional(Type.String({ maxLength: 20 })), before: Type.Optional(Type.String({ maxLength: 40 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })) }) } },
-        async (req) => store.ledger.list(req.query as { user?: string }),
+        { preHandler: guards.auth, schema: { querystring: LEDGER_QUERY_SCHEMA } },
+        async (req) => ledgerHistory(store.ledger, req.query as LedgerQuery),
       );
       app.get('/api/v1/automation/points/verify', { preHandler: guards.auth }, async () => store.ledger.verify());
       app.post(

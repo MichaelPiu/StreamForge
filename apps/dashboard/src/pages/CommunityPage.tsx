@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Dices, Gift, Plus, RotateCcw, Trash2, Trophy, Undo2 } from 'lucide-react';
 import {
   BADGE_METRICS,
@@ -15,6 +15,7 @@ import {
   type ShopItem,
 } from '@streamforge/shared';
 import { api } from '../lib/api.ts';
+import { EMPTY_LEDGER_FILTERS, LEDGER_PAGE, ledgerRange, ledgerUrl, type LedgerFilters } from '../lib/ledger-filters.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader, Select, Stat } from '../components/ui.tsx';
 import { Tabs, Textarea, Toggle, useRun } from '../components/forms.tsx';
 
@@ -279,11 +280,49 @@ function LedgerTable({ rows }: { rows: LedgerEntry[] }) {
 }
 
 function LedgerTab() {
-  const [user, setUser] = useState('');
-  const q = useQuery({ queryKey: ['community', 'ledger', user], queryFn: () => api.get<LedgerEntry[]>(`/api/v1/community/ledger?limit=200${user ? `&user=${encodeURIComponent(user.includes(':') ? user : `twitch:${user}`)}` : ''}`) });
+  const [f, setF] = useState<LedgerFilters>(EMPTY_LEDGER_FILTERS);
+  const set = (p: Partial<LedgerFilters>) => setF((x) => ({ ...x, ...p }));
+  const range = ledgerRange(f);
+  // Paginazione a cursore: ogni pagina parte dall'id dell'ultima riga della precedente.
+  const q = useInfiniteQuery({
+    queryKey: ['community', 'ledger', f],
+    initialPageParam: '',
+    enabled: !range.error,
+    queryFn: ({ pageParam }) => api.get<LedgerEntry[]>(ledgerUrl(f, pageParam || undefined)),
+    getNextPageParam: (last) => (last.length === LEDGER_PAGE ? last[last.length - 1]!.id : undefined),
+  });
+  const rows = q.data?.pages.flat() ?? [];
+  const filtered = Object.values(f).some(Boolean);
   return (
-    <Card title="Registro delle transazioni" description="Ogni variazione di punti o XP. Le righe non si modificano: una correzione è uno storno tracciato." action={<Input placeholder="Utente…" value={user} onChange={(e) => setUser(e.target.value.trim().toLowerCase())} className="w-48" />}>
-      <LedgerTable rows={q.data ?? []} />
+    <Card title="Registro delle transazioni" description="Ogni variazione di punti o XP, dalla più recente. Le righe non si modificano: una correzione è uno storno tracciato.">
+      <div className="mb-3 flex flex-wrap items-end gap-2">
+        <Input placeholder="Utente (login o piattaforma:login)" aria-label="Utente" value={f.user} onChange={(e) => set({ user: e.target.value.trim().toLowerCase() })} className="w-56" />
+        <Select aria-label="Valuta" value={f.currency} onChange={(e) => set({ currency: e.target.value as LedgerFilters['currency'] })} className="w-32">
+          <option value="">Punti e XP</option>
+          <option value="points">Punti</option>
+          <option value="xp">XP</option>
+        </Select>
+        <Select aria-label="Tipo" value={f.kind} onChange={(e) => set({ kind: e.target.value })} className="w-40">
+          <option value="">Tutti i tipi</option>
+          {Object.entries(KIND_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+        </Select>
+        <label className="flex items-center gap-1 text-xs text-muted">dal <Input type="date" aria-label="Dal giorno" value={f.from} onChange={(e) => set({ from: e.target.value })} className="w-40" /></label>
+        <label className="flex items-center gap-1 text-xs text-muted">al <Input type="date" aria-label="Al giorno" value={f.to} onChange={(e) => set({ to: e.target.value })} className="w-40" /></label>
+        {filtered && <Button onClick={() => setF(EMPTY_LEDGER_FILTERS)}>Azzera filtri</Button>}
+      </div>
+      {range.error ? (
+        <Notice tone="warn" title={range.error} />
+      ) : (
+        <>
+          <LedgerTable rows={rows} />
+          {q.hasNextPage && (
+            <div className="mt-3 text-center">
+              <Button onClick={() => void q.fetchNextPage()} loading={q.isFetchingNextPage}>Carica altri</Button>
+            </div>
+          )}
+          {rows.length > 0 && <p className="mt-2 text-xs text-faint">{rows.length} movimenti caricati · date nel fuso orario del browser</p>}
+        </>
+      )}
     </Card>
   );
 }
