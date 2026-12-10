@@ -64,8 +64,12 @@ type Item = {
   authorDetails?: { channelId?: string; displayName?: string; isChatOwner?: boolean; isChatModerator?: boolean; isChatSponsor?: boolean };
 };
 
-/** Maps one liveChatMessages item to the bus event (null = ignored). */
-export function mapChatItem(it: Item): Parameters<ConnectorContext['emit']>[0] | null {
+/**
+ * Maps one liveChatMessages item to the bus event (null = ignored). `liveChatId` is the chat the
+ * connector is actually reading: chat messages carry it as `data.liveChatId`, the session key of the
+ * Community presence points (Step 4.4.2). No extra API call: the id is already in the config.
+ */
+export function mapChatItem(it: Item, liveChatId?: string): Parameters<ConnectorContext['emit']>[0] | null {
   const a = it.authorDetails ?? {};
   const s = it.snippet ?? {};
   if (!it.id || !a.channelId) return null;
@@ -77,7 +81,7 @@ export function mapChatItem(it: Item): Parameters<ConnectorContext['emit']>[0] |
   const base = { sourceId: `yt:${it.id}`, user, occurredAt: s.publishedAt || undefined };
   if (s.type === 'textMessageEvent') {
     const text = s.textMessageDetails?.messageText ?? s.displayMessage ?? '';
-    return { ...base, type: 'chat_message', message: text.slice(0, 2000), data: { messageId: it.id, roles, channelId: a.channelId } };
+    return { ...base, type: 'chat_message', message: text.slice(0, 2000), data: { messageId: it.id, roles, channelId: a.channelId, ...(liveChatId ? { liveChatId } : {}) } };
   }
   if (s.type === 'superChatEvent' && s.superChatDetails) {
     return { ...base, type: 'superchat', amount: { value: Number(s.superChatDetails.amountMicros ?? 0) / 1_000_000, currency: s.superChatDetails.currency ?? 'USD' }, message: s.superChatDetails.userComment ?? null, data: { messageId: it.id, roles } };
@@ -332,7 +336,7 @@ export class YouTubeConnector implements Connector {
       this.pageToken = r.nextPageToken ?? this.pageToken;
       if (this.primed) {
         for (const it of r.items ?? []) {
-          const ev = mapChatItem(it);
+          const ev = mapChatItem(it, c.liveChatId);
           if (!ev) continue;
           if (ev.user) this.remember(ev.user.login, ev.user.id);
           if (ev.type === 'chat_message') {

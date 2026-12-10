@@ -3,6 +3,7 @@ import {
   COMMUNITY_LIMITS,
   MULTIPLIER_LIMITS,
   MULTIPLIER_ROLES,
+  PRESENCE_LIMITS,
   ROULETTE_RED,
   levelForXp,
   xpForLevel,
@@ -148,6 +149,8 @@ export function multiplierReason(base: string, m: Multiplier): string {
   return `${base} ×${f}${tail}`.slice(0, 120);
 }
 
+/** Righe di presenza ferme da più di 30 giorni: eliminate insieme alla pulizia di `community_seen`. */
+const PRESENCE_RETENTION_MS = 30 * 86400_000;
 const CHAT_PLATFORMS = new Set(['twitch', 'youtube', 'kick']);
 const userKey = (platform: string, login: string) => `${platform === 'system' ? 'twitch' : platform}:${login.toLowerCase()}`;
 const hashMsg = (s: string) => createHash('sha1').update(s.trim().toLowerCase().replace(/\s+/g, ' ')).digest('hex').slice(0, 16);
@@ -288,6 +291,7 @@ export class CommunityService {
   // --- Guadagno dagli eventi (sottoscrittore durevole) --------------------------------
   /** Idempotente: un evento conta una sola volta anche se consegnato di nuovo. */
   onEvent(e: StreamEvent): void {
+    if (e.type === 'stream_online' || e.type === 'stream_offline') return this.liveEvent(e);
     const s = this.settings();
     if (e.test && !s.earning.countTestEvents) return;
     if (e.platform === 'system' && !e.test && e.type !== 'soundboard_played') return;
@@ -296,6 +300,7 @@ export class CommunityService {
     if (++this.seenSincePrune >= 1000) {
       this.seenSincePrune = 0;
       this.store.pruneSeen(now - 7 * 86400_000);
+      this.store.prunePresence(now - PRESENCE_RETENTION_MS);
     }
     this.tx(() => {
       if (!this.store.markSeen(e.id, now)) return;
@@ -368,6 +373,9 @@ export class CommunityService {
     if (isCommand) this.questProgress(key, name, 'commands', 1);
     const hash = hashMsg(text);
     const repeated = s.earning.ignoreRepeats && p.last_msg_hash === hash;
+    // Permanenza: stessi filtri dell'earning (bot, esclusi e piattaforme già applicati sopra),
+    // ma non `minIntervalSec`, che è solo il ritmo dei punti per messaggio.
+    if (!(isCommand && s.earning.ignoreCommands) && text.length >= s.earning.minLength && !repeated) this.presence(e, s, key, name);
     const ok =
       s.earning.enabled &&
       s.earning.chatPoints + s.earning.chatXp > 0 &&
@@ -394,6 +402,87 @@ export class CommunityService {
     this.store.setEarnState(key, now, hash);
     if (s.earning.chatXp > 0) this.addXp(key, name, s.earning.chatXp, { idemKey: `xp:${e.id}`, reason: 'Messaggio in chat' });
     this.checkBadges(key);
+  }
+
+  // --- Permanenza (Step 4.4.2, decisioni W-1…W-6) -----------------------------------------
+  /**
+   * Inizio e fine della live Twitch, salvati su disco anche a permanenza spenta. Mai gli eventi di
+   * prova. Una `stream_online` più vecchia della live salvata (consegna in ritardo) non la sostituisce.
+   */
+  private liveEvent(e: StreamEvent): void {
+    if (e.platform !== 'twitch' || e.test) return;
+    const at = Date.parse(e.receivedAt);
+    if (!Number.isFinite(at)) return;
+    const now = this.p.now();
+    this.tx(() => {
+      if (!this.store.markSeen(e.id, now)) return;
+      if (e.type === 'stream_offline') return this.store.endLive('twitch', at, now);
+      const occurred = Date.parse(e.occurredAt);
+      const start = Number.isFinite(occurred) ? occurred : at;
+      const cur = this.store.live('twitch');
+      if (cur && (cur.session === `twitch:${start}` || start < cur.started_at)) return;
+      this.store.startLive('twitch', `twitch:${start}`, start, now);
+    });
+  }
+
+  /** Sessione valida per il messaggio all'istante `t`, o null (nessun accredito). */
+  private presenceSession(e: StreamEvent, t: number): string | null {
+    if (e.platform === 'twitch') {
+      const l = this.store.live('twitch');
+      if (!l) return null;
+      const end = Math.min(l.ended_at ?? Infinity, l.started_at + PRESENCE_LIMITS.maxSessionMs);
+      return t >= l.started_at && t < end ? l.session : null;
+    }
+    if (e.platform === 'youtube') {
+      const id = e.data?.liveChatId;
+      return typeof id === 'string' && id.length > 0 && id.length <= 200 ? `youtube:${id}` : null;
+    }
+    return null;
+  }
+
+  /**
+   * Accredito lazy al messaggio successivo dello stesso utente. Tempi da `receivedAt` (mai l'ora
+   * di elaborazione), così una riconsegna dà lo stesso risultato. Gira nella transazione di
+   * `onEvent`: presenza, registro e saldo si salvano insieme oppure nessuno dei tre.
+   */
+  private presence(e: StreamEvent, s: CommunitySettings, key: string, name: string): void {
+    const ps = s.presence;
+    if (!ps?.enabled || e.test) return;
+    const t = Date.parse(e.receivedAt);
+    if (!Number.isFinite(t)) return;
+    const session = this.presenceSession(e, t);
+    if (!session) return;
+    const now = this.p.now();
+    const day = dayKey(t);
+    const row = this.store.presence(key);
+    // Fuori ordine (riconsegna tardiva, orologio indietro): nessun accredito, l'ancora resta.
+    if (row && t <= row.anchor_at) return;
+    if (!row || row.session !== session) {
+      // Nuova sessione: il tempo riparte da zero; i punti del giorno restano se il giorno è lo stesso.
+      this.store.savePresence({ user: key, session, first_at: t, anchor_at: t, carry_ms: 0, session_points: 0, day, day_points: row?.day === day ? row.day_points : 0, updated_at: now });
+      return;
+    }
+    const next = { ...row, anchor_at: t, updated_at: now, ...(row.day === day ? {} : { day, day_points: 0 }) };
+    const gap = t - row.anchor_at;
+    // Oltre la soglia di inattività o la durata massima: nessun accredito; il carry già maturato resta.
+    if (gap > ps.idleMin * 60_000 || t - row.first_at >= PRESENCE_LIMITS.maxSessionMs) return this.store.savePresence(next);
+    const blockMs = PRESENCE_LIMITS.blockMin * 60_000;
+    const ms = row.carry_ms + gap;
+    const blocks = Math.floor(ms / blockMs);
+    next.carry_ms = ms - blocks * blockMs;
+    // Tetti propri della permanenza: il tempo oltre il tetto è perso (nessun arretrato).
+    const credit = Math.max(0, Math.min(blocks * ps.pointsPerBlock, ps.liveCap - next.session_points, ps.dailyCap - next.day_points));
+    if (credit > 0) {
+      const r = this.p.ledger.post({ user: key, displayName: name, delta: credit, kind: 'watch', idemKey: `watch:${e.id}`, ref: session, reason: 'Permanenza in chat' });
+      if (!r.ok) throw new CommunityError(500, 'presence_failed', 'Accredito della permanenza non riuscito');
+      if (!r.duplicate) {
+        next.session_points += credit;
+        next.day_points += credit;
+        this.bump(key, 'earned', credit);
+        this.questProgress(key, name, 'earned', credit);
+      }
+    }
+    this.store.savePresence(next);
   }
 
   // --- Profili e classifiche ------------------------------------------------------------

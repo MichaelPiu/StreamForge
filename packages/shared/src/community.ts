@@ -35,6 +35,12 @@ export interface CommunitySettings {
    * MULTIPLIER_SOURCES, mai per l'XP né per eventi legati al denaro (D-39): l'esclusione è nel codice.
    */
   multipliers: MultiplierSettings;
+  /**
+   * Punti per permanenza in chat (Step 4.4, decisioni W-1…W-6): accredito al messaggio successivo
+   * dello stesso utente, senza timer (D-39). Mai moltiplicati, mai XP; tetti propri, indipendenti
+   * dal `dailyCap` della chat.
+   */
+  presence: PresenceSettings;
   levels: { base: number; exponent: number; max: number };
   games: {
     /** Interruttore generale dei giochi (spento per impostazione predefinita, D-40). */
@@ -76,6 +82,31 @@ export interface MultiplierSettings {
   windows: MultiplierWindow[];
 }
 
+export interface PresenceSettings {
+  enabled: boolean;
+  /** Oltre questo scarto tra due messaggi (minuti) il tempo non conta. */
+  idleMin: number;
+  /** Durata di un blocco (minuti): fissa in questa versione. */
+  blockMin: number;
+  pointsPerBlock: number;
+  /** Punti massimi di permanenza per utente in una live. */
+  liveCap: number;
+  /** Punti massimi di permanenza per utente al giorno (giorno locale del server). */
+  dailyCap: number;
+}
+
+export const PRESENCE_LIMITS = {
+  minIdleMin: 1,
+  maxIdleMin: 30,
+  blockMin: 5,
+  minPointsPerBlock: 1,
+  maxPointsPerBlock: 100,
+  minCap: 1,
+  maxCap: 100_000,
+  /** Durata massima di una sessione: dall'inizio della live (Twitch) o dal primo messaggio dell'utente (YouTube). */
+  maxSessionMs: 12 * 3_600_000,
+} as const;
+
 export const DEFAULT_COMMUNITY_SETTINGS: CommunitySettings = {
   currencyName: 'punti',
   earning: {
@@ -94,6 +125,7 @@ export const DEFAULT_COMMUNITY_SETTINGS: CommunitySettings = {
     countTestEvents: false,
   },
   multipliers: { enabled: false, maxMultiplier: 3, roles: {}, windows: [] },
+  presence: { enabled: false, idleMin: 10, blockMin: 5, pointsPerBlock: 1, liveCap: 60, dailyCap: 120 },
   levels: { base: 100, exponent: 1.5, max: 100 },
   games: { enabled: false, dice: true, roulette: true, minBet: 10, maxBet: 500, cooldownSec: 30, dailyLossCap: 2000 },
 };

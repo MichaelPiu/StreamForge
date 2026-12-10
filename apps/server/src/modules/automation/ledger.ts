@@ -93,7 +93,7 @@ export interface LedgerQuery {
   limit?: number;
 }
 
-export const LEDGER_KINDS = ['opening', 'earn', 'spend', 'command', 'admin', 'refund', 'reversal', 'game', 'transfer', 'reset', 'reward', 'automation'] as const;
+export const LEDGER_KINDS = ['opening', 'earn', 'spend', 'command', 'admin', 'refund', 'reversal', 'game', 'transfer', 'reset', 'reward', 'automation', 'watch'] as const;
 export type LedgerKind = (typeof LEDGER_KINDS)[number];
 export type Currency = 'points' | 'xp';
 

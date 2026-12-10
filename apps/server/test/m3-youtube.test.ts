@@ -82,6 +82,9 @@ describe('YouTube: traduzione dei messaggi', () => {
     expect(mapChatItem(text('m1', 'ciao', { mod: true, member: true }))).toMatchObject({ type: 'chat_message', sourceId: 'yt:m1', user: { id: CH, login: CH.toLowerCase(), displayName: 'Spettatore' }, message: 'ciao', data: { messageId: 'm1', roles: ['moderator', 'subscriber'], channelId: CH } });
     expect(mapChatItem({ id: 's1', snippet: { type: 'superChatEvent', superChatDetails: { amountMicros: '5000000', currency: 'EUR', userComment: 'grazie' } }, authorDetails: { channelId: CH, displayName: 'X' } })).toMatchObject({ type: 'superchat', amount: { value: 5, currency: 'EUR' }, message: 'grazie' });
     expect(mapChatItem({ id: 'x', snippet: { type: 'pollEvent' }, authorDetails: { channelId: CH } })).toBeNull();
+    // Step 4.4.2: la chat letta dal connettore diventa la sessione della permanenza; senza id nessun campo.
+    expect(mapChatItem(text('m2', 'ciao'), 'chat-9')!.data).toMatchObject({ liveChatId: 'chat-9' });
+    expect(mapChatItem(text('m3', 'ciao'))!.data).not.toHaveProperty('liveChatId');
   });
 
   it('giorno di quota secondo l’ora del Pacifico', () => {
@@ -158,7 +161,7 @@ describe('modulo YouTube (server Google simulato)', () => {
     await yt().poll();
     const events = (await call<StreamEvent[]>(s.base, sess, 'GET', '/api/v1/events?limit=50')).body.filter((e) => e.platform === 'youtube');
     expect(events.map((e) => e.message)).toEqual(['ciao a tutti']);
-    expect(events[0]).toMatchObject({ type: 'chat_message', user: { login: CH.toLowerCase() }, data: { roles: ['moderator'], messageId: 'new1' } });
+    expect(events[0]).toMatchObject({ type: 'chat_message', user: { login: CH.toLowerCase() }, data: { roles: ['moderator'], messageId: 'new1', liveChatId: 'chat-1' } });
     const pageReqs = g.requests.filter((r) => r.path.startsWith('/yt/liveChat/messages?'));
     expect(pageReqs.at(-1)!.path).toContain('pageToken=p1');
   });

@@ -129,7 +129,55 @@ export const COMMUNITY_MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    // Step 4.4.2: punti per permanenza. Solo tabelle nuove: profili e registro dei punti non cambiano.
+    id: 'community/0002_presence',
+    sql: `
+      -- Live in corso per le piattaforme con eventi di inizio e fine (Twitch).
+      CREATE TABLE community_live (
+        platform   TEXT PRIMARY KEY,
+        session    TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at   INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      -- Presenza per utente "piattaforma:login": ultima attività valida, tempo non ancora
+      -- accreditato e punti di permanenza nella live e nel giorno (tetti senza query sul registro).
+      CREATE TABLE community_presence (
+        user           TEXT PRIMARY KEY COLLATE NOCASE,
+        session        TEXT NOT NULL,
+        first_at       INTEGER NOT NULL,
+        anchor_at      INTEGER NOT NULL,
+        carry_ms       INTEGER NOT NULL DEFAULT 0 CHECK (carry_ms >= 0),
+        session_points INTEGER NOT NULL DEFAULT 0,
+        day            TEXT NOT NULL,
+        day_points     INTEGER NOT NULL DEFAULT 0,
+        updated_at     INTEGER NOT NULL
+      );
+      CREATE INDEX community_presence_updated ON community_presence(updated_at);
+    `,
+  },
 ];
+
+export interface LiveRow {
+  platform: string;
+  session: string;
+  started_at: number;
+  ended_at: number | null;
+  updated_at: number;
+}
+
+export interface PresenceRow {
+  user: string;
+  session: string;
+  first_at: number;
+  anchor_at: number;
+  carry_ms: number;
+  session_points: number;
+  day: string;
+  day_points: number;
+  updated_at: number;
+}
 
 export interface ProfileRow {
   user: string;
@@ -193,6 +241,7 @@ export class CommunityStore {
       earning: { ...d.earning, ...(s.earning ?? {}), bonuses: { ...d.earning.bonuses, ...(s.earning?.bonuses ?? {}) }, xpBonuses: { ...d.earning.xpBonuses, ...(s.earning?.xpBonuses ?? {}) } },
       levels: { ...d.levels, ...(s.levels ?? {}) },
       games: { ...d.games, ...(s.games ?? {}) },
+      presence: { ...d.presence, ...(s.presence ?? {}), blockMin: d.presence.blockMin },
     };
   }
   saveSettings(s: CommunitySettings): void {
@@ -248,6 +297,30 @@ export class CommunityStore {
   }
   pruneSeen(before: number): number {
     return this.db.run('DELETE FROM community_seen WHERE at < ?', [before]).changes;
+  }
+
+  // --- Permanenza (Step 4.4.2) -----------------------------------------------------
+  live(platform: string): LiveRow | undefined {
+    return this.db.get<LiveRow>('SELECT * FROM community_live WHERE platform = ?', [platform]);
+  }
+  /** Nuova live: sostituisce (e così chiude) la precedente. */
+  startLive(platform: string, session: string, startedAt: number, now: number): void {
+    this.db.run('INSERT INTO community_live (platform, session, started_at, ended_at, updated_at) VALUES (?, ?, ?, NULL, ?) ON CONFLICT(platform) DO UPDATE SET session = excluded.session, started_at = excluded.started_at, ended_at = NULL, updated_at = excluded.updated_at', [platform, session, startedAt, now]);
+  }
+  endLive(platform: string, endedAt: number, now: number): void {
+    this.db.run('UPDATE community_live SET ended_at = ?, updated_at = ? WHERE platform = ? AND ended_at IS NULL AND started_at <= ?', [endedAt, now, platform, endedAt]);
+  }
+  presence(user: string): PresenceRow | undefined {
+    return this.db.get<PresenceRow>('SELECT * FROM community_presence WHERE user = ?', [user]);
+  }
+  savePresence(r: PresenceRow): void {
+    this.db.run(
+      'INSERT INTO community_presence (user, session, first_at, anchor_at, carry_ms, session_points, day, day_points, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user) DO UPDATE SET session = excluded.session, first_at = excluded.first_at, anchor_at = excluded.anchor_at, carry_ms = excluded.carry_ms, session_points = excluded.session_points, day = excluded.day, day_points = excluded.day_points, updated_at = excluded.updated_at',
+      [r.user, r.session, r.first_at, r.anchor_at, r.carry_ms, r.session_points, r.day, r.day_points, r.updated_at],
+    );
+  }
+  prunePresence(before: number): number {
+    return this.db.run('DELETE FROM community_presence WHERE updated_at < ?', [before]).changes;
   }
 
   // --- Badge -------------------------------------------------------------------

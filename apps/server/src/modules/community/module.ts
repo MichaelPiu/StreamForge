@@ -5,6 +5,7 @@ import {
   COMMUNITY_LIMITS,
   DEFAULT_COMMUNITY_SETTINGS,
   MULTIPLIER_LIMITS,
+  PRESENCE_LIMITS,
   MULTIPLIER_ROLES,
   MULTIPLIER_SOURCES,
   QUEST_METRICS,
@@ -12,6 +13,7 @@ import {
   type CommunitySettings,
   type MultiplierSettings,
   type MultiplierWindow,
+  type PresenceSettings,
   type QuestDef,
   type ShopItem,
 } from '@streamforge/shared';
@@ -101,6 +103,23 @@ export function cleanMultipliers(v: unknown, cur: MultiplierSettings): Multiplie
   };
 }
 
+/**
+ * Permanenza (Step 4.4.2): campi mancanti o non validi restano quelli correnti; i numeri vengono
+ * ricondotti agli intervalli approvati. `blockMin` è fisso.
+ */
+export function cleanPresence(v: unknown, cur: PresenceSettings): PresenceSettings {
+  const o = isObj(v) ? v : {};
+  const L = PRESENCE_LIMITS;
+  return {
+    enabled: typeof o.enabled === 'boolean' ? o.enabled : cur.enabled,
+    idleMin: int(o.idleMin, cur.idleMin, L.minIdleMin, L.maxIdleMin),
+    blockMin: L.blockMin,
+    pointsPerBlock: int(o.pointsPerBlock, cur.pointsPerBlock, L.minPointsPerBlock, L.maxPointsPerBlock),
+    liveCap: int(o.liveCap, cur.liveCap, L.minCap, L.maxCap),
+    dailyCap: int(o.dailyCap, cur.dailyCap, L.minCap, L.maxCap),
+  };
+}
+
 export function cleanSettings(b: unknown, cur: CommunitySettings): CommunitySettings {
   const o = isObj(b) ? b : {};
   const e = isObj(o.earning) ? o.earning : {};
@@ -137,6 +156,7 @@ export function cleanSettings(b: unknown, cur: CommunitySettings): CommunitySett
       countTestEvents: typeof e.countTestEvents === 'boolean' ? e.countTestEvents : c.countTestEvents,
     },
     multipliers: cleanMultipliers(o.multipliers, cur.multipliers ?? DEFAULT_COMMUNITY_SETTINGS.multipliers),
+    presence: cleanPresence(o.presence, cur.presence ?? DEFAULT_COMMUNITY_SETTINGS.presence),
     levels: { base: int(l.base, cur.levels.base, 1, 1_000_000), exponent: num(l.exponent, cur.levels.exponent, 1, 4), max: int(l.max, cur.levels.max, 2, 1000) },
     games,
   };
@@ -342,7 +362,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       app.put('/api/v1/community/settings', { preHandler: guards.mutate, schema: { body: Type.Unknown() } }, async (req) => {
         const s = cleanSettings(req.body, service.settings());
         store.saveSettings(s);
-        audit(req, 'community.settings_changed', null, { games: s.games.enabled, earning: s.earning.enabled, multipliers: s.multipliers.enabled });
+        audit(req, 'community.settings_changed', null, { games: s.games.enabled, earning: s.earning.enabled, multipliers: s.multipliers.enabled, presence: s.presence.enabled });
         ports.notify('settings');
         return s;
       });

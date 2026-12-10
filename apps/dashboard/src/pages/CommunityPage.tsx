@@ -67,7 +67,7 @@ interface LedgerEntry {
 }
 
 const METRIC_LABEL: Record<string, string> = { messages: 'Messaggi', xp: 'XP', level: 'Livello', earned: 'Punti guadagnati', streak: 'Giorni consecutivi', quests: 'Quest completate', giveaways_won: 'Giveaway vinti', purchases: 'Riscatti', sounds: 'Suoni riprodotti', votes: 'Voti', commands: 'Comandi usati', giveaways: 'Giveaway' };
-const KIND_LABEL: Record<string, string> = { opening: 'apertura', earn: 'chat', reward: 'premio', spend: 'spesa', command: 'comando', admin: 'manuale', refund: 'rimborso', reversal: 'storno', game: 'gioco', transfer: 'trasferimento', reset: 'azzeramento', automation: 'automazione' };
+const KIND_LABEL: Record<string, string> = { opening: 'apertura', earn: 'chat', reward: 'premio', spend: 'spesa', command: 'comando', admin: 'manuale', refund: 'rimborso', reversal: 'storno', game: 'gioco', transfer: 'trasferimento', reset: 'azzeramento', automation: 'automazione', watch: 'permanenza' };
 const when = (t: number) => new Date(t).toLocaleString();
 
 function useCan() {
