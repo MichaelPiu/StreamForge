@@ -35,6 +35,7 @@
       "Controllers": ["Keypad"],
       "DisableAutomaticStates": true,
       "UserTitleEnabled": false,
+      "PropertyInspectorPath": "ui/inspector.html",
       "States": [
         {
           "Image": "imgs/actions/status-key"
@@ -49,6 +50,7 @@
       "Controllers": ["Keypad"],
       "DisableAutomaticStates": true,
       "UserTitleEnabled": false,
+      "PropertyInspectorPath": "ui/inspector.html",
       "States": [
         {
           "Image": "imgs/actions/obs-scene-key"
@@ -63,6 +65,7 @@
       "Controllers": ["Keypad"],
       "DisableAutomaticStates": true,
       "UserTitleEnabled": false,
+      "PropertyInspectorPath": "ui/inspector.html",
       "States": [
         {
           "Image": "imgs/actions/obs-output-key"
@@ -77,6 +80,7 @@
       "Controllers": ["Keypad"],
       "DisableAutomaticStates": true,
       "UserTitleEnabled": false,
+      "PropertyInspectorPath": "ui/inspector.html",
       "States": [
         {
           "Image": "imgs/actions/obs-mute-key"
@@ -91,6 +95,7 @@
       "Controllers": ["Keypad"],
       "DisableAutomaticStates": true,
       "UserTitleEnabled": false,
+      "PropertyInspectorPath": "ui/inspector.html",
       "States": [
         {
           "Image": "imgs/actions/run-action-key"

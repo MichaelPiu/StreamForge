@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ws://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>StreamForge</title>
+  <link rel="stylesheet" href="inspector.css">
+</head>
+<body>
+  <header class="sf-header">
+    <h1 id="sf-action-title">StreamForge</h1>
+    <p id="sf-socket" class="sf-muted" role="status">Connessione a Stream Deck…</p>
+  </header>
+
+  <p id="sf-general-notice" class="sf-notice" role="alert" hidden></p>
+
+  <section class="sf-section" aria-labelledby="sf-server-heading">
+    <h2 id="sf-server-heading">Server StreamForge</h2>
+
+    <dl class="sf-status">
+      <dt>Stato</dt><dd id="sf-st-connection">In attesa…</dd>
+      <dt>Chiave</dt><dd id="sf-st-key">—</dd>
+      <dt>Server</dt><dd id="sf-st-server">—</dd>
+      <dt>OBS</dt><dd id="sf-st-obs">—</dd>
+      <dt>Ultimo errore</dt><dd id="sf-st-error">—</dd>
+    </dl>
+    <div class="sf-row">
+      <button type="button" id="sf-refresh">Aggiorna stato</button>
+    </div>
+
+    <form id="sf-config" class="sf-form" autocomplete="off" novalidate>
+      <label class="sf-field" for="sf-base-url">
+        <span>URL server</span>
+        <input type="text" id="sf-base-url" inputmode="url" spellcheck="false" autocapitalize="off" placeholder="https://streamforge.local:3000">
+      </label>
+      <p class="sf-error" id="sf-err-baseUrl" hidden></p>
+
+      <label class="sf-check" for="sf-insecure-lan">
+        <input type="checkbox" id="sf-insecure-lan">
+        <span>Consenti HTTP su rete locale (non cifrato)</span>
+      </label>
+      <p class="sf-error" id="sf-err-allowInsecureLan" hidden></p>
+
+      <label class="sf-field" for="sf-api-key">
+        <span>Chiave API</span>
+        <input type="password" id="sf-api-key" autocomplete="new-password" spellcheck="false" autocapitalize="off" placeholder="Lascia vuoto per mantenere la chiave attuale">
+      </label>
+      <p class="sf-error" id="sf-err-apiKey" hidden></p>
+      <p class="sf-hint">La chiave viene inviata solo al plugin e conservata nel portachiavi di sistema; non viene mai mostrata.</p>
+
+      <div class="sf-row">
+        <button type="submit" id="sf-save-config">Salva configurazione</button>
+        <button type="button" id="sf-clear-credentials" class="sf-danger">Rimuovi credenziali</button>
+      </div>
+      <p id="sf-config-notice" class="sf-notice" role="status" hidden></p>
+    </form>
+  </section>
+
+  <section class="sf-section" aria-labelledby="sf-action-heading">
+    <h2 id="sf-action-heading">Impostazioni del tasto</h2>
+
+    <div id="sf-stored-invalid" class="sf-notice sf-notice-error" role="alert" hidden></div>
+
+    <div id="sf-fields-obs-scene" class="sf-group" hidden>
+      <label class="sf-field" for="sf-scene-name">
+        <span>Scena OBS</span>
+        <input type="text" id="sf-scene-name" list="sf-scene-list" spellcheck="false">
+      </label>
+      <datalist id="sf-scene-list"></datalist>
+      <p class="sf-error" id="sf-err-sceneName" hidden></p>
+      <p class="sf-hint" id="sf-scene-hint"></p>
+    </div>
+
+    <div id="sf-fields-obs-output" class="sf-group" hidden>
+      <label class="sf-field" for="sf-target">
+        <span>Uscita</span>
+        <select id="sf-target"></select>
+      </label>
+      <p class="sf-error" id="sf-err-target" hidden></p>
+      <label class="sf-field" for="sf-output-action">
+        <span>Operazione</span>
+        <select id="sf-output-action"></select>
+      </label>
+      <p class="sf-error" id="sf-err-action" hidden></p>
+    </div>
+
+    <div id="sf-fields-obs-mute" class="sf-group" hidden>
+      <label class="sf-field" for="sf-input-name">
+        <span>Sorgente audio OBS</span>
+        <input type="text" id="sf-input-name" spellcheck="false">
+      </label>
+      <p class="sf-error" id="sf-err-inputName" hidden></p>
+      <p class="sf-hint">Scrivi il nome esatto della sorgente audio come appare in OBS.</p>
+      <label class="sf-field" for="sf-mode">
+        <span>Modalità</span>
+        <select id="sf-mode"></select>
+      </label>
+      <p class="sf-error" id="sf-err-mode" hidden></p>
+    </div>
+
+    <div id="sf-fields-run-action" class="sf-group" hidden>
+      <label class="sf-field" for="sf-action-id">
+        <span>ID azione</span>
+        <input type="text" id="sf-action-id" list="sf-action-list" spellcheck="false">
+      </label>
+      <datalist id="sf-action-list"></datalist>
+      <p class="sf-error" id="sf-err-actionId" hidden></p>
+      <p class="sf-hint" id="sf-action-hint"></p>
+
+      <fieldset class="sf-args">
+        <legend>Argomenti</legend>
+        <div id="sf-arg-rows"></div>
+        <p class="sf-error" id="sf-err-argRows" hidden></p>
+        <button type="button" id="sf-add-arg">Aggiungi argomento</button>
+      </fieldset>
+    </div>
+
+    <div id="sf-fields-label" class="sf-group" hidden>
+      <label class="sf-field" for="sf-label">
+        <span>Etichetta</span>
+        <input type="text" id="sf-label" spellcheck="false">
+      </label>
+      <p class="sf-error" id="sf-err-label" hidden></p>
+      <p class="sf-hint">Massimo 16 caratteri. Lascia vuoto per l'etichetta predefinita.</p>
+    </div>
+
+    <p id="sf-save-state" class="sf-muted" role="status"></p>
+  </section>
+
+  <script src="inspector-core.js"></script>
+  <script src="inspector-controller.js"></script>
+  <script src="inspector.js"></script>
+</body>
+</html>
