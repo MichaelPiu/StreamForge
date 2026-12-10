@@ -76,10 +76,10 @@ soundboard.play (sub-action, dashboard button, web soundboard)
 
 ### 3.3 Points ledger (core, migration `automation/0005_points_ledger`)
 
-- `points_ledger` is **append-only**: `id`, `user` (`platform:login`), `currency` (`points` or `xp`), `delta` (≠ 0), `balance_after`, `kind` (`opening`, `earn`, `spend`, `admin`, `refund`, `reversal`, `game`, `transfer`, `reset`, `command`), `reason`, `idem_key` **UNIQUE**, `ref`, `actor`, `reverses`, `created_at`.
+- `points_ledger` is **append-only**: `id`, `user` (`platform:login`), `currency` (`points` or `xp`), `delta` (≠ 0), `balance_after`, `kind` (`opening`, `earn`, `spend`, `command`, `admin`, `refund`, `reversal`, `game`, `transfer`, `reset`, `reward`, `automation`, `watch`; the list is `LEDGER_KINDS` in `ledger.ts`, and `watch` was added by Platform Completion Step 4.4.2 without a schema change), `reason`, `idem_key` **UNIQUE**, `ref`, `actor`, `reverses`, `created_at`.
 - The balance stays in `automation_points`. It is updated **in the same SQLite transaction** as the ledger row, so the 0.2.0 sub-actions, the command cost and the overlay leaderboard keep working unchanged.
 - **Opening entries:** the migration writes one `opening` row per existing balance. From then on `SUM(delta) = balance` for every user. `GET /api/v1/automation/points/verify` checks it.
-- **No double award:** every automatic credit or debit carries an idempotency key, for example `earn:<eventId>:<rule>` or `cmd:<eventId>:<commandId>`. A second insert with the same key changes nothing and returns the first result. This also fixes the double command charge found in §2.
+- **No double award:** every automatic credit or debit carries an idempotency key, for example `earn:<eventId>:<rule>`, `cmd:<eventId>:<commandId>` or `watch:<eventId>`. A second insert with the same key changes nothing and returns the first result. This also fixes the double command charge found in §2.
 - **Atomicity:** `better-sqlite3` is synchronous and every operation is one transaction (`BEGIN IMMEDIATE`). Concurrent requests serialise on the database, so a balance can never go below zero when `requireBalance` is set.
 - **Corrections:** rows are never edited or deleted. A correction is a `reversal` row that points at the original (`reverses`). Each row can be reversed only once (partial unique index). Every correction is audited with actor and reason.
 - **Reset:** "reset points" writes one `reset` row per user instead of deleting.
@@ -97,6 +97,31 @@ soundboard.play (sub-action, dashboard button, web soundboard)
 - Optional fixed bonuses for follow, sub, raid and reward redemption.
   - **There is no bonus proportional to money (bits, donations). The donation bonus is 0 by default.** Points must not become a way to buy chips.
 - All values are set by the admin. Test events (`test`) earn nothing unless the owner enables it for tests.
+
+**Watch-time points** (Platform Completion, Step 4.4.2; settings section `presence`):
+- **Off by default** (`presence.enabled: false`). Settings saved before this step get the defaults; the other settings sections are unchanged.
+- **Who earns:** only viewers who are active in chat. A user's time between two of their own valid messages counts, if the gap is at most `idleMin` minutes (default 10, range 1–30).
+- **Lazy accrual:** nothing is credited while the user is silent. Points are credited when the user's **next** message arrives, in the same transaction as that message (`markSeen`, presence state, `watch` ledger row and balance). An error rolls everything back.
+  - Times come from the event's `receivedAt`, never from processing time, so a redelivery gives the same result.
+  - The idempotency key is `watch:<eventId>`.
+  - Out-of-order or invalid timestamps credit nothing.
+- **Blocks:** time accrues in blocks of `blockMin` minutes (fixed at 5) worth `pointsPerBlock` points (default 1, range 1–100). The remainder carries over to the next message, also across an idle gap; it resets when the session changes.
+- **Filters:** the same as chat earning: blocked, bots, excluded users, platform, commands, repeats and `minLength`. `minIntervalSec` does **not** apply: it paces per-message points only.
+- **Sessions:**
+  - **Twitch:** from `stream_online` (session key = the stream's `started_at`) to `stream_offline`, at most 12 hours. The live state is stored in `community_live` even while presence is off.
+  - **YouTube:** the `liveChatId` the connector is reading, carried on each chat message as `data.liveChatId` (no extra API call). At most 12 hours per user from their first valid message.
+  - Other platforms: no session, no credit.
+- **Caps:** `liveCap` per session (default 60) and `dailyCap` per local server day (default 120), both 1–100,000. They are separate from the chat `dailyCap`. The day is that of the crediting message; an interval spanning midnight is not split. Time over a cap is lost (no back-pay).
+- **Not multiplied, no XP:** watch-time credits ignore multipliers and never add XP. They do count as points earned (profile, `earned` quests and badges).
+- **No timers (D-39):** no tick, scheduler or polling is added. Presence rows idle for more than 30 days are pruned together with `community_seen`.
+- **Limits:**
+  - viewers who watch without writing earn nothing;
+  - Twitch depends on `stream_online`/`stream_offline`. If `stream_online` is lost, nothing accrues until the next live. If `stream_offline` is lost, chat after the live can be credited up to the 12-hour limit;
+  - YouTube chat events stored before Step 4.4.2 have no `liveChatId` and are never credited.
+- **Configuration:**
+  - The backend is in place: `GET /api/v1/community` returns `presence`, and `PUT /api/v1/community/settings` validates it (`community:write`, out-of-range values are clamped).
+  - The dashboard shows `watch` rows in the transaction history (label «permanenza», kind filter).
+  - The dashboard has **no** form for the `presence` settings yet. That is a later step.
 
 **XP and levels:**
 - The XP needed for each level comes from a configurable curve, `base * level^exponent`, from 1 to 100 levels.
@@ -197,6 +222,7 @@ soundboard.play (sub-action, dashboard button, web soundboard)
 |---|---|
 | `automation/0005_points_ledger` | `points_ledger` (+ opening rows from `automation_points`) |
 | `community/0001_init` | `community_settings`, `community_profiles`, `community_badges`, `community_user_badges`, `community_quests`, `community_quest_progress`, `community_shop_items`, `community_redemptions`, `community_giveaways`, `community_giveaway_entries`, `community_polls`, `community_poll_votes` |
+| `community/0002_presence` (Platform Completion, Step 4.4.2) | `community_live`, `community_presence` |
 | `soundboard/0001_init` | `soundboard_settings`, `soundboard_sounds`, `soundboard_users`, `soundboard_plays`, `soundboard_tokens` |
 
 - The migrations do not change or drop any existing table.

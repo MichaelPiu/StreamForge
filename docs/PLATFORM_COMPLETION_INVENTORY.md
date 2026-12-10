@@ -128,13 +128,34 @@ Questi punti vanno corretti in ogni caso, indipendentemente dalle nuove funzioni
   - giochi senza denaro con limite di perdita giornaliero;
   - giveaway e sondaggi;
   - le sub-action `community.*`.
+- **Fatto in fase 4** (aggiornamento 2026-12-11, commit locali non pubblicati):
+  - sotto-azioni `points.*` idempotenti anche tra i tentativi di un'automazione (`e46772c`);
+  - storico delle transazioni nella dashboard, con filtri e paginazione (`e8484b1`);
+  - moltiplicatori per ruolo (sub compreso) e per finestre temporali con sorgenti di evento: motore (`4579f8f`) e configurazione nella dashboard (`bdf8eae`);
+  - **punti per permanenza**, solo motore e API (`b820b9f`, Step 4.4.2). Dettagli in M4_ARCHITECTURE § 3.4.
+    - Cosa conta: la permanenza degli spettatori attivi in chat, cioè il tempo tra due loro messaggi validi.
+    - Accredito lazy al messaggio successivo dello stesso utente, nella stessa transazione, con chiave `watch:<eventId>`.
+    - Sessioni:
+      - Twitch: da `stream_online` a `stream_offline`, al massimo 12 ore;
+      - YouTube: per `liveChatId`, al massimo 12 ore per utente.
+    - Soglia di inattività `idleMin`: predefinita 10 minuti, da 1 a 30.
+    - Blocchi fissi di 5 minuti, da `pointsPerBlock` punti ciascuno; il resto passa al messaggio successivo.
+    - Tetti separati per live e per giorno (`liveCap` 60 e `dailyCap` 120 predefiniti), indipendenti dal tetto giornaliero della chat. Il tempo oltre il tetto è perso.
+    - **Disattivato per impostazione predefinita.**
+    - Nel registro compare come tipo `watch`.
+- **Limiti dei punti per permanenza:**
+  - chi guarda senza scrivere in chat non matura punti;
+  - su Twitch dipende dagli eventi `stream_online` e `stream_offline`:
+    - se `stream_online` si perde, nessun accredito fino alla live successiva;
+    - se `stream_offline` si perde, la chat dopo la live può essere accreditata fino al limite di 12 ore;
+  - su YouTube usa il `liveChatId` letto dal connettore. Gli eventi salvati prima dello Step 4.4.2 non lo hanno e non maturano punti;
+  - nessun timer, scheduler o polling aggiuntivo (D-39);
+  - nessun XP e nessun moltiplicatore sulla permanenza. I punti contano però come guadagnati per profilo, quest e badge.
 - **Da completare** (verifica punto per punto in fase 4):
+  - configurazione dei punti per permanenza nella dashboard. Oggi le impostazioni `presence` si leggono e si salvano solo tramite le API (`GET /api/v1/community`, `PUT /api/v1/community/settings`); la dashboard mostra già le righe `watch` nello storico, con il loro filtro;
   - inventario dell'utente, per gli oggetti posseduti e non consumati;
-  - moltiplicatori per ruolo, sub o evento, con finestre temporali;
-  - punti per permanenza dagli spettatori attivi in chat (da verificare cosa calcola già `earning`);
   - collegamento esplicito tra Channel Points e ricompense (oggi Channel Points vive nel modulo effects);
-  - widget per gli overlay (classifica, saldo, ultimo riscatto);
-  - storico delle transazioni nella dashboard con filtri.
+  - widget per gli overlay (classifica, saldo, ultimo riscatto).
 - **Fatto quando:**
   - un test di concorrenza (riscatti paralleli sullo stesso stock e saldo) non produce saldi negativi né doppie spese;
   - lo stesso evento consegnato due volte accredita una sola volta.
