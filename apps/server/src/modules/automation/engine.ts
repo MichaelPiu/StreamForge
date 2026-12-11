@@ -67,7 +67,8 @@ export interface RunCtx {
    * `counts` numera le esecuzioni di ciascun nodo, così cicli e macro ripetute restano operazioni distinte.
    *
    * Decisioni casuali ripetibili (vedi `decide`): attive solo se l'azione principale prevede nuovi
-   * tentativi (`maxAttempts > 1`) e fuori dal debugger, cioè quando `persist` non è null.
+   * tentativi (`maxAttempts > 1`) o è già un nuovo tentativo (`attempt > 1`), e fuori dal debugger,
+   * cioè quando `persist` non è null.
    * - `decisions`: registro dell'esecuzione (chiave del punto decisionale → valore), mai negli argomenti;
    * - `occ` / `busy`: occorrenze e occorrenze in corso per ogni punto del percorso dei nodi;
    * - `persist`: scrive l'intero registro nella riga dell'esecuzione in corso, true se la riga è stata aggiornata.
@@ -115,8 +116,13 @@ const frames = new AsyncLocalStorage<Frame>();
 const DECISION_KEY_RE = /^[A-Za-z0-9_-]{22}$/;
 const decisionKey = (path: string): string => createHash('sha256').update(path).digest('base64url').slice(0, 22);
 
-function isDecisionValue(v: unknown): v is DecisionValue {
-  if (typeof v === 'number') return Number.isSafeInteger(v);
+/**
+ * Valore ammesso nel registro. Un numero estratto è un intero finito di qualsiasi grandezza, anche oltre
+ * `Number.MAX_SAFE_INTEGER` (`core.random_number` non limita gli estremi): JSON e SQLite lo conservano
+ * identico. Mai NaN o ±Infinity. Indici e numero di opzioni restano interi sicuri non negativi.
+ */
+export function isDecisionValue(v: unknown): v is DecisionValue {
+  if (typeof v === 'number') return Number.isInteger(v);
   return Array.isArray(v) && v.length === 2 && Number.isSafeInteger(v[0]) && (v[0] as number) >= 0 && (Number.isSafeInteger(v[1]) || (typeof v[1] === 'string' && v[1].length <= 40));
 }
 
@@ -137,7 +143,7 @@ export function parseDecisions(raw: unknown): Map<string, DecisionValue> | null 
 /**
  * Decisione non deterministica ripetibile tra i tentativi della stessa esecuzione.
  * `at`: il nodo che decide (la chiamata deve avvenire nel suo gestore), null per la scelta casuale
- * al livello principale dell'azione. Senza persistenza (`maxAttempts` 1, debugger) calcola e basta.
+ * al livello principale dell'azione. Senza persistenza (esecuzione con `maxAttempts` 1, debugger) calcola e basta.
  * Con persistenza: una decisione già registrata viene riusata se `valid` la accetta, altrimenti errore
  * senza nuova estrazione; una nuova decisione viene scritta nella riga dell'esecuzione **prima** di
  * restituirla, e se la scrittura non riesce il nodo fallisce senza eseguire nulla che ne dipenda.
@@ -168,6 +174,8 @@ export function decide<T extends DecisionValue>(ctx: RunCtx, at: SubActionNode |
   if (!record) return compute();
   if (idem.decisions.size >= MAX_DECISIONS) throw new Error(`Limite di ${MAX_DECISIONS} decisioni casuali per esecuzione raggiunto: nodo non eseguito`);
   const value = compute();
+  // Un valore che il registro non può conservare (NaN, ±Infinity) non viene usato: nodo non eseguito.
+  if (!isDecisionValue(value)) throw new Error('Decisione casuale non registrabile (valore non finito): nodo non eseguito');
   const next: Record<string, DecisionValue> = Object.fromEntries(idem.decisions);
   next[key] = value;
   let saved: boolean;
@@ -853,8 +861,9 @@ export class AutomationEngine {
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
     const runKey = rawArgs[RUN_KEY_ARG];
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
-    // Decisioni casuali ripetibili solo se un nuovo tentativo è possibile; mai nel debugger.
-    if (!debug && action.maxAttempts > 1) ctx.idem.persist = (json) => this.store.saveDecisions(runId, json);
+    // Decisioni casuali ripetibili solo se un nuovo tentativo è possibile; mai nel debugger. Un nuovo
+    // tentativo già creato (attempt > 1) usa sempre il registro, anche se intanto maxAttempts è sceso a 1.
+    if (!debug && (action.maxAttempts > 1 || attempt > 1)) ctx.idem.persist = (json) => this.store.saveDecisions(runId, json);
     let brokenDecisions = false;
     if (debug) {
       ctx.beforeNode = debug.beforeNode;

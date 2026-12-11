@@ -584,6 +584,7 @@ Prova and Debug in the editor must not cause effects by accident during a test.
 - **Problema (B-1, I-1):** un nuovo tentativo o la ripresa dopo un riavvio rifacevano le scelte casuali. Un ramo diverso usava una chiave diversa, quindi l'effetto veniva eseguito due volte; un importo estratto di nuovo causava un falso conflitto.
 - **Scelta:** registro delle decisioni per esecuzione (`RunCtx.idem.decisions`), passato ai nuovi tentativi nell'argomento riservato `__decisions`, come `__runKey`.
   - Attivo solo con `maxAttempts > 1` e fuori dal debugger.
+  - Un nuovo tentativo già creato (`attempt > 1`) usa sempre il registro, anche se intanto `maxAttempts` è sceso a 1 (correzione R-2).
   - Con `maxAttempts` 1 non si scrive nulla e il comportamento non cambia.
 - **Chiave del punto decisionale:** hash del percorso `<azione>:<nodo>#<occorrenza>` dalla radice. Le occorrenze si contano per genitore. Il percorso distingue:
   - iterazioni dei cicli;
@@ -594,6 +595,7 @@ Prova and Debug in the editor must not cause effects by accident during a test.
   - L'ordine di arrivo nel tempo non entra nella chiave.
 - **Persistenza:** prima di eseguire ciò che dipende dalla decisione, l'intero registro viene scritto nella riga dell'esecuzione `running` con `json_set(args, '$.__decisions', …)`, in un'unica istruzione.
   - Se la riga non viene aggiornata o la scrittura fallisce, il nodo fallisce senza effetti; il registro in memoria si aggiorna solo dopo la scrittura.
+- **Valori:** un numero estratto è un intero finito di qualsiasi grandezza, anche oltre `Number.MAX_SAFE_INTEGER`: JSON e SQLite lo conservano identico (correzione R-1). NaN e ±Infinity non entrano nel registro: il nodo fallisce senza usarli.
 - **Errori senza nuova estrazione:**
   - decisione registrata non più valida, per esempio un'azione modificata tra i tentativi;
   - registro illeggibile;
