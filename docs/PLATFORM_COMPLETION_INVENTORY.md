@@ -210,15 +210,22 @@ Questi punti vanno corretti in ogni caso, indipendentemente dalle nuove funzioni
 
 ### 2.8 Fase 8 — Dashboard: 🟡
 
-- **Esistono 23 pagine.** Mancano:
-  - Desktop Bridge (dispositivi, permessi, allowlist, audit);
-  - Stream Deck;
-  - MIDI (mapping);
-  - Voice (comandi);
-  - inventario e moltiplicatori della loyalty;
-  - StreamElements, Streamlabs e Discord nella pagina Integrazioni;
-  - editor degli script.
-- **Da sistemare:** la pagina «Plugin» contiene oggi solo le chiavi API. Il nome va corretto oppure la pagina va separata.
+- **Esistono 23 pagine** (aggiornamento 2026-12-11, verificato su `App.tsx` e sulle pagine).
+- **Già disponibili** dopo l'inventario iniziale:
+  - Desktop Bridge: dispositivi, abbinamento, permessi granulari, allowlist delle applicazioni, revoca e audit, nella pagina «Desktop Bridge» (`1aef015`);
+  - editor degli script per la sub-action di script, con controllo del codice, nei moduli delle azioni (`3296e29`);
+  - loyalty, nella pagina «Community»:
+    - configurazione dei moltiplicatori (`bdf8eae`);
+    - storico delle transazioni con filtri e paginazione (`e8484b1`), compreso il tipo «permanenza».
+- **Da implementare nella pagina Community:**
+  - configurazione dei punti per permanenza: oggi esistono solo il motore e l'API (`b820b9f`), non il modulo nella dashboard;
+  - inventario degli oggetti dell'utente: assente sia nel server sia nella dashboard.
+- **Pagine o sezioni dedicate ancora mancanti:**
+  - Stream Deck: le chiavi si creano nella pagina «Plugin e API»; non c'è una pagina dedicata;
+  - MIDI (mapping): la pagina Desktop Bridge ha solo il Bridge nel browser con MIDI in ingresso e in uscita, senza mapping;
+  - Voice (comandi): la pagina Desktop Bridge ha solo il riconoscimento e la sintesi vocale del browser, senza gestione dei comandi;
+  - StreamElements, Streamlabs e Discord nella pagina Integrazioni: Streamlabs e StreamElements sono indicati come «in programma», Discord non compare.
+- **Da sistemare:** la pagina «Plugin e API» contiene solo le chiavi API e i webhook in entrata, nessun plugin di terze parti. Il nome va corretto oppure la pagina va separata.
 
 ### 2.9 Debito tecnico e duplicazioni rilevati
 
