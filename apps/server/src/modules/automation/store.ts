@@ -207,6 +207,14 @@ const now = () => Date.now();
 export const clampPriority = (p: unknown): number => (typeof p === 'number' && Number.isFinite(p) ? Math.min(Math.max(Math.round(p), 0), 100) : DEFAULT_ACTION_PRIORITY);
 const iso = () => new Date().toISOString();
 
+/** Argomenti di un'esecuzione per le API: il registro delle decisioni casuali resta interno. */
+function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
+  if (!('__decisions' in a)) return a;
+  const out = { ...a };
+  delete out.__decisions;
+  return out;
+}
+
 type RunRow = { id: string; action_id: string; action_name: string; queue_id: string; status: RunStatus; attempt: number; source: string; queued_at: number; started_at: number | null; finished_at: number | null; error: string | null; steps: number; args: string; log: string; priority: number; trace: string | null };
 const RUN_COLS = 'id, action_id, action_name, queue_id, status, attempt, source, queued_at, started_at, finished_at, error, steps, args, log, priority';
 
@@ -409,6 +417,14 @@ export class AutomationStore {
       id,
     ]);
   }
+  /**
+   * Scrive l'intero registro delle decisioni casuali nella riga di un'esecuzione in corso, senza
+   * toccare gli altri argomenti (`json_set` su `$.__decisions`, una sola istruzione atomica).
+   * true solo se la riga esiste ed è ancora "running": altrimenti nulla è stato scritto.
+   */
+  saveDecisions(id: string, json: string): boolean {
+    return this.db.run("UPDATE automation_runs SET args = json_set(args, '$.__decisions', json(?)) WHERE id = ? AND status = 'running'", [json, id]).changes === 1;
+  }
   pendingCount(queueId: string): number {
     return this.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM automation_runs WHERE queue_id = ? AND status = 'queued'", [queueId])?.n ?? 0;
   }
@@ -463,7 +479,7 @@ export class AutomationStore {
       error: r.error,
       steps: r.steps,
       priority: r.priority,
-      args: JSON.parse(r.args) as Record<string, unknown>,
+      args: publicArgs(JSON.parse(r.args) as Record<string, unknown>),
       log: JSON.parse(r.log) as string[],
       trace: r.trace ? decodeTrace(r.trace) : [],
     };

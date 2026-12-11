@@ -285,6 +285,10 @@ export interface GameResult {
   win: boolean;
   payout: number;
   balance: number;
+  /** Nuovo tentativo di una giocata già registrata: esito ricostruito dal registro, nessun nuovo lancio. */
+  duplicate?: boolean;
+  /** La chiave è già registrata con dati diversi: nessun effetto. */
+  conflict?: boolean;
 }
 
 /** Colori della roulette europea (0 verde). */

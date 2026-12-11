@@ -6,6 +6,8 @@ import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
 import { currentOrigin, readOrigin, stripReserved, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 
 /**
  * Motore di automazione (Trigger Registry → Queue Manager → Action Executor).
@@ -63,18 +65,130 @@ export interface RunCtx {
    * Idempotenza delle sotto-azioni con effetti sul registro dei punti (condivisa con macro e azioni in linea).
    * `runKey` è l'id del primo tentativo e resta uguale nei nuovi tentativi e nella ripresa dopo un riavvio;
    * `counts` numera le esecuzioni di ciascun nodo, così cicli e macro ripetute restano operazioni distinte.
+   *
+   * Decisioni casuali ripetibili (vedi `decide`): attive solo se l'azione principale prevede nuovi
+   * tentativi (`maxAttempts > 1`) e fuori dal debugger, cioè quando `persist` non è null.
+   * - `decisions`: registro dell'esecuzione (chiave del punto decisionale → valore), mai negli argomenti;
+   * - `occ` / `busy`: occorrenze e occorrenze in corso per ogni punto del percorso dei nodi;
+   * - `persist`: scrive l'intero registro nella riga dell'esecuzione in corso, true se la riga è stata aggiornata.
    */
-  idem: { runKey: string; counts: Map<string, number> };
+  idem: {
+    runKey: string;
+    counts: Map<string, number>;
+    decisions: Map<string, DecisionValue>;
+    occ: Map<string, number>;
+    busy: Map<string, number>;
+    persist: ((json: string) => boolean) | null;
+  };
 }
 
 /** Argomento riservato che porta l'id del primo tentativo nei nuovi tentativi della stessa esecuzione. */
 export const RUN_KEY_ARG = '__runKey';
+/** Argomento riservato con le decisioni casuali già prese, passato solo ai nuovi tentativi e alla ripresa. */
+export const DECISIONS_ARG = '__decisions';
+/** Decisioni casuali registrabili in una sola esecuzione: oltre, il nodo fallisce prima di partire. */
+export const MAX_DECISIONS = 500;
+/** Numero estratto, oppure [indice, numero di opzioni] o [indice, id del nodo scelto]. */
+export type DecisionValue = number | [number, number] | [number, string];
 
-function withoutRunKey(args: Record<string, unknown>): Record<string, unknown> {
-  if (!(RUN_KEY_ARG in args)) return args;
+/** Toglie lo stato di un'esecuzione (chiave e decisioni) dagli argomenti di un'esecuzione nuova. */
+function withoutRunState(args: Record<string, unknown>): Record<string, unknown> {
+  if (!(RUN_KEY_ARG in args) && !(DECISIONS_ARG in args)) return args;
   const out = { ...args };
   delete out[RUN_KEY_ARG];
+  delete out[DECISIONS_ARG];
   return out;
+}
+
+/**
+ * Percorso del nodo in esecuzione, per identificare i punti decisionali in modo stabile tra i tentativi.
+ * Ogni passo è `<azione>:<nodo>#<occorrenza>`, dove l'occorrenza conta le esecuzioni dello stesso nodo
+ * sotto lo stesso genitore: distingue iterazioni dei cicli, chiamate della stessa macro da nodi diversi
+ * e rami paralleli (nodi diversi, quindi percorsi diversi). Vive in AsyncLocalStorage perché i rami
+ * paralleli condividono lo stesso contesto. `ambiguous`: lo stesso nodo era già in corso sotto lo
+ * stesso genitore (id duplicati tra rami paralleli), l'ordine delle occorrenze non è garantito.
+ */
+type Frame = { path: string; ambiguous: boolean; node: SubActionNode | null };
+const ROOT_FRAME: Frame = { path: '', ambiguous: false, node: null };
+const frames = new AsyncLocalStorage<Frame>();
+
+const DECISION_KEY_RE = /^[A-Za-z0-9_-]{22}$/;
+const decisionKey = (path: string): string => createHash('sha256').update(path).digest('base64url').slice(0, 22);
+
+function isDecisionValue(v: unknown): v is DecisionValue {
+  if (typeof v === 'number') return Number.isSafeInteger(v);
+  return Array.isArray(v) && v.length === 2 && Number.isSafeInteger(v[0]) && (v[0] as number) >= 0 && (Number.isSafeInteger(v[1]) || (typeof v[1] === 'string' && v[1].length <= 40));
+}
+
+/** Registro `__decisions` di un nuovo tentativo; null se non è valido (mai scartato in silenzio). */
+export function parseDecisions(raw: unknown): Map<string, DecisionValue> | null {
+  const out = new Map<string, DecisionValue>();
+  if (raw === undefined) return out;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_DECISIONS) return null;
+  for (const [k, v] of entries) {
+    if (!DECISION_KEY_RE.test(k) || !isDecisionValue(v)) return null;
+    out.set(k, v);
+  }
+  return out;
+}
+
+/**
+ * Decisione non deterministica ripetibile tra i tentativi della stessa esecuzione.
+ * `at`: il nodo che decide (la chiamata deve avvenire nel suo gestore), null per la scelta casuale
+ * al livello principale dell'azione. Senza persistenza (`maxAttempts` 1, debugger) calcola e basta.
+ * Con persistenza: una decisione già registrata viene riusata se `valid` la accetta, altrimenti errore
+ * senza nuova estrazione; una nuova decisione viene scritta nella riga dell'esecuzione **prima** di
+ * restituirla, e se la scrittura non riesce il nodo fallisce senza eseguire nulla che ne dipenda.
+ * `record` false: esito già determinato (una sola opzione), si controlla un'eventuale decisione
+ * registrata ma non si scrive nulla.
+ */
+export function decide<T extends DecisionValue>(ctx: RunCtx, at: SubActionNode | null, compute: () => T, valid: (v: DecisionValue) => boolean, record = true): T {
+  const idem = ctx.idem;
+  if (!idem.persist) return compute();
+  const frame = frames.getStore() ?? ROOT_FRAME;
+  let path: string;
+  if (at) {
+    if (frame.node !== at) throw new Error('Decisione casuale fuori dal proprio nodo');
+    path = frame.path;
+  } else {
+    const k = `${frame.path}/${ctx.action.id}@top`;
+    const n = (idem.occ.get(k) ?? 0) + 1;
+    idem.occ.set(k, n);
+    path = `${k}#${n}`;
+  }
+  if (frame.ambiguous) throw new Error('Scelta casuale in rami paralleli con lo stesso nodo: ordine non ripetibile nei nuovi tentativi, nodo non eseguito');
+  const key = decisionKey(path);
+  const prev = idem.decisions.get(key);
+  if (prev !== undefined) {
+    if (!valid(prev)) throw new Error('Decisione casuale registrata non più valida (azione modificata dopo il primo tentativo): nessuna nuova estrazione');
+    return prev as T;
+  }
+  if (!record) return compute();
+  if (idem.decisions.size >= MAX_DECISIONS) throw new Error(`Limite di ${MAX_DECISIONS} decisioni casuali per esecuzione raggiunto: nodo non eseguito`);
+  const value = compute();
+  const next: Record<string, DecisionValue> = Object.fromEntries(idem.decisions);
+  next[key] = value;
+  let saved: boolean;
+  try {
+    saved = idem.persist(JSON.stringify(next));
+  } catch (e) {
+    throw new Error(`Decisione casuale non salvata (${e instanceof Error ? e.message : String(e)}): nodo non eseguito`, { cause: e });
+  }
+  if (!saved) throw new Error('Decisione casuale non salvata (esecuzione non più attiva): nodo non eseguito');
+  idem.decisions.set(key, value);
+  return value;
+}
+
+/** Scelta pesata di un nodo tra `list`, ripetibile tra i tentativi (azione casuale o gruppo casuale). */
+export function decidePick(ctx: RunCtx, at: SubActionNode | null, list: SubActionNode[]): SubActionNode | undefined {
+  if (!list.length) return undefined;
+  const [i] = decide(ctx, at, (): [number, string] => {
+    const p = list.length === 1 ? list[0]! : (weightedPick(list) ?? list[0]!);
+    return [list.indexOf(p), p.id];
+  }, (v) => Array.isArray(v) && typeof v[1] === 'string' && list[v[0]]?.id === v[1], list.length > 1);
+  return list[i];
 }
 
 /**
@@ -557,7 +671,7 @@ export class AutomationEngine {
   /** Crea un'esecuzione in coda con backpressure: coda piena → esecuzione registrata come fallita. */
   private createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; priority?: number }): string | null {
     // Una nuova esecuzione (evento, avvio manuale o API) ha sempre una chiave propria.
-    r = { ...r, args: withoutRunKey(r.args) };
+    r = { ...r, args: withoutRunState(r.args) };
     if (this.store.pendingCount(r.queueId) >= this.maxQueued) {
       const id = this.store.createRun({ ...r, status: 'failed' });
       if (id) {
@@ -582,7 +696,7 @@ export class AutomationEngine {
 
   /** Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). */
   createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string): string {
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: withoutRunKey(args), status: 'running', priority: a.priority });
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: withoutRunState(args), status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -730,6 +844,8 @@ export class AutomationEngine {
     this.controllers.set(runId, ctl);
     const timeout = debug ? undefined : setTimeout(() => ctl.abort(new Error(`Timeout dopo ${action.timeoutMs} ms`)), Math.max(1000, action.timeoutMs));
     const args: Args = new Map(Object.entries(rawArgs));
+    // Il registro delle decisioni non è un argomento: né le sotto-azioni né le catene lo vedono.
+    args.delete(DECISIONS_ARG);
     args.set('actionId', action.id);
     args.set('actionName', action.name);
     args.set('runId', runId);
@@ -737,6 +853,9 @@ export class AutomationEngine {
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
     const runKey = rawArgs[RUN_KEY_ARG];
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
+    // Decisioni casuali ripetibili solo se un nuovo tentativo è possibile; mai nel debugger.
+    if (!debug && action.maxAttempts > 1) ctx.idem.persist = (json) => this.store.saveDecisions(runId, json);
+    let brokenDecisions = false;
     if (debug) {
       ctx.beforeNode = debug.beforeNode;
       ctx.simulate = debug.simulate === true;
@@ -754,8 +873,18 @@ export class AutomationEngine {
       root: typeof rawArgs.__root === 'string' && rawArgs.__root ? rawArgs.__root : `run:${runId}`,
     };
     try {
+      if (ctx.idem.persist && attempt > 1) {
+        const prev = parseDecisions(rawArgs[DECISIONS_ARG]);
+        // Registro illeggibile: nessuna nuova estrazione al suo posto, il tentativo fallisce.
+        if (!prev) {
+          brokenDecisions = true;
+          throw new Error('Registro delle decisioni casuali non valido: esecuzione non ripresa');
+        }
+        ctx.idem.decisions = prev;
+      }
       // Tutto ciò che l'esecuzione produce (eventi, messaggi in chat) porta questa origine.
-      await withOrigin(origin, () => this.runTopLevel(ctx));
+      // Con le decisioni attive il percorso dei nodi parte dalla radice (non da un contesto ereditato).
+      await withOrigin(origin, () => (ctx.idem.persist ? frames.run(ROOT_FRAME, () => this.runTopLevel(ctx)) : this.runTopLevel(ctx)));
     } catch (e) {
       if (!(e instanceof BreakSignal)) {
         error = e instanceof Error ? e.message : String(e);
@@ -772,7 +901,13 @@ export class AutomationEngine {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
       if (attempt < action.maxAttempts && !debug) {
         const delay = Math.min(action.retryDelayMs * 2 ** (attempt - 1), 300_000);
-        this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: { ...rawArgs, [RUN_KEY_ARG]: ctx.idem.runKey }, attempt: attempt + 1, notBefore: Date.now() + delay, priority: action.priority });
+        const next: Record<string, unknown> = { ...rawArgs, [RUN_KEY_ARG]: ctx.idem.runKey };
+        // Le decisioni già prese passano al nuovo tentativo; un registro non valido resta com'è.
+        if (!brokenDecisions) {
+          delete next[DECISIONS_ARG];
+          if (ctx.idem.persist && ctx.idem.decisions.size) next[DECISIONS_ARG] = Object.fromEntries(ctx.idem.decisions);
+        }
+        this.store.createRun({ actionId: action.id, actionName: action.name, queueId: action.queueId, source: `retry:${runId}`, args: next, attempt: attempt + 1, notBefore: Date.now() + delay, priority: action.priority });
       }
     }
     if (this.onRun) {
@@ -840,6 +975,7 @@ export class AutomationEngine {
     for (const [k, v] of parent.args) args[k] = v;
     args.__chain = chain;
     delete args[RUN_KEY_ARG];
+    delete args[DECISIONS_ARG];
     if (typeof args.__root !== 'string' || !args.__root) args.__root = `run:${parent.runId}`;
     this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
@@ -862,7 +998,7 @@ export class AutomationEngine {
       clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
-      idem: parent?.idem ?? { runKey: runId, counts: new Map() },
+      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), occ: new Map(), busy: new Map(), persist: null },
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),
@@ -879,7 +1015,7 @@ export class AutomationEngine {
   private async runTopLevel(ctx: RunCtx): Promise<void> {
     const list = ctx.action.subActions.filter((n) => n.enabled);
     if (ctx.action.random) {
-      const pick = weightedPick(list);
+      const pick = decidePick(ctx, null, list);
       if (pick) await this.execNode(ctx, pick);
       return;
     }
@@ -899,7 +1035,26 @@ export class AutomationEngine {
     }
   }
 
-  async execNode(ctx: RunCtx, node: SubActionNode): Promise<Flow> {
+  execNode(ctx: RunCtx, node: SubActionNode): Promise<Flow> {
+    const idem = ctx.idem;
+    if (!idem.persist) return this.runNode(ctx, node);
+    // Passo del percorso per le decisioni casuali, assegnato in modo sincrono prima di ogni attesa:
+    // anche i figli di un gruppo parallelo ricevono le occorrenze nell'ordine dell'elenco.
+    const parent = frames.getStore() ?? ROOT_FRAME;
+    const k = `${parent.path}/${ctx.action.id}:${node.id}`;
+    const n = (idem.occ.get(k) ?? 0) + 1;
+    idem.occ.set(k, n);
+    const busy = idem.busy.get(k) ?? 0;
+    idem.busy.set(k, busy + 1);
+    const frame: Frame = { path: `${k}#${n}`, ambiguous: parent.ambiguous || busy > 0, node };
+    return frames.run(frame, () => this.runNode(ctx, node)).finally(() => {
+      const b = (idem.busy.get(k) ?? 1) - 1;
+      if (b > 0) idem.busy.set(k, b);
+      else idem.busy.delete(k);
+    });
+  }
+
+  private async runNode(ctx: RunCtx, node: SubActionNode): Promise<Flow> {
     if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
     if (++ctx.steps > MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
     if (ctx.beforeNode) {

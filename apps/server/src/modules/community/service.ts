@@ -23,7 +23,7 @@ import {
 } from '@streamforge/shared';
 import type { EventInput } from '../../core/events/bus.ts';
 import { ulid } from '../../core/ids.ts';
-import type { PointsLedger } from '../automation/ledger.ts';
+import { sameEffect, type PointsLedger } from '../automation/ledger.ts';
 import type { CommunityStore, Counter, ProfileRow } from './store.ts';
 
 /**
@@ -202,7 +202,12 @@ export class CommunityService {
   }
 
   // --- XP, livelli, badge -----------------------------------------------------------
-  addXp(user: string, displayName: string, amount: number, o: { idemKey?: string | null; reason?: string; actor?: string | null } = {}): { xp: number; level: number; leveledUp: boolean } {
+  /**
+   * Esito: `ok` (effetto eseguito o già eseguito con la stessa chiave), `duplicate` (nuovo tentativo
+   * riconosciuto, nessun nuovo effetto), `error` (dominio: insufficient/invalid; `conflict` se la
+   * chiave è già registrata con utente o importo diversi: nessun effetto).
+   */
+  addXp(user: string, displayName: string, amount: number, o: { idemKey?: string | null; reason?: string; actor?: string | null } = {}): { xp: number; level: number; leveledUp: boolean; ok: boolean; duplicate: boolean; error: 'insufficient' | 'invalid' | 'conflict' | null } {
     return this.tx(() => {
       this.store.touch(user, displayName, this.p.now());
       const before = this.store.profile(user)!.level;
@@ -211,7 +216,8 @@ export class CommunityService {
       const leveledUp = r.ok && !r.duplicate && after.level > before;
       if (leveledUp) this.emit('community_level_up', `lvl:${user}:${after.level}`, { key: user, name: displayName }, { level: after.level, previous: before, xp: after.xp });
       if (r.ok && !r.duplicate) this.checkBadges(user);
-      return { xp: after.xp, level: after.level, leveledUp };
+      const conflict = r.ok && r.duplicate && !sameEffect(r.entry, user, 'xp', amount);
+      return { xp: after.xp, level: after.level, leveledUp, ok: r.ok && !conflict, duplicate: r.ok && r.duplicate && !conflict, error: !r.ok ? r.reason : conflict ? 'conflict' : null };
     });
   }
 
@@ -531,6 +537,8 @@ export class CommunityService {
     const res = this.tx(() => {
       if (o.idemKey) {
         const prev = this.store.redemptionByKey(o.idemKey);
+        // Stessa chiave: è un nuovo tentativo solo se utente e premio coincidono; mai il riscatto di un altro premio.
+        if (prev && (prev.user !== o.user || prev.itemId !== item.id)) throw new CommunityError(409, 'conflict', 'Conflitto di idempotenza: operazione già registrata con dati diversi');
         if (prev) return { redemption: prev, duplicate: true };
       }
       const prof = this.store.touch(o.user, o.displayName, now);
@@ -763,6 +771,12 @@ export class CommunityService {
     const g = this.settings().games;
     const base = { game: o.game, bet: Math.trunc(o.bet), choice: o.choice, outcome: '', win: false, payout: 0, balance: this.p.ledger.balance(o.user) };
     const fail = (reason: string): GameResult => ({ ok: false, reason, ...base });
+    // Nuovo tentativo della stessa giocata (G-1): chiave esatta della puntata, prima di ogni altro
+    // controllo (cooldown, limite di perdita) e senza mai un nuovo lancio.
+    if (o.idemKey) {
+      const replay = this.replayGame(o.user, o.game, o.idemKey, base);
+      if (replay) return replay;
+    }
     if (!g.enabled || (o.game === 'dice' && !g.dice) || (o.game === 'roulette' && !g.roulette)) return fail('Giochi disattivati');
     if (!Number.isFinite(o.bet) || base.bet < g.minBet || base.bet > g.maxBet) return fail(`Puntata tra ${g.minBet} e ${g.maxBet}`);
     const [platform, login] = [o.user.split(':')[0]!, o.user.split(':').slice(1).join(':')];
@@ -788,10 +802,6 @@ export class CommunityService {
       } else return fail('Scegli rosso, nero, pari, dispari o un numero da 0 a 36');
     }
     const now = this.p.now();
-    if (o.idemKey) {
-      const prev = this.p.ledger.list({ user: o.user, kind: 'game', limit: 5 }).find((x) => x.idemKey === `game:${o.idemKey}:bet`);
-      if (prev) return fail('Giocata già registrata');
-    }
     if (g.cooldownSec > 0) {
       const last = this.p.ledger.list({ user: o.user, kind: 'game', limit: 1 })[0];
       if (last && now - last.createdAt < g.cooldownSec * 1000) return fail(`Riprova tra ${Math.ceil((g.cooldownSec * 1000 - (now - last.createdAt)) / 1000)} s`);
@@ -804,6 +814,8 @@ export class CommunityService {
     return this.tx(() => {
       const bet = this.p.ledger.post({ user: o.user, displayName: o.displayName, delta: -base.bet, kind: 'game', requireBalance: true, idemKey: `game:${id}:bet`, ref: o.game, reason: `${o.game}: puntata su ${choice}` });
       if (!bet.ok) return fail('Punti insufficienti');
+      // Difesa nella transazione: una puntata già registrata non porta mai a un nuovo lancio né a una vincita.
+      if (bet.duplicate) return this.replayGame(o.user, o.game, id, base) ?? fail('Giocata già registrata');
       const roll = o.game === 'dice' ? this.p.random(6) + 1 : this.p.random(37);
       const win = wins(roll);
       const outcome = o.game === 'dice' ? String(roll) : `${roll} ${roll === 0 ? 'verde' : new Set<number>(ROULETTE_RED).has(roll) ? 'rosso' : 'nero'}`;
@@ -812,5 +824,21 @@ export class CommunityService {
       if (win) balance = this.p.ledger.post({ user: o.user, displayName: o.displayName, delta: payout, kind: 'game', idemKey: `game:${id}:win`, ref: o.game, reason: `${o.game}: vincita (${outcome})` }).balance;
       return { ok: true, game: o.game, bet: base.bet, choice, outcome, win, payout, balance };
     });
+  }
+
+  /**
+   * Esito di una giocata già registrata con la chiave `key`, ricostruito dalle sue righe del
+   * registro (puntata ed eventuale vincita, scritte nella stessa transazione). null se la puntata non
+   * esiste. Vincita dichiarata solo se la riga di vincita esiste; l'esito testuale è ricostruibile
+   * solo per le vincite (la riga di puntata non lo contiene). Dati diversi: conflitto, nessun effetto.
+   */
+  private replayGame(user: string, game: GameKind, key: string, base: Omit<GameResult, 'ok' | 'reason'>): GameResult | null {
+    const bet = this.p.ledger.entryByKey(`game:${key}:bet`);
+    if (!bet) return null;
+    if (bet.user !== user || bet.ref !== game || bet.delta !== -base.bet) return { ok: false, reason: 'Conflitto di idempotenza: giocata già registrata con dati diversi', conflict: true, ...base };
+    const win = this.p.ledger.entryByKey(`game:${key}:win`);
+    const won = win !== null && win.user === user && win.delta > 0;
+    const outcome = won ? (/\(([^()]*)\)$/.exec(win.reason)?.[1] ?? '') : '';
+    return { ...base, ok: true, duplicate: true, outcome, win: won, payout: won ? win.delta : 0, balance: this.p.ledger.balance(user) };
   }
 }

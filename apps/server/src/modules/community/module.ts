@@ -16,6 +16,7 @@ import {
   type PresenceSettings,
   type QuestDef,
   type ShopItem,
+  type SubActionNode,
 } from '@streamforge/shared';
 import type { FastifyRequest } from 'fastify';
 import type { AppModule } from '../../core/modules.ts';
@@ -23,10 +24,10 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
-import type { RunCtx } from '../automation/engine.ts';
+import { subActionKey, type RunCtx } from '../automation/engine.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
-import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from '../automation/ledger.ts';
+import { LEDGER_QUERY_SCHEMA, ledgerHistory, sameEffect, type LedgerQuery } from '../automation/ledger.ts';
 import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
 
 /**
@@ -259,11 +260,14 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     const roles = same && Array.isArray(c.args.get('roles')) ? (c.args.get('roles') as string[]).map(String) : [];
     return { key, name, roles };
   };
-  /** Chiave di idempotenza per le sotto-azioni nate da un evento: stesso evento e stessa azione = stessa chiave. */
-  const eventKey = (c: RunCtx, op: string) => {
-    const ev = String(c.args.get('eventId') ?? '');
-    return ev ? `${op}:${ev}:${c.action.id}` : null;
-  };
+  /**
+   * Chiave di idempotenza per nodo e occorrenza (K-1), come `points.*`: `<op>:sa:<runKey>:<azione>:<nodo>:<n>`.
+   * Stabile tra i tentativi e dopo un riavvio (runKey), distinta per nodo e per occorrenza (cicli,
+   * macro), indipendente da eventId. Il segmento fisso `sa` la separa dalle chiavi storiche
+   * `<op>:<eventId>:<azione>` (eventId è un ULID): le righe già registrate non vengono toccate.
+   * Ogni chiamata consuma un'occorrenza: una sola chiamata per esecuzione del nodo.
+   */
+  const nodeKey = (c: RunCtx, node: SubActionNode, op: string) => `${op}:${subActionKey(c, node)}`;
 
   return {
     name: 'community',
@@ -275,24 +279,34 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       bus.subscribe(COMMUNITY_SUBSCRIBER, (e) => service.onEvent(e));
 
       // --- Sotto-azioni (M2) ----------------------------------------------------------------
-      auto.register('community.add_points', (c, p) => {
+      // Esiti (K-4): pointsOk = effetto eseguito o già eseguito da questo nodo; pointsDuplicate = nuovo
+      // tentativo riconosciuto (nessun nuovo effetto); pointsError = insufficient | invalid | conflict | ''.
+      auto.register('community.add_points', (c, p, node) => {
         const u = userOf(c, p.user);
         const amount = Math.trunc(c.num(p.amount, 0));
         const once = p.once !== false;
-        const r = ports.ledger.post({ user: u.key, displayName: u.name, delta: amount, kind: amount >= 0 ? 'reward' : 'spend', requireBalance: amount < 0, idemKey: once ? eventKey(c, 'auto') : null, ref: c.runId, reason: c.sub(p.reason) || `Azione ${c.action.name}` });
-        c.args.set('pointsOk', r.ok);
+        const r = ports.ledger.post({ user: u.key, displayName: u.name, delta: amount, kind: amount >= 0 ? 'reward' : 'spend', requireBalance: amount < 0, idemKey: once ? nodeKey(c, node, 'auto') : null, ref: c.runId, reason: c.sub(p.reason) || `Azione ${c.action.name}` });
+        const conflict = r.ok && r.duplicate && !sameEffect(r.entry, u.key, 'points', amount);
+        if (conflict) ctx.log.warn({ actionId: c.action.id, nodeId: node.id }, 'community.add_points: chiave già registrata con dati diversi, nessun effetto');
+        c.args.set('pointsOk', r.ok && !conflict);
+        c.args.set('pointsDuplicate', r.ok && r.duplicate && !conflict);
+        c.args.set('pointsError', !r.ok ? r.reason : conflict ? 'conflict' : '');
         c.args.set('points', r.balance);
         if (r.ok && !r.duplicate && amount > 0) {
           store.touch(u.key, u.name, Date.now());
           store.bump(u.key, 'earned', amount);
         }
       });
-      auto.register('community.add_xp', (c, p) => {
+      auto.register('community.add_xp', (c, p, node) => {
         const u = userOf(c, p.user);
-        const r = service.addXp(u.key, u.name, Math.trunc(c.num(p.amount, 0)), { idemKey: eventKey(c, 'autoxp'), reason: `Azione ${c.action.name}` });
+        const r = service.addXp(u.key, u.name, Math.trunc(c.num(p.amount, 0)), { idemKey: nodeKey(c, node, 'autoxp'), reason: `Azione ${c.action.name}` });
+        if (r.error === 'conflict') ctx.log.warn({ actionId: c.action.id, nodeId: node.id }, 'community.add_xp: chiave già registrata con dati diversi, nessun effetto');
         c.args.set('xp', r.xp);
         c.args.set('level', r.level);
         c.args.set('leveledUp', r.leveledUp);
+        c.args.set('xpOk', r.ok);
+        c.args.set('xpDuplicate', r.duplicate);
+        c.args.set('xpError', r.error ?? '');
       });
       auto.register('community.get_profile', (c, p) => {
         const u = userOf(c, p.user);
@@ -306,17 +320,19 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
         c.args.set(`${prefix}Badges`, (pr?.badges ?? []).map((b) => `${b.icon} ${b.name}`).join(' '));
         c.args.set(`${prefix}Currency`, service.settings().currencyName);
       });
-      auto.register('community.buy', (c, p) => {
+      auto.register('community.buy', (c, p, node) => {
         const u = userOf(c, p.user);
         try {
-          const r = service.buy({ user: u.key, displayName: u.name, item: c.sub(p.item), roles: u.roles, input: String(c.args.get('rawInput') ?? ''), idemKey: eventKey(c, 'buy') });
+          const r = service.buy({ user: u.key, displayName: u.name, item: c.sub(p.item), roles: u.roles, input: String(c.args.get('rawInput') ?? ''), idemKey: nodeKey(c, node, 'buy') });
           c.args.set('buyOk', true);
+          c.args.set('buyDuplicate', r.duplicate);
           c.args.set('redemptionId', r.redemption.id);
           c.args.set('itemName', r.redemption.itemName);
           c.args.set('itemCost', r.redemption.cost);
         } catch (e) {
           if (!(e instanceof CommunityError)) throw e;
           c.args.set('buyOk', false);
+          c.args.set('buyDuplicate', false);
           c.args.set('buyError', e.message);
         }
       });
@@ -332,11 +348,13 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
         c.args.set('voteOk', r.ok);
         c.args.set('voteError', r.reason ?? '');
       });
-      auto.register('community.game', (c, p) => {
+      auto.register('community.game', (c, p, node) => {
         const u = userOf(c, p.user);
         const game = p.game === 'roulette' ? 'roulette' : 'dice';
-        const r = service.play({ user: u.key, displayName: u.name, game, bet: Number(c.sub(p.bet)), choice: c.sub(p.choice), idemKey: eventKey(c, 'game') });
+        // Il servizio antepone `game:` e aggiunge `:bet` / `:win`: righe `game:sa:<runKey>:<azione>:<nodo>:<n>:bet|win`.
+        const r = service.play({ user: u.key, displayName: u.name, game, bet: Number(c.sub(p.bet)), choice: c.sub(p.choice), idemKey: subActionKey(c, node) });
         c.args.set('gameOk', r.ok);
+        c.args.set('gameDuplicate', r.duplicate === true);
         c.args.set('gameError', r.reason ?? '');
         c.args.set('gameOutcome', r.outcome);
         c.args.set('gameWin', r.win);

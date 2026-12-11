@@ -164,6 +164,14 @@ const toEntry = (r: Row): LedgerEntry => ({
 
 const MAX_ABS = 1_000_000_000;
 
+/**
+ * Un `duplicate` di `post()` è un nuovo tentativo legittimo solo se la riga già registrata ha lo
+ * stesso utente, valuta e importo della richiesta; altrimenti la chiave è in conflitto (nessun effetto).
+ */
+export function sameEffect(e: LedgerEntry | null, user: string, currency: Currency, delta: number): boolean {
+  return e !== null && e.user === user.trim() && e.currency === currency && e.delta === Math.trunc(delta);
+}
+
 /** Saldo XP: tenuto dal modulo Community (`community_profiles`), se presente. */
 export interface XpBalancePort {
   get(user: string): number;
@@ -190,6 +198,12 @@ export class PointsLedger {
 
   private byKey(key: string): Row | undefined {
     return this.db.get<Row>('SELECT * FROM points_ledger WHERE idem_key = ?', [key]);
+  }
+
+  /** Movimento registrato con la chiave di idempotenza esatta (null se assente). */
+  entryByKey(key: string): LedgerEntry | null {
+    const r = this.byKey(key.slice(0, 200));
+    return r ? toEntry(r) : null;
   }
 
   /**

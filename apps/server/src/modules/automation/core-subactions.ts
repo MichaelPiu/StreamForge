@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { OutboundHttp, isNonPublicAddress } from '../../core/net/outbound.ts';
-import { BreakSignal, failedNodeType, subActionKey, weightedPick, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
+import { BreakSignal, decide, decidePick, failedNodeType, subActionKey, type AutomationEngine, type Flow, type RunCtx } from './engine.ts';
 import { stringify } from './vars.ts';
 import type { SubActionNode } from '@streamforge/shared';
 
@@ -21,6 +21,12 @@ export interface CoreOptions {
   broadcastWs: (name: string, data: unknown) => void;
   /** Client HTTP in uscita comune (protezione SSRF nella connessione, limiti, timeout). */
   outbound?: OutboundHttp;
+}
+
+/** Indice casuale in [0, n), ripetuto nei nuovi tentativi finché il numero di opzioni non cambia. */
+function pickIndex(ctx: RunCtx, node: SubActionNode, n: number): number {
+  if (n === 0) return 0;
+  return decide(ctx, node, (): [number, number] => [n === 1 ? 0 : Math.floor(Math.random() * n), n], (v) => Array.isArray(v) && v[1] === n && v[0] < n, n > 1)[0];
 }
 
 function setArg(ctx: RunCtx, name: unknown, value: unknown) {
@@ -107,7 +113,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
   r('logic.group', async (ctx, p, node) => {
     const kids = (node.children ?? []).filter((c) => c.enabled);
     if (p.random === true) {
-      const pick = weightedPick(kids);
+      const pick = decidePick(ctx, node, kids);
       return pick ? engine.execNode(ctx, pick) : undefined;
     }
     if (p.concurrent === true) {
@@ -146,16 +152,18 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
 
   // --- Variabili ----------------------------------------------------------------
   r('core.set_argument', (ctx, p) => setArg(ctx, p.name, autoType(ctx.sub(p.value))));
-  r('core.random_number', (ctx, p) => {
+  // Valori casuali ripetuti nei nuovi tentativi (decide): un importo estratto resta lo stesso.
+  r('core.random_number', (ctx, p, node) => {
     const a = Math.ceil(ctx.num(p.min, 1));
     const b = Math.floor(ctx.num(p.max, 100));
     const lo = Math.min(a, b);
     const hi = Math.max(a, b);
-    setArg(ctx, p.name ?? 'randomNumber', lo + Math.floor(Math.random() * (hi - lo + 1)));
+    const v = decide(ctx, node, () => (lo === hi ? lo : lo + Math.floor(Math.random() * (hi - lo + 1))), (x) => Number.isInteger(x) && (x as number) >= lo && (x as number) <= hi, lo !== hi);
+    setArg(ctx, p.name ?? 'randomNumber', v);
   });
-  r('core.random_choice', (ctx, p) => {
+  r('core.random_choice', (ctx, p, node) => {
     const opts = ctx.sub(p.options).split('\n').map((s) => s.trim()).filter(Boolean);
-    setArg(ctx, p.name ?? 'choice', opts[Math.floor(Math.random() * opts.length)] ?? '');
+    setArg(ctx, p.name ?? 'choice', opts[pickIndex(ctx, node, opts.length)] ?? '');
   });
   r('core.global_set', (ctx, p) => {
     const name = ctx.sub(p.name).trim();
@@ -406,7 +414,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     if (p.append !== false) appendFileSync(f, text, { mode: 0o600 });
     else writeFileSync(f, text, { mode: 0o600 });
   });
-  r('file.read_lines', (ctx, p) => {
+  r('file.read_lines', (ctx, p, node) => {
     const f = safeFilePath(base, ctx.sub(p.path));
     if (!existsSync(f)) throw new Error('File non trovato');
     if (statSync(f).size > MAX_FILE_BYTES) throw new Error('File troppo grande');
@@ -415,7 +423,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     ctx.args.set(`${into}Count`, lines.length);
     if (p.mode === 'all') ctx.args.set(into, lines.join('\n'));
     else if (p.mode === 'line') ctx.args.set(into, lines[Math.trunc(ctx.num(p.line, 1)) - 1] ?? '');
-    else ctx.args.set(into, lines[Math.floor(Math.random() * lines.length)] ?? '');
+    else ctx.args.set(into, lines[pickIndex(ctx, node, lines.length)] ?? '');
   });
   r('file.exists', (ctx, p) => setArg(ctx, p.into || 'fileExists', existsSync(safeFilePath(base, ctx.sub(p.path)))));
 

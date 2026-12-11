@@ -579,3 +579,37 @@ Prova and Debug in the editor must not cause effects by accident during a test.
   - token di Twitch rinnovati;
   - interfaccia di Umbrel;
   - Mac Pro reale.
+
+### D-61 — Decisioni casuali ripetibili nei nuovi tentativi (Step 4.4.7d, 2026-12-11)
+- **Problema (B-1, I-1):** un nuovo tentativo o la ripresa dopo un riavvio rifacevano le scelte casuali. Un ramo diverso usava una chiave diversa, quindi l'effetto veniva eseguito due volte; un importo estratto di nuovo causava un falso conflitto.
+- **Scelta:** registro delle decisioni per esecuzione (`RunCtx.idem.decisions`), passato ai nuovi tentativi nell'argomento riservato `__decisions`, come `__runKey`.
+  - Attivo solo con `maxAttempts > 1` e fuori dal debugger.
+  - Con `maxAttempts` 1 non si scrive nulla e il comportamento non cambia.
+- **Chiave del punto decisionale:** hash del percorso `<azione>:<nodo>#<occorrenza>` dalla radice. Le occorrenze si contano per genitore. Il percorso distingue:
+  - iterazioni dei cicli;
+  - chiamate della stessa macro da nodi o iterazioni diversi;
+  - rami paralleli, perché nodi diversi danno percorsi diversi.
+  - Per la scelta casuale al livello principale si usa `<azione>@top#<n>`.
+  - Il percorso viaggia in `AsyncLocalStorage`, perché i rami paralleli condividono il contesto.
+  - L'ordine di arrivo nel tempo non entra nella chiave.
+- **Persistenza:** prima di eseguire ciò che dipende dalla decisione, l'intero registro viene scritto nella riga dell'esecuzione `running` con `json_set(args, '$.__decisions', …)`, in un'unica istruzione.
+  - Se la riga non viene aggiornata o la scrittura fallisce, il nodo fallisce senza effetti; il registro in memoria si aggiorna solo dopo la scrittura.
+- **Errori senza nuova estrazione:**
+  - decisione registrata non più valida, per esempio un'azione modificata tra i tentativi;
+  - registro illeggibile;
+  - oltre 500 decisioni per esecuzione;
+  - scelta in rami paralleli con lo stesso nodo sotto lo stesso genitore (id duplicati), dove l'ordine non è ripetibile.
+- **Riservatezza:** `__decisions` non è mai un argomento delle sotto-azioni. Viene tolto da nuovi avvii, API, debugger, azioni concatenate e rimessa in coda, e non compare nelle API delle esecuzioni.
+- **Fonti coperte:**
+  - azione con `random`;
+  - `logic.group` con `random`;
+  - `core.random_number`;
+  - `core.random_choice`;
+  - `file.read_lines` in modalità casuale. Si ripete lo stesso indice finché il numero di righe non cambia, anche se il contenuto del file è cambiato.
+- **Limiti dichiarati, non coperti:**
+  - `%random(a,b)%`, `%pick(a|b)%` e `random()` nelle espressioni: nessuna identità stabile per ogni chiamata;
+  - `core.script`;
+  - effetti e suoni casuali;
+  - rami che dipendono da stato esterno: saldo, variabili globali, risposte HTTP, ora.
+  - Per un valore casuale che incide su un effetto va usato `core.random_number`.
+- **Limite residuo della 4.4.7, invariato:** le chiavi degli effetti (`subActionKey`) numerano le occorrenze per nodo nell'intera esecuzione. Se la stessa macro o lo stesso nodo con effetti viene raggiunto da rami paralleli, l'ordine di arrivo può cambiare tra un tentativo e l'altro. Le chiavi non sono state modificate.
