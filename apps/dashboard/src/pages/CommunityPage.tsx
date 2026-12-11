@@ -16,6 +16,7 @@ import {
   type MultiplierSettings,
   type MultiplierSource,
   type PollDto,
+  type PresenceSettings,
   type QuestDef,
   type RedemptionDto,
   type ShopItem,
@@ -40,6 +41,18 @@ import {
   windowFromDraft,
   type WindowDraft,
 } from '../lib/multipliers.ts';
+import {
+  PRESENCE_FIELDS,
+  fieldError,
+  pointsPerHour,
+  presenceDirty,
+  presenceErrors,
+  presenceFromDraft,
+  presencePayload,
+  readPresence,
+  textFromPresence,
+  type PresenceText,
+} from '../lib/presence.ts';
 import { EMPTY_LEDGER_FILTERS, LEDGER_PAGE, ledgerRange, ledgerUrl, type LedgerFilters } from '../lib/ledger-filters.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader, Select, Stat } from '../components/ui.tsx';
 import { Tabs, Textarea, Toggle, useRun } from '../components/forms.tsx';
@@ -172,6 +185,7 @@ function OverviewTab({ data }: { data: Overview }) {
         </div>
       </Card>
       <MultipliersCard settings={s} disabled={d} />
+      <PresenceCard settings={s} disabled={d} />
       <Card title="Livelli" description="XP per salire dal livello n: base × n^esponente.">
         <div className="grid grid-cols-3 gap-3">
           <NumField label="Base" value={s.levels.base} disabled={d} min={1} onSave={(v) => void save({ levels: { base: v } })} />
@@ -390,6 +404,92 @@ function MultipliersCard({ settings, disabled }: { settings: CommunitySettings; 
           <Button variant="primary" disabled={!dirty || invalid} loading={busy === 'mult'} onClick={() => void save()}>Salva moltiplicatori</Button>
           <Button disabled={!dirty} onClick={() => reset(saved)}>Annulla modifiche</Button>
           {editing && <span className="self-center text-xs text-faint">Completa o annulla la finestra in modifica prima di salvare.</span>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * Punti per permanenza (Step 4.4.4). Bozza locale come per i moltiplicatori: «Salva» invia solo la
+ * sezione `presence`, le altre impostazioni Community non cambiano. In caso di errore la bozza resta.
+ * Nessun timer: il motore accredita al messaggio successivo dello stesso utente (Step 4.4.2, D-39).
+ */
+function PresenceCard({ settings, disabled }: { settings: CommunitySettings; disabled: boolean }) {
+  const qc = useQueryClient();
+  const { run, busy } = useRun();
+  const saved = useMemo(() => readPresence(settings), [settings]);
+  const [enabled, setEnabled] = useState(saved.enabled);
+  const [text, setText] = useState<PresenceText>(() => textFromPresence(saved));
+  const errors = presenceErrors(text);
+  const draft = presenceFromDraft(enabled, text);
+  const dirty = presenceDirty(saved, enabled, text);
+  const reset = (p: PresenceSettings) => {
+    setEnabled(p.enabled);
+    setText(textFromPresence(p));
+  };
+  const save = () =>
+    draft &&
+    run('presence', async () => {
+      const r = await api.put<CommunitySettings>('/api/v1/community/settings', presencePayload(draft));
+      reset(readPresence(r));
+      await qc.invalidateQueries({ queryKey: ['community'] });
+    }, 'Permanenza salvata');
+  const shown = draft ?? saved;
+  const chatCap = settings.earning.dailyCap;
+
+  return (
+    <Card
+      className="lg:col-span-2"
+      title="Permanenza in chat"
+      description="Punti per il tempo passato in chat dagli spettatori attivi: il tempo tra due messaggi validi dello stesso utente, nella stessa live e sulla stessa piattaforma."
+      action={dirty ? <Badge tone="warn" className="whitespace-nowrap">Modifiche non salvate</Badge> : saved.enabled ? <Badge tone="ok">attiva</Badge> : <Badge>spenta</Badge>}
+    >
+      {!saved.enabled && (
+        <Notice tone="info" title="Disattivata">
+          Nessun punto per permanenza viene assegnato finché non attivi l’interruttore e salvi. È spenta per impostazione predefinita.
+        </Notice>
+      )}
+      <ul className="my-3 list-disc space-y-1 pl-5 text-sm text-muted">
+        <li>
+          I punti arrivano al <b>messaggio successivo</b> dello stesso utente, per il tempo trascorso dal precedente, in blocchi da 5 minuti; la frazione avanza al messaggio dopo. Se tra due messaggi passa più della soglia di inattività, quel tempo non conta.
+        </li>
+        <li>
+          <b>Chi guarda senza scrivere non matura punti</b>: non c’è un conteggio degli spettatori né un timer.
+        </li>
+        <li>Valgono gli stessi filtri dei punti di chat (utenti bloccati ed esclusi, bot, comandi, messaggi ripetuti o troppo corti), ma non l’intervallo minimo tra messaggi.</li>
+        <li>
+          Su Twitch conta solo la chat durante una live, riconosciuta dagli eventi di inizio e fine diretta (al massimo 12 ore); su YouTube conta la chat della diretta letta dal connettore (al massimo 12 ore per spettatore).
+        </li>
+        <li>
+          La permanenza <b>non assegna XP</b> e <b>non applica moltiplicatori</b>. I suoi tetti sono separati dal tetto giornaliero dei punti di chat ({chatCap > 0 ? chatCap : 'nessuno'}): uno non consuma l’altro. Il giorno è quello locale del server; il tempo oltre un tetto è perso.
+        </li>
+      </ul>
+      <div className="mb-3">
+        <Toggle checked={enabled} onChange={(v) => !disabled && setEnabled(v)} label="Permanenza attiva" hint="Spenta per impostazione predefinita." />
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {PRESENCE_FIELDS.map((f) => (
+          <Field key={f.key} label={f.label} hint={`${f.unit}, da ${f.min.toLocaleString('it-IT')} a ${f.max.toLocaleString('it-IT')}`}>
+            <Input aria-label={f.label} inputMode="numeric" value={text[f.key]} disabled={disabled} onChange={(ev) => setText({ ...text, [f.key]: ev.target.value })} aria-invalid={errors.includes(f.key)} />
+          </Field>
+        ))}
+      </div>
+      {errors.length > 0 && (
+        <div className="mt-1 space-y-0.5 text-xs text-bad" role="alert">
+          {errors.map((k) => (
+            <div key={k}>{PRESENCE_FIELDS.find((f) => f.key === k)!.label}: {fieldError(k).toLowerCase()}.</div>
+          ))}
+        </div>
+      )}
+      <div className="mt-3 text-sm text-muted" aria-live="polite">
+        Con questi valori: al massimo <b>{pointsPerHour(shown)}</b> punti per ogni ora di chat continua, fino a <b>{shown.liveCap.toLocaleString('it-IT')}</b> per live e <b>{shown.dailyCap.toLocaleString('it-IT')}</b> al giorno.
+        {shown.liveCap > shown.dailyCap && <> Il tetto per live supera quello giornaliero: nello stesso giorno ci si ferma prima al tetto giornaliero.</>}
+      </div>
+      {!disabled && (
+        <div className="mt-3 flex gap-2">
+          <Button variant="primary" disabled={!dirty || draft === null} loading={busy === 'presence'} onClick={() => void save()}>Salva permanenza</Button>
+          <Button disabled={!dirty} onClick={() => reset(saved)}>Annulla modifiche</Button>
         </div>
       )}
     </Card>
