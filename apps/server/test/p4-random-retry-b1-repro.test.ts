@@ -16,6 +16,7 @@ let dir: string;
 const db = () => srv.sf.ctx.db;
 const balance = (user: string) => db().get<{ points: number }>('SELECT points FROM automation_points WHERE user = ?', [user])?.points ?? 0;
 const ledger = (user: string) => db().all<{ delta: number; idem_key: string | null }>("SELECT delta, idem_key FROM points_ledger WHERE user = ? AND currency = 'points' AND kind <> 'admin' ORDER BY created_at, id", [user]);
+const store = () => srv.sf.modules.automation!.store;
 const runs = (actionId: string) => db().all<{ id: string; status: string; attempt: number; source: string; args: string }>('SELECT id, status, attempt, source, args FROM automation_runs WHERE action_id = ? ORDER BY attempt, rowid', [actionId]);
 const settled = (actionId: string, n: number) => () => {
   const r = runs(actionId);
@@ -67,17 +68,26 @@ afterAll(async () => {
 });
 
 /**
- * Primo tentativo con `first`, poi (appena il nuovo tentativo è in coda e prima che parta) `second`.
- * retryDelayMs 1500: c'è il tempo di cambiare il valore forzato tra i due tentativi.
+ * Primo tentativo con `first`; poi, a decisioni già persistite e nuovo tentativo in coda (ritardo 5 minuti, quindi fermo),
+ * il generatore passa a `second` e il test rilascia il nuovo tentativo (`not_before = 0` + `pump`). Nessuna attesa temporale:
+ * se il nuovo tentativo estraesse di nuovo, con `second` sceglierebbe altro e `saveDecisions` sarebbe chiamata.
  */
 async function twoAttempts(a: string, first: number, second: number): Promise<void> {
   forced = first;
   vi.spyOn(Math, 'random').mockImplementation(() => forced);
   await manualRun(a);
   await waitUntil(() => runs(a).length === 2, 10_000);
-  expect(runs(a)[1]!.status).toBe('queued');
+  const [done, queued] = runs(a) as [ReturnType<typeof runs>[number], ReturnType<typeof runs>[number]];
+  expect(done.status).toBe('failed');
+  expect(queued.status).toBe('queued');
+  // Il registro è già nella riga del nuovo tentativo: la scrittura è avvenuta prima del rilascio.
+  expect(Object.keys((JSON.parse(queued.args) as { __decisions?: object }).__decisions ?? {}).length).toBeGreaterThan(0);
+  const spy = vi.spyOn(store(), 'saveDecisions');
   forced = second;
+  db().run('UPDATE automation_runs SET not_before = 0 WHERE id = ?', [queued.id]);
+  srv.sf.modules.automation!.engine.pump();
   await waitUntil(settled(a, 2), 10_000);
+  expect(spy).not.toHaveBeenCalled(); // nessuna nuova scelta registrata dal nuovo tentativo
   expect(runs(a).map((x) => [x.status, x.attempt])).toEqual([['failed', 1], ['failed', 2]]);
   expect((JSON.parse(runs(a)[1]!.args) as Record<string, unknown>).__runKey).toBe(runs(a)[0]!.id);
 }
@@ -87,7 +97,7 @@ describe('B-1 — logic.group con random: true', () => {
     const a = await action({
       name: 'b1 gruppo points',
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [node('g', 'logic.group', { random: true }, [node('A', 'points.add', { user: 'twitch:b1p', amount: '10' }), node('B', 'points.add', { user: 'twitch:b1p', amount: '50' })]), boom()],
     });
     await twoAttempts(a, 0.1, 0.9);
@@ -102,7 +112,7 @@ describe('B-1 — logic.group con random: true', () => {
     const a = await action({
       name: 'b1 gruppo community',
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [node('g', 'logic.group', { random: true }, [node('A', 'community.add_points', { user: 'twitch:b1c', amount: '10' }), node('B', 'community.add_points', { user: 'twitch:b1c', amount: '50' })]), boom()],
     });
     await twoAttempts(a, 0.1, 0.9);
@@ -119,7 +129,7 @@ describe('B-1 — logic.group con random: true', () => {
     const a = await action({
       name: 'b1 gruppo stessa scelta',
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [node('g', 'logic.group', { random: true }, [node('A', 'community.add_points', { user: 'twitch:b1s', amount: '10' }), node('B', 'points.add', { user: 'twitch:b1s', amount: '50' })]), boom()],
     });
     await twoAttempts(a, 0.1, 0.1);
@@ -134,7 +144,7 @@ describe('B-1 — azione con random (scelta al livello principale)', () => {
       name: 'b1 top-level',
       random: true,
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [
         node('gA', 'logic.group', {}, [node('A', 'points.add', { user: 'twitch:b1t', amount: '10' }), boom('boomA')]),
         node('gB', 'logic.group', {}, [node('B', 'community.add_points', { user: 'twitch:b1t', amount: '50' }), boom('boomB')]),
@@ -154,7 +164,7 @@ describe('B-1 — macro con gruppo casuale', () => {
       kind: 'macro',
       subActions: [node('g', 'logic.group', { random: true }, [node('A', 'points.add', { user: 'twitch:b1m', amount: '10' }), node('B', 'points.add', { user: 'twitch:b1m', amount: '50' })])],
     });
-    const a = await action({ name: 'b1 chiama macro', maxAttempts: 2, retryDelayMs: 1500, subActions: [node('c', 'core.call_macro', { macroId: m }), boom()] });
+    const a = await action({ name: 'b1 chiama macro', maxAttempts: 2, retryDelayMs: 300_000, subActions: [node('c', 'core.call_macro', { macroId: m }), boom()] });
     await twoAttempts(a, 0.1, 0.9);
     const run0 = runs(a)[0]!.id;
     expect(balance('twitch:b1m')).toBe(10);
@@ -198,7 +208,7 @@ describe('I-1 — valori casuali usati come argomento', () => {
     const a = await action({
       name: 'b1 numero casuale',
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [
         node('rn', 'core.random_number', { name: 'n', min: '1', max: '100' }),
         node('P', 'points.add', { user: 'twitch:b1n', amount: '%n%' }),

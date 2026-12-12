@@ -52,6 +52,24 @@ async function editAction(actionId: string, change: (a: Record<string, unknown>)
  * Generatore forzato: prima i valori in coda, poi `rnd.fallback`. Gli esiti si verificano sugli effetti
  * (saldo, registro, variabili), non sul numero di chiamate: anche altro codice usa Math.random.
  */
+/** Rende eseguibili i nuovi tentativi in coda (ritardo 5 minuti, quindi fermi) solo quando il test lo decide. */
+function release(...actionIds: string[]): void {
+  for (const id of actionIds) db().run("UPDATE automation_runs SET not_before = 0 WHERE action_id = ? AND status = 'queued'", [id]);
+  srv.sf.modules.automation!.engine.pump();
+}
+
+/** Cancello di prova: i rami che lo raggiungono attendono finché il test non lo apre (ordine di arrivo deciso dal test, senza timer). */
+const gates = new Map<string, { open: boolean; waiters: (() => void)[] }>();
+const gateWaiting = (name: string) => gates.get(name)?.waiters.length ?? 0;
+function armGate(name: string): void {
+  gates.set(name, { open: false, waiters: [] });
+}
+function openGate(name: string): void {
+  const g = gates.get(name)!;
+  g.open = true;
+  for (const r of g.waiters.splice(0)) r();
+}
+
 const rnd = { queue: [] as number[], fallback: 0.1 };
 function forceRandom(fallback: number, queue: number[] = []): void {
   rnd.fallback = fallback;
@@ -70,11 +88,21 @@ beforeAll(async () => {
   d.close();
   srv = await startServer({ dataDir: dir });
   s = await login(srv.base);
+  srv.sf.modules.automation!.engine.register(
+    'test.gate',
+    async (_ctx, p) => {
+      const g = gates.get(String(p.name));
+      if (!g) throw new Error('cancello non armato');
+      if (!g.open) await new Promise<void>((res) => g.waiters.push(res));
+    },
+    { category: 'Prova', label: 'Cancello', params: [{ key: 'name', label: 'Nome', kind: 'text' }] },
+  );
   expect((await call(srv.base, s, 'PUT', '/api/v1/community/settings', { earning: { enabled: false } })).status).toBe(200);
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  gates.clear();
   for (const id of created.splice(0).reverse()) expect((await call(srv.base, s, 'DELETE', `/api/v1/automation/actions/${id}`)).status).toBe(200);
 });
 
@@ -83,14 +111,22 @@ afterAll(async () => {
   cleanup(dir);
 });
 
-/** Primo tentativo con il generatore `first`; appena il nuovo tentativo è in coda, generatore `second`. */
+/**
+ * Primo tentativo con il generatore `first`; a decisioni persistite e nuovo tentativo in coda, generatore `second` e
+ * rilascio del nuovo tentativo. Una nuova estrazione nel nuovo tentativo chiamerebbe `saveDecisions`: non deve accadere.
+ */
 async function twoAttempts(a: string, first: number | number[], second: number, total = 2): Promise<void> {
   forceRandom(Array.isArray(first) ? 0.5 : first, Array.isArray(first) ? [...first] : []);
   await manualRun(a);
   await waitUntil(() => runs(a).length === 2, 10_000);
+  expect(runs(a)[1]).toMatchObject({ status: 'queued', attempt: 2 });
+  expect(Object.keys((argsOf(runs(a)[1]!).__decisions ?? {}) as object).length).toBeGreaterThan(0);
+  const spy = vi.spyOn(store(), 'saveDecisions');
   rnd.queue = [];
   rnd.fallback = second;
+  release(a);
   await waitUntil(settled(a, total), 15_000);
+  expect(spy).not.toHaveBeenCalled();
 }
 
 describe('Strutture: gruppi annidati, cicli, nuovi tentativi multipli', () => {
@@ -98,7 +134,7 @@ describe('Strutture: gruppi annidati, cicli, nuovi tentativi multipli', () => {
     const a = await action({
       name: 'dec annidati',
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [randomGroup('outer', [randomGroup('inner', [add('A', 'twitch:dn', 10), add('B', 'twitch:dn', 50)]), add('C', 'twitch:dn', 1000)]), boom()],
     });
     // Tentativo 1: esterno → inner (0.1), interno → B (0.9). Al nuovo tentativo 0.9 sceglierebbe C all'esterno.
@@ -112,7 +148,7 @@ describe('Strutture: gruppi annidati, cicli, nuovi tentativi multipli', () => {
     const a = await action({
       name: 'dec ciclo',
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [node('loop', 'logic.repeat', { count: '3' }, [randomGroup('g', [add('A', 'twitch:dl', 1), add('B', 'twitch:dl', 100)])]), boom()],
     });
     await twoAttempts(a, [0.1, 0.9, 0.1], 0.9);
@@ -126,16 +162,21 @@ describe('Strutture: gruppi annidati, cicli, nuovi tentativi multipli', () => {
     const a = await action({
       name: 'dec tre tentativi',
       maxAttempts: 3,
-      retryDelayMs: 1000,
+      retryDelayMs: 300_000,
       subActions: [randomGroup('g1', [add('A1', 'twitch:d3', 10), add('B1', 'twitch:d3', 50)]), failOn('f1', 1), randomGroup('g2', [add('C', 'twitch:d3', 1), add('D', 'twitch:d3', 5)]), failOn('f2', 2)],
     });
     forceRandom(0.1);
     await manualRun(a);
     await waitUntil(() => runs(a).length === 2, 10_000);
     rnd.fallback = 0.9; // tentativo 2: g1 ripetuto (A1), g2 nuovo → D
+    release(a);
     await waitUntil(() => runs(a).length === 3, 10_000);
+    expect(Object.keys(argsOf(runs(a)[2]!).__decisions as object)).toHaveLength(2); // g1 e g2 registrate prima del terzo
     rnd.fallback = 0.1; // tentativo 3: g1 e g2 ripetuti
+    const spy3 = vi.spyOn(store(), 'saveDecisions');
+    release(a);
     await waitUntil(settled(a, 3), 15_000);
+    expect(spy3).not.toHaveBeenCalled();
     expect(runs(a).map((x) => x.status)).toEqual(['failed', 'failed', 'done']);
     expect(balance('twitch:d3')).toBe(15);
     expect(ledger('twitch:d3').map((x) => x.delta)).toEqual([10, 5]);
@@ -149,7 +190,7 @@ describe('Valori casuali', () => {
     const a = await action({
       name: 'dec valori',
       maxAttempts: 2,
-      retryDelayMs: 1500,
+      retryDelayMs: 300_000,
       subActions: [node('c', 'core.random_choice', { name: 'scelta', options: 'x\ny\nz' }), node('f', 'file.read_lines', { path: 'righe.txt', mode: 'random', into: 'riga' }), boom()],
     });
     await twoAttempts(a, 0.1, 0.9);
@@ -162,7 +203,7 @@ describe('Valori casuali', () => {
 
 describe('Errori: decisione non più valida, salvataggio non riuscito, limite', () => {
   it('figlio scelto rimosso tra i tentativi: errore esplicito, nessuna nuova estrazione, nessun effetto', async () => {
-    const a = await action({ name: 'dec non valida', maxAttempts: 2, retryDelayMs: 1500, subActions: [randomGroup('g', [add('A', 'twitch:dv', 10), add('B', 'twitch:dv', 50)]), boom()] });
+    const a = await action({ name: 'dec non valida', maxAttempts: 2, retryDelayMs: 300_000, subActions: [randomGroup('g', [add('A', 'twitch:dv', 10), add('B', 'twitch:dv', 50)]), boom()] });
     forceRandom(0.1);
     await manualRun(a);
     await waitUntil(() => runs(a).length === 2, 10_000);
@@ -170,6 +211,7 @@ describe('Errori: decisione non più valida, salvataggio non riuscito, limite', 
       const g = (x.subActions as { children: { id: string }[] }[])[0]!;
       g.children = g.children.filter((c) => c.id !== 'A');
     });
+    release(a);
     await waitUntil(settled(a, 2), 10_000);
     expect(runs(a)[1]!.error).toMatch(/non più valida/);
     expect(balance('twitch:dv')).toBe(10);
@@ -180,7 +222,7 @@ describe('Errori: decisione non più valida, salvataggio non riuscito, limite', 
     ['eccezione', () => { throw new Error('disco pieno'); }],
     ['nessuna riga aggiornata', () => false],
   ])('saveDecisions non riuscito (%s): il ramo non parte, il nuovo tentativo sceglie e produce un solo effetto', async (_label, impl) => {
-    const a = await action({ name: 'dec salvataggio', maxAttempts: 2, retryDelayMs: 500, subActions: [randomGroup('g', [add('A', 'twitch:ds', 10), add('B', 'twitch:ds', 50)])] });
+    const a = await action({ name: 'dec salvataggio', maxAttempts: 2, retryDelayMs: 300_000, subActions: [randomGroup('g', [add('A', 'twitch:ds', 10), add('B', 'twitch:ds', 50)])] });
     const user = 'twitch:ds';
     const before = balance(user);
     const spy = vi.spyOn(store(), 'saveDecisions').mockImplementationOnce(impl as () => boolean);
@@ -190,6 +232,7 @@ describe('Errori: decisione non più valida, salvataggio non riuscito, limite', 
     expect(runs(a)[0]!.error).toMatch(/non salvata/);
     expect(balance(user)).toBe(before);
     rnd.fallback = 0.9;
+    release(a);
     await waitUntil(settled(a, 2), 10_000);
     expect(runs(a).map((x) => x.status)).toEqual(['failed', 'done']);
     expect(balance(user)).toBe(before + 50);
@@ -200,12 +243,14 @@ describe('Errori: decisione non più valida, salvataggio non riuscito, limite', 
     const a = await action({
       name: 'dec limite',
       maxAttempts: 2,
-      retryDelayMs: 500,
+      retryDelayMs: 300_000,
       timeoutMs: 120_000,
       subActions: [node('loop', 'logic.repeat', { count: String(MAX_DECISIONS + 1) }, [randomGroup('g', [add('A', 'twitch:dmax', 1), add('B', 'twitch:dmax', 1)])])],
     });
     forceRandom(0.1);
     await manualRun(a);
+    await waitUntil(() => runs(a).length === 2, 60_000);
+    release(a);
     await waitUntil(settled(a, 2), 60_000);
     const r = runs(a);
     expect(r.map((x) => x.status)).toEqual(['failed', 'failed']);
@@ -245,7 +290,7 @@ describe('Ambito della persistenza', () => {
     const a = await action({
       name: 'dec riservati',
       maxAttempts: 2,
-      retryDelayMs: 2000,
+      retryDelayMs: 300_000,
       subActions: [node('s', 'core.set_argument', { name: '__decisions', value: '{"AAAAAAAAAAAAAAAAAAAAAA":[1,"B"]}' }), randomGroup('g', [add('A', 'twitch:dr', 10), add('B', 'twitch:dr', 50)]), boom()],
     });
     forceRandom(0.1);
@@ -260,17 +305,23 @@ describe('Ambito della persistenza', () => {
     expect('__decisions' in dto.body.args).toBe(false);
     expect(dto.body.args.__runKey).toBe(runs(a)[0]!.id);
     rnd.fallback = 0.9;
+    const spyR = vi.spyOn(store(), 'saveDecisions');
+    release(a);
     await waitUntil(settled(a, 2), 10_000);
+    expect(spyR).not.toHaveBeenCalled();
     expect(balance('twitch:dr')).toBe(10);
   });
 
   it('azione concatenata: decide da sé, anche quando parte dal nuovo tentativo del chiamante', async () => {
-    const q = await action({ name: 'dec concatenata', maxAttempts: 2, retryDelayMs: 1500, subActions: [randomGroup('g', [add('C', 'twitch:dc', 1), add('D', 'twitch:dc', 5)]), boom()] });
-    const p = await action({ name: 'dec chiamante', maxAttempts: 2, retryDelayMs: 1500, subActions: [randomGroup('g', [add('A', 'twitch:dc', 10), add('B', 'twitch:dc', 50)]), node('q', 'core.run_action', { actionId: q, wait: false }), boom()] });
+    const q = await action({ name: 'dec concatenata', maxAttempts: 2, retryDelayMs: 300_000, subActions: [randomGroup('g', [add('C', 'twitch:dc', 1), add('D', 'twitch:dc', 5)]), boom()] });
+    const p = await action({ name: 'dec chiamante', maxAttempts: 2, retryDelayMs: 300_000, subActions: [randomGroup('g', [add('A', 'twitch:dc', 10), add('B', 'twitch:dc', 50)]), node('q', 'core.run_action', { actionId: q, wait: false }), boom()] });
     forceRandom(0.1);
     await manualRun(p);
     await waitUntil(() => runs(p).length === 2 && runs(q).length === 2, 10_000);
     rnd.fallback = 0.9;
+    release(p, q); // il nuovo tentativo di P avvia una nuova esecuzione di Q, che a sua volta mette in coda il proprio nuovo tentativo
+    await waitUntil(() => runs(q).length === 4 && runs(q).some((x) => x.status === 'queued'), 10_000);
+    release(q);
     await waitUntil(() => settled(p, 2)() && settled(q, 4)(), 20_000);
     // P: A una volta. Q del primo tentativo: C (ripetuto nel suo nuovo tentativo).
     // Q avviata dal nuovo tentativo di P: esecuzione nuova, sceglie D (0.9), ripetuto.
@@ -279,62 +330,83 @@ describe('Ambito della persistenza', () => {
   });
 
   it('rimessa in coda: esecuzione nuova, decisioni nuove', async () => {
-    const a = await action({ name: 'dec rimessa', maxAttempts: 2, retryDelayMs: 1000, subActions: [randomGroup('g', [add('A', 'twitch:dq', 10), add('B', 'twitch:dq', 50)]), boom()] });
+    const a = await action({ name: 'dec rimessa', maxAttempts: 2, retryDelayMs: 300_000, subActions: [randomGroup('g', [add('A', 'twitch:dq', 10), add('B', 'twitch:dq', 50)]), boom()] });
     await twoAttempts(a, 0.1, 0.1);
     expect(balance('twitch:dq')).toBe(10);
     rnd.fallback = 0.9;
     expect((await call(srv.base, s, 'POST', `/api/v1/automation/runs/${runs(a)[0]!.id}/requeue`)).status).toBe(200);
+    await waitUntil(() => runs(a).length === 4 && runs(a).some((x) => x.status === 'queued'), 10_000);
+    release(a);
     await waitUntil(settled(a, 4), 15_000);
     expect(balance('twitch:dq')).toBe(60);
     expect(ledger('twitch:dq')).toHaveLength(2);
   });
 
   it('isolamento: due esecuzioni della stessa azione tengono ciascuna le proprie decisioni', async () => {
-    const a = await action({ name: 'dec isolamento', maxAttempts: 2, retryDelayMs: 2500, subActions: [randomGroup('g', [add('A', '%who%', 10), add('B', '%who%', 50)]), boom()] });
+    const a = await action({ name: 'dec isolamento', maxAttempts: 2, retryDelayMs: 300_000, subActions: [randomGroup('g', [add('A', '%who%', 10), add('B', '%who%', 50)]), boom()] });
     forceRandom(0.1);
     await manualRun(a, { who: 'twitch:iso1' });
     await waitUntil(() => runs(a).length === 2, 10_000);
     rnd.fallback = 0.9;
     await manualRun(a, { who: 'twitch:iso2' });
     await waitUntil(() => runs(a).length === 4, 10_000);
+    // Ritiro il generatore su 0.1: un nuovo tentativo di iso2 che estraesse di nuovo sceglierebbe A, uno di iso1 con 0.9 sceglierebbe B.
+    const spyI = vi.spyOn(store(), 'saveDecisions');
+    release(a);
     await waitUntil(settled(a, 4), 15_000);
+    expect(spyI).not.toHaveBeenCalled();
     expect(balance('twitch:iso1')).toBe(10);
     expect(balance('twitch:iso2')).toBe(50);
   });
 });
 
 describe('Rami paralleli', () => {
-  it('stessa macro in due rami paralleli con tempi invertiti al nuovo tentativo: ogni ramo ritrova la propria decisione', async () => {
+  it('stessa macro in due rami paralleli con ordine di arrivo invertito al nuovo tentativo: ogni ramo ritrova la propria decisione', async () => {
     const m = await action({
       name: 'dec macro parallela',
       kind: 'macro',
       inputs: [{ name: 'who', required: true }],
       subActions: [randomGroup('g', [node('A', 'core.global_set', { name: 'dec_par_%who%', value: 'A' }), node('B', 'core.global_set', { name: 'dec_par_%who%', value: 'B' })])],
     });
-    const branch = (id: string, who: string, ms: number) => node(id, 'logic.group', {}, [node(`${id}d`, 'core.delay', { ms: String(ms) }), node(`${id}c`, 'core.call_macro', { macroId: m, inputs: `{"who": "${who}"}` })]);
-    const a = await action({ name: 'dec parallelo', maxAttempts: 2, retryDelayMs: 2000, subActions: [node('par', 'logic.group', { concurrent: true }, [branch('x', 'x', 0), branch('y', 'y', 300)]), boom()] });
-    // Tentativo 1: le due attese (core.delay usa Math.random) consumano 0.5 e 0.5; poi x decide per primo → A (0.1), y → B (0.9).
-    forceRandom(0.5, [0.5, 0.5, 0.1, 0.9]);
+    // Ogni ramo attende un cancello aperto dal test, chiama la macro e segna il tentativo in cui ha finito.
+    const branch = (who: string) => node(`b${who}`, 'logic.group', {}, [node(`g${who}`, 'test.gate', { name: who }), node(`c${who}`, 'core.call_macro', { macroId: m, inputs: `{"who": "${who}"}` }), node(`d${who}`, 'core.global_set', { name: `dec_done_${who}`, value: '%attempt%' })]);
+    const a = await action({ name: 'dec parallelo', maxAttempts: 2, retryDelayMs: 300_000, subActions: [node('par', 'logic.group', { concurrent: true }, [branch('x'), branch('y')]), boom()] });
+    const done = (who: string) => String(globalValue(`dec_done_${who}`)); // il valore è salvato come numero
+    armGate('x');
+    armGate('y');
+    forceRandom(0.1);
     await manualRun(a);
+    await waitUntil(() => gateWaiting('x') === 1 && gateWaiting('y') === 1, 10_000);
+    // Tentativo 1: x arriva per primo e decide A (0.1); poi y decide B (0.9).
+    openGate('x');
+    await waitUntil(() => done('x') === '1', 10_000);
+    rnd.fallback = 0.9;
+    openGate('y');
     await waitUntil(() => runs(a).length === 2, 10_000);
     expect([globalValue('dec_par_x'), globalValue('dec_par_y')]).toEqual(['A', 'B']);
-    // Nuovo tentativo con tempi invertiti: y raggiunge la macro per primo.
-    await editAction(a, (x) => {
-      const kids = (x.subActions as { children: { children: { params: Record<string, unknown> }[] }[] }[])[0]!.children;
-      kids[0]!.children[0]!.params.ms = '300';
-      kids[1]!.children[0]!.params.ms = '0';
-    });
-    rnd.queue = [];
+    // Nuovo tentativo con ordine invertito: y raggiunge la macro per primo. Un'estrazione nuova darebbe 0.1 a y (A).
+    armGate('x');
+    armGate('y');
     rnd.fallback = 0.1;
+    const spy = vi.spyOn(store(), 'saveDecisions');
+    release(a);
+    await waitUntil(() => gateWaiting('x') === 1 && gateWaiting('y') === 1, 10_000);
+    openGate('y');
+    await waitUntil(() => done('y') === '2', 10_000);
+    openGate('x');
     await waitUntil(settled(a, 2), 10_000);
+    expect(done('x')).toBe('2');
     expect([globalValue('dec_par_x'), globalValue('dec_par_y')]).toEqual(['A', 'B']);
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it('id duplicati tra rami paralleli: la scelta ambigua fallisce prima dell’effetto (anche al nuovo tentativo)', async () => {
     const dup = () => randomGroup('dup', [add('dA', 'twitch:damb', 10), add('dB', 'twitch:damb', 50)]);
-    const a = await action({ name: 'dec ambigua', maxAttempts: 2, retryDelayMs: 500, subActions: [node('par', 'logic.group', { concurrent: true }, [dup(), dup()])] });
+    const a = await action({ name: 'dec ambigua', maxAttempts: 2, retryDelayMs: 300_000, subActions: [node('par', 'logic.group', { concurrent: true }, [dup(), dup()])] });
     forceRandom(0.1);
     await manualRun(a);
+    await waitUntil(() => runs(a).length === 2, 10_000);
+    release(a);
     await waitUntil(settled(a, 2), 10_000);
     const r = runs(a);
     expect(r.map((x) => x.status)).toEqual(['failed', 'failed']);

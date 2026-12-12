@@ -49,6 +49,14 @@ async function editAction(actionId: string, change: (a: Record<string, unknown>)
   expect((await call(srv.base, s, 'PUT', `/api/v1/automation/actions/${actionId}`, cur.body)).status).toBe(200);
 }
 
+/** Rende eseguibile il nuovo tentativo in coda (ritardo 5 minuti) solo quando il test l'ha deciso: nessuna corsa con i timer. */
+function releaseQueued(actionId: string): void {
+  const q = runs(actionId).find((r) => r.status === 'queued');
+  expect(q).toBeDefined();
+  srv.sf.ctx.db.run('UPDATE automation_runs SET not_before = 0 WHERE id = ?', [q!.id]);
+  srv.sf.modules.automation!.engine.pump();
+}
+
 const rnd = { fallback: 0.1 };
 function forceRandom(fallback: number): void {
   rnd.fallback = fallback;
@@ -121,7 +129,7 @@ describe('R-1 — valori del registro', () => {
   });
 
   it('random_number oltre MAX_SAFE_INTEGER: primo tentativo regolare, il nuovo tentativo ripete lo stesso valore', async () => {
-    const a = await action({ name: 'r1 grande', maxAttempts: 2, retryDelayMs: 500, subActions: [node('n', 'core.random_number', { name: 'n', min: BIG_MIN, max: BIG_MAX }), boom()] });
+    const a = await action({ name: 'r1 grande', maxAttempts: 2, retryDelayMs: 300_000, subActions: [node('n', 'core.random_number', { name: 'n', min: BIG_MIN, max: BIG_MAX }), boom()] });
     const expected = bigValue(0.25);
     expect(Number.isSafeInteger(expected)).toBe(false);
     forceRandom(0.25);
@@ -133,6 +141,7 @@ describe('R-1 — valori del registro', () => {
     expect(argsOf(first!).n).toBe(expected);
     expect(Object.values(argsOf(retryQueued!).__decisions as object)).toEqual([expected]);
     rnd.fallback = 0.75;
+    releaseQueued(a);
     await waitUntil(settled(a, 2), 10_000);
     const r = runs(a);
     expect(r.map((x) => x.error)).toEqual(['errore dopo l’effetto', 'errore dopo l’effetto']);
@@ -143,7 +152,7 @@ describe('R-1 — valori del registro', () => {
 
 describe('R-2 — maxAttempts ridotto con un nuovo tentativo già in coda', () => {
   it('il nuovo tentativo ripete la decisione originale; poi un’esecuzione nuova con maxAttempts 1 non scrive nulla; debugger invariato', async () => {
-    const a = await action({ name: 'r2 ridotto', maxAttempts: 2, retryDelayMs: 2000, subActions: [randomGroup('g', [add('A', 'twitch:r2', 10), add('B', 'twitch:r2', 50)]), boom()] });
+    const a = await action({ name: 'r2 ridotto', maxAttempts: 2, retryDelayMs: 300_000, subActions: [randomGroup('g', [add('A', 'twitch:r2', 10), add('B', 'twitch:r2', 50)]), boom()] });
     forceRandom(0.1);
     await manualRun(a);
     await waitUntil(() => runs(a).length === 2, 10_000);
@@ -159,6 +168,7 @@ describe('R-2 — maxAttempts ridotto con un nuovo tentativo già in coda', () =
     // 3. Il nuovo tentativo riusa A senza nuova estrazione (0.9 sceglierebbe B), senza scrivere.
     const spy = vi.spyOn(store(), 'saveDecisions');
     rnd.fallback = 0.9;
+    releaseQueued(a);
     await waitUntil(settled(a, 2), 10_000);
     const r = runs(a);
     expect(r.map((x) => [x.status, x.attempt, x.error])).toEqual([
