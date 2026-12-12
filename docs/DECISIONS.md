@@ -615,3 +615,26 @@ Prova and Debug in the editor must not cause effects by accident during a test.
   - rami che dipendono da stato esterno: saldo, variabili globali, risposte HTTP, ora.
   - Per un valore casuale che incide su un effetto va usato `core.random_number`.
 - **Limite residuo della 4.4.7, invariato:** le chiavi degli effetti (`subActionKey`) numerano le occorrenze per nodo nell'intera esecuzione. Se la stessa macro o lo stesso nodo con effetti viene raggiunto da rami paralleli, l'ordine di arrivo può cambiare tra un tentativo e l'altro. Le chiavi non sono state modificate.
+
+### D-62 — Percorsi delle decisioni compatti, scelta per id e limite di passi condiviso (Step 4.4.7e, 2026-12-12)
+Correzioni delle riserve R-3 e R-4 della review di 4.4.7 + 4.4.7d (D-61) e di un difetto distinto emerso nell'analisi: il conteggio dei passi nei rami paralleli.
+- **Memoria dei percorsi (R-3):** le occorrenze e le occorrenze in corso dei nodi stavano in mappe per esecuzione con chiavi a percorso completo, quindi la memoria cresceva come passi per profondità (misurati circa 47 MB in una prova avversa). Ora ogni nodo in esecuzione ha un frame con il riferimento al genitore e i contatori dei propri figli.
+  - Il percorso intero non è memorizzato: si ricompone risalendo i frame solo quando serve registrare o recuperare una decisione casuale.
+  - Ogni esecuzione ha la propria radice, senza stato condiviso. I contatori vivono quanto il nodo in esecuzione e crescono con i nodi distinti, non con i passi eseguiti.
+  - Un'esecuzione senza decisioni casuali non accumula percorsi.
+  - Nessun hash incrementale: avrebbe aggiunto lavoro a ogni nodo senza un vantaggio misurato.
+- **Compatibilità delle chiavi:** formato e semantica delle chiavi delle decisioni non cambiano (`<azione>:<nodo>#<occorrenza>` dalla radice, `<azione>@top#<n>` al livello principale). Un registro già salvato resta valido. La prova confronta il motore del commit `4526b83` con quello nuovo su cicli, macro, rami paralleli e scelta al livello principale.
+- **Scelta registrata riconosciuta per id (R-4):** prima la decisione si riconosceva per posizione e id insieme, e riordinare, disattivare o rimuovere un altro figlio faceva fallire il nuovo tentativo, senza doppio effetto. Ora il figlio registrato si cerca per id tra i figli attivi.
+  - Id presente una sola volta: si riusa quel figlio, anche se la posizione è cambiata.
+  - Id duplicato (la validazione non lo vieta): servono posizione e id insieme, altrimenti errore.
+  - Id non più presente: errore senza nuova estrazione e senza eseguire un altro figlio.
+  - Vale anche per la scelta casuale al livello principale.
+  - Un gruppo che non è più casuale non consulta la decisione registrata.
+  - Un figlio scelto modificato tenendo lo stesso id esegue il nuovo contenuto, come ogni nodo nei nuovi tentativi.
+- **Limite di passi (MAX_STEPS):** il contatore ora è uno solo per esecuzione, condiviso da macro, azioni in linea e rami paralleli.
+  - Prima ogni macro lavorava su una copia e al termine riscriveva il valore nel chiamante: due macro in parallelo si sovrascrivevano (registrati circa 6000 passi invece di circa 12.000) e il limite si aggirava.
+  - Controllo e incremento avvengono nello stesso tratto sincrono, senza aggiornamenti persi.
+  - Limite esatto di 10.000 passi: il nodo 10.000 può essere eseguito, il 10.001 no. Il valore registrato non supera mai 10.000 (prima, al limite, 10.001).
+  - Raggiunto il limite, nessun nodo parte, anche negli altri rami.
+  - Ogni nuova esecuzione e ogni nuovo tentativo ha un contatore indipendente, come le azioni concatenate. Il contatore non è un limite sull'intera catena.
+- **Prove:** `apps/server/test/p4-engine-limits-and-picks.test.ts`. Riserve aperte sui test, da trattare in un hardening successivo: la misura della memoria non è automatizzata nella suite; i test R-4 dipendono da `Math.random` globale e da `retryDelayMs`; alcuni test R-3 sono accoppiati alla struttura interna.
