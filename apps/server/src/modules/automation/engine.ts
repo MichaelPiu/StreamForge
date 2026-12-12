@@ -35,7 +35,13 @@ export interface RunCtx {
   action: ActionDef;
   args: Args;
   depth: number;
+  /**
+   * Passi eseguiti nell'esecuzione: il valore è condiviso con macro, azioni in linea e rami paralleli
+   * (stesso contatore, non una copia), quindi `MAX_STEPS` vale per l'intera esecuzione.
+   */
   steps: number;
+  /** Contatore sottostante a `steps`, uno per esecuzione e condiviso da tutti i contesti derivati. */
+  stepCounter: { n: number };
   log: string[];
   signal: AbortSignal;
   /** Sostituisce %variabili%, ~globali~ e $funzioni$. */
@@ -70,15 +76,15 @@ export interface RunCtx {
    * tentativi (`maxAttempts > 1`) o è già un nuovo tentativo (`attempt > 1`), e fuori dal debugger,
    * cioè quando `persist` non è null.
    * - `decisions`: registro dell'esecuzione (chiave del punto decisionale → valore), mai negli argomenti;
-   * - `occ` / `busy`: occorrenze e occorrenze in corso per ogni punto del percorso dei nodi;
+   * - `root`: frame radice dell'esecuzione (uno per esecuzione), da cui discendono i frame dei nodi; le
+   *   occorrenze e le occorrenze in corso stanno nei frame genitori, non in mappe globali;
    * - `persist`: scrive l'intero registro nella riga dell'esecuzione in corso, true se la riga è stata aggiornata.
    */
   idem: {
     runKey: string;
     counts: Map<string, number>;
     decisions: Map<string, DecisionValue>;
-    occ: Map<string, number>;
-    busy: Map<string, number>;
+    root: Frame;
     persist: ((json: string) => boolean) | null;
   };
 }
@@ -108,9 +114,40 @@ function withoutRunState(args: Record<string, unknown>): Record<string, unknown>
  * e rami paralleli (nodi diversi, quindi percorsi diversi). Vive in AsyncLocalStorage perché i rami
  * paralleli condividono lo stesso contesto. `ambiguous`: lo stesso nodo era già in corso sotto lo
  * stesso genitore (id duplicati tra rami paralleli), l'ordine delle occorrenze non è garantito.
+ *
+ * Ogni frame conserva solo il proprio passo (`key`, `n`), il riferimento al genitore e i contatori dei
+ * propri figli (`kids`): il percorso completo non è memorizzato e viene ricomposto da `framePath` solo
+ * quando serve una decisione, con lo stesso formato di sempre. La memoria dei contatori dura quanto il
+ * frame (cioè quanto il nodo in esecuzione) e cresce con i nodi distinti, non con i passi eseguiti.
  */
-type Frame = { path: string; ambiguous: boolean; node: SubActionNode | null };
-const ROOT_FRAME: Frame = { path: '', ambiguous: false, node: null };
+export interface Frame {
+  parent: Frame | null;
+  /** `<azione>:<nodo>` o `<azione>@top`; vuota nel frame radice. */
+  key: string;
+  n: number;
+  ambiguous: boolean;
+  node: SubActionNode | null;
+  /** Occorrenze e occorrenze in corso dei figli di questo frame, per chiave del figlio. */
+  kids: Map<string, { n: number; busy: number }>;
+}
+/** Frame radice di una nuova esecuzione: mai condiviso tra esecuzioni. */
+export function newRootFrame(): Frame {
+  return { parent: null, key: '', n: 0, ambiguous: false, node: null, kids: new Map() };
+}
+/** Percorso completo del frame (`/<azione>:<nodo>#n/...`), vuoto per la radice. */
+function framePath(f: Frame): string {
+  const parts: string[] = [];
+  for (let c: Frame | null = f; c && c.parent; c = c.parent) parts.push(`/${c.key}#${c.n}`);
+  return parts.reverse().join('');
+}
+/** Assegna in modo sincrono la prossima occorrenza di `key` sotto `parent`; `busy` conta quelle in corso. */
+function nextOccurrence(parent: Frame, key: string): { n: number; slot: { n: number; busy: number }; busyBefore: number } {
+  let slot = parent.kids.get(key);
+  if (!slot) parent.kids.set(key, (slot = { n: 0, busy: 0 }));
+  const busyBefore = slot.busy;
+  slot.n++;
+  return { n: slot.n, slot, busyBefore };
+}
 const frames = new AsyncLocalStorage<Frame>();
 
 const DECISION_KEY_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -153,16 +190,14 @@ export function parseDecisions(raw: unknown): Map<string, DecisionValue> | null 
 export function decide<T extends DecisionValue>(ctx: RunCtx, at: SubActionNode | null, compute: () => T, valid: (v: DecisionValue) => boolean, record = true): T {
   const idem = ctx.idem;
   if (!idem.persist) return compute();
-  const frame = frames.getStore() ?? ROOT_FRAME;
+  const frame = frames.getStore() ?? idem.root;
   let path: string;
   if (at) {
     if (frame.node !== at) throw new Error('Decisione casuale fuori dal proprio nodo');
-    path = frame.path;
+    path = framePath(frame);
   } else {
-    const k = `${frame.path}/${ctx.action.id}@top`;
-    const n = (idem.occ.get(k) ?? 0) + 1;
-    idem.occ.set(k, n);
-    path = `${k}#${n}`;
+    const k = `${ctx.action.id}@top`;
+    path = `${framePath(frame)}/${k}#${nextOccurrence(frame, k).n}`;
   }
   if (frame.ambiguous) throw new Error('Scelta casuale in rami paralleli con lo stesso nodo: ordine non ripetibile nei nuovi tentativi, nodo non eseguito');
   const key = decisionKey(path);
@@ -189,14 +224,38 @@ export function decide<T extends DecisionValue>(ctx: RunCtx, at: SubActionNode |
   return value;
 }
 
+/**
+ * Figlio registrato `[indice, id]` tra quelli attivi: se l'id compare una sola volta si usa quel figlio,
+ * qualunque sia la sua posizione (altri figli riordinati, disattivati, rimossi o aggiunti); se compare
+ * più volte (la validazione non vieta id duplicati tra fratelli) servono posizione e id insieme;
+ * se non compare più, undefined. Non sceglie mai un figlio con un id diverso da quello registrato.
+ */
+function registeredPick(list: SubActionNode[], v: DecisionValue): SubActionNode | undefined {
+  if (!Array.isArray(v) || typeof v[1] !== 'string') return undefined;
+  const id = v[1];
+  let found: SubActionNode | undefined;
+  let count = 0;
+  for (const n of list) {
+    if (n.id !== id) continue;
+    count++;
+    found = n;
+  }
+  if (count === 1) return found;
+  if (count > 1) {
+    const at = list[v[0]];
+    return at?.id === id ? at : undefined;
+  }
+  return undefined;
+}
+
 /** Scelta pesata di un nodo tra `list`, ripetibile tra i tentativi (azione casuale o gruppo casuale). */
 export function decidePick(ctx: RunCtx, at: SubActionNode | null, list: SubActionNode[]): SubActionNode | undefined {
   if (!list.length) return undefined;
-  const [i] = decide(ctx, at, (): [number, string] => {
+  const v = decide(ctx, at, (): [number, string] => {
     const p = list.length === 1 ? list[0]! : (weightedPick(list) ?? list[0]!);
     return [list.indexOf(p), p.id];
-  }, (v) => Array.isArray(v) && typeof v[1] === 'string' && list[v[0]]?.id === v[1], list.length > 1);
-  return list[i];
+  }, (rec) => registeredPick(list, rec) !== undefined, list.length > 1);
+  return registeredPick(list, v);
 }
 
 /**
@@ -893,7 +952,7 @@ export class AutomationEngine {
       }
       // Tutto ciò che l'esecuzione produce (eventi, messaggi in chat) porta questa origine.
       // Con le decisioni attive il percorso dei nodi parte dalla radice (non da un contesto ereditato).
-      await withOrigin(origin, () => (ctx.idem.persist ? frames.run(ROOT_FRAME, () => this.runTopLevel(ctx)) : this.runTopLevel(ctx)));
+      await withOrigin(origin, () => (ctx.idem.persist ? frames.run(ctx.idem.root, () => this.runTopLevel(ctx)) : this.runTopLevel(ctx)));
     } catch (e) {
       if (!(e instanceof BreakSignal)) {
         error = e instanceof Error ? e.message : String(e);
@@ -938,8 +997,6 @@ export class AutomationEngine {
       await this.runTopLevel(ctx);
     } catch (e) {
       if (!(e instanceof BreakSignal)) throw e;
-    } finally {
-      parent.steps = ctx.steps;
     }
   }
 
@@ -967,8 +1024,6 @@ export class AutomationEngine {
       await this.runTopLevel(ctx);
     } catch (e) {
       if (!(e instanceof BreakSignal)) throw e;
-    } finally {
-      parent.steps = ctx.steps;
     }
     for (const o of m.outputs ?? []) if (args.has(o)) parent.args.set(`${prefix}${o}`, args.get(o));
   }
@@ -993,12 +1048,20 @@ export class AutomationEngine {
   private makeCtx(runId: string, action: ActionDef, args: Args, depth: number, signal: AbortSignal, parent?: RunCtx): RunCtx {
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- le funzioni del contesto restano legate al motore
     const engine = this;
+    // Contatore dei passi condiviso con macro, azioni in linea e rami paralleli della stessa esecuzione.
+    const counter = parent ? parent.stepCounter : { n: 0 };
     const ctx: RunCtx = {
       runId,
       action,
       args,
       depth,
-      steps: parent?.steps ?? 0,
+      stepCounter: counter,
+      get steps() {
+        return counter.n;
+      },
+      set steps(v: number) {
+        counter.n = v;
+      },
       log: parent?.log ?? [],
       trace: parent?.trace ?? [],
       traceIndex: parent?.traceIndex ?? new Map(),
@@ -1007,7 +1070,7 @@ export class AutomationEngine {
       clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
-      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), occ: new Map(), busy: new Map(), persist: null },
+      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null },
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),
@@ -1049,23 +1112,22 @@ export class AutomationEngine {
     if (!idem.persist) return this.runNode(ctx, node);
     // Passo del percorso per le decisioni casuali, assegnato in modo sincrono prima di ogni attesa:
     // anche i figli di un gruppo parallelo ricevono le occorrenze nell'ordine dell'elenco.
-    const parent = frames.getStore() ?? ROOT_FRAME;
-    const k = `${parent.path}/${ctx.action.id}:${node.id}`;
-    const n = (idem.occ.get(k) ?? 0) + 1;
-    idem.occ.set(k, n);
-    const busy = idem.busy.get(k) ?? 0;
-    idem.busy.set(k, busy + 1);
-    const frame: Frame = { path: `${k}#${n}`, ambiguous: parent.ambiguous || busy > 0, node };
+    const parent = frames.getStore() ?? idem.root;
+    const key = `${ctx.action.id}:${node.id}`;
+    const { n, slot, busyBefore } = nextOccurrence(parent, key);
+    slot.busy++;
+    const frame: Frame = { parent, key, n, ambiguous: parent.ambiguous || busyBefore > 0, node, kids: new Map() };
     return frames.run(frame, () => this.runNode(ctx, node)).finally(() => {
-      const b = (idem.busy.get(k) ?? 1) - 1;
-      if (b > 0) idem.busy.set(k, b);
-      else idem.busy.delete(k);
+      slot.busy--;
     });
   }
 
   private async runNode(ctx: RunCtx, node: SubActionNode): Promise<Flow> {
     if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
-    if (++ctx.steps > MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
+    // Il contatore è condiviso dall'intera esecuzione e si controlla e incrementa in modo sincrono: oltre il
+    // limite nessun nodo parte (anche negli altri rami) e il valore non supera mai MAX_STEPS.
+    if (ctx.steps >= MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
+    ctx.steps++;
     if (ctx.beforeNode) {
       const p0 = Date.now();
       await ctx.beforeNode(ctx, node);

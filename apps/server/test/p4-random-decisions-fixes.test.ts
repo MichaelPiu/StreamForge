@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Database } from '../src/core/db/database.ts';
-import { decide, isDecisionValue, parseDecisions, type RunCtx } from '../src/modules/automation/engine.ts';
+import { decide, isDecisionValue, newRootFrame, parseDecisions, type RunCtx } from '../src/modules/automation/engine.ts';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
 // Correzioni R-1 e R-2 della review di 4.4.7 + 4.4.7d.
@@ -93,7 +93,7 @@ describe('R-1 — valori del registro', () => {
   it('decide: un intero oltre MAX_SAFE_INTEGER passa da JSON e torna identico; un valore non finito non viene registrato', () => {
     const saved: string[] = [];
     const ctx = (persist: (json: string) => boolean) =>
-      ({ action: { id: 'act' }, idem: { runKey: 'r', counts: new Map(), decisions: new Map(), occ: new Map(), busy: new Map(), persist } }) as unknown as RunCtx;
+      ({ action: { id: 'act' }, idem: { runKey: 'r', counts: new Map(), decisions: new Map(), root: newRootFrame(), persist } }) as unknown as RunCtx;
     const big = bigValue(0.37);
     expect(Number.isSafeInteger(big)).toBe(false);
     const c1 = ctx((j) => (saved.push(j), true));
