@@ -701,3 +701,179 @@ Correzione del rischio residuo registrato in D-62 (4.4.7i) e analizzato in 4.4.7
   - T1, T2 e T3 riproducono i percorsi con un riavvio reale del server.
   - Con la protezione rimossa (mutazione su copia), T2 e T3 osservano il doppio effetto e T1 la perdita dell'esecuzione.
   - Altre mutazioni intercettate: protezione solo per «dead», nessun filtro sul sottoscrittore, protezione anche con la consegna `done`, nessuna protezione per «pending».
+
+## Inventario degli oggetti virtuali (Fase 4, Step 4.5)
+
+Decisioni D-64–D-74, approvate dal proprietario il 2026-12-17 (Step 4.5.1), dopo le analisi 4.5.0 e 4.5.0a, con le precisazioni dello Step 4.5.1a. **Nessuna è ancora implementata** e nessun test citato qui esiste ancora. Tutto vive nel modulo facoltativo `community` (spento per impostazione predefinita, D-39): nessun nuovo modulo, timer o dipendenza.
+
+### D-64 — Catalogo, saldi per scadenza, operazioni e movimenti in sola aggiunta
+- **Scelta:** modello ibrido con quattro tabelle nuove (migrazione `community/0003_inventory`, solo aggiunte): catalogo, saldo per utente, oggetto e scadenza, operazioni, movimenti (una riga per lotto toccato). Operazione, movimenti e saldi cambiano nella stessa transazione.
+- **Alternative scartate:** un solo saldo per utente e oggetto (non regge scadenze diverse); lotti di acquisizione senza registro (perde lo storico); registro con saldo sempre ricalcolato (lento, deve ricostruire i lotti).
+- **Schema di riferimento** (i dettagli si fissano nello Step 4.5.2):
+
+```sql
+CREATE TABLE community_inventory_items (
+  id TEXT PRIMARY KEY, name_key TEXT NOT NULL UNIQUE,
+  def TEXT NOT NULL CHECK (json_valid(def)), archived_at INTEGER
+);
+CREATE TABLE community_inventory (
+  user TEXT NOT NULL COLLATE NOCASE, item_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  quantity INTEGER NOT NULL CHECK (quantity > 0 AND quantity <= 1000000),
+  PRIMARY KEY (user, item_id, expires_at)
+);
+CREATE INDEX community_inventory_item ON community_inventory(item_id);
+CREATE INDEX community_inventory_expiry ON community_inventory(expires_at) WHERE expires_at > 0;
+CREATE TABLE community_inventory_ops (
+  id TEXT PRIMARY KEY, idem_key TEXT UNIQUE, fingerprint TEXT,   -- NULL solo per le scadenze
+  kind TEXT NOT NULL CHECK (kind IN ('grant','purchase','use','transfer','expire','revoke')),
+  ref TEXT, actor TEXT, reason TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL CHECK (json_valid(result)), created_at INTEGER NOT NULL
+);
+CREATE INDEX community_inventory_ops_ref ON community_inventory_ops(ref) WHERE ref IS NOT NULL;
+CREATE TABLE community_inventory_moves (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL REFERENCES community_inventory_ops(id),
+  user TEXT NOT NULL COLLATE NOCASE, item_id TEXT NOT NULL, item_name TEXT NOT NULL,
+  expires_at INTEGER NOT NULL, delta INTEGER NOT NULL CHECK (delta <> 0),
+  lot_after INTEGER NOT NULL CHECK (lot_after >= 0), created_at INTEGER NOT NULL
+);
+CREATE INDEX community_inventory_moves_user ON community_inventory_moves(user, seq);
+CREATE INDEX community_inventory_moves_item ON community_inventory_moves(item_id, seq);
+CREATE INDEX community_inventory_moves_op ON community_inventory_moves(op_id);
+```
+
+- **Integrità (`inventoryVerify()`):**
+  - per ogni utente, oggetto e scadenza, la somma dei movimenti è la quantità del lotto (0 se la riga manca);
+  - ogni `lot_after` coincide con il saldo progressivo del suo lotto, in ordine di `seq`, e quel saldo non va mai sotto zero;
+  - ogni operazione ha almeno una riga di movimento e ogni riga ha la sua operazione;
+  - nei trasferimenti uscite ed entrate coincidono per scadenza, stesso oggetto, utenti diversi;
+  - le righe di scadenza sono solo negative e riguardano lotti con `expires_at > 0` già superato.
+- **Numeri:** quantità, TTL, timestamp e somme sono interi rappresentabili senza perdita di precisione (`Number.isSafeInteger`; i timestamp entro `MAX_TIME_MS`).
+- **Limiti:** quantità di un lotto e saldo complessivo di utente e oggetto (tutti i lotti) si controllano entrambi; massimo 1.000.000 (o `maxPerUser`, D-66). Per operazione: assegnazione da 1 a 10.000; trasferimento da 1 a 100; consumo tramite chat da 1 a 100. Limiti ulteriori richiedono approvazione.
+- **Crescita:** operazioni e movimenti non si eliminano (come il registro dei punti, D-45 Q1).
+
+### D-65 — Scadenze lazy, senza timer
+- **Unità:** millisecondi UTC interi; `expires_at = 0` significa senza scadenza.
+- **Confine:** disponibile se `expires_at = 0` oppure `expires_at > now`; a `now = expires_at` è scaduto. Un solo `now` per transazione.
+- **Letture:** filtrano sempre le scadenze; non dipendono dal fatto che la scadenza sia già stata materializzata.
+- **Consumo:** ordine `expires_at = 0, expires_at ASC` (prima ciò che scade prima, i senza scadenza per ultimi). Il trasferimento conserva la scadenza di ogni lotto.
+- **Assegnazioni:** nessuna può creare una quantità già scaduta (scadenza assoluta `<= now` rifiutata, TTL positivo).
+- **Materializzazione:** un'operazione `expire` (senza chiave di idempotenza) con i suoi movimenti e la rimozione del lotto, in un'unica transazione. Avviene durante le scritture sulla stessa coppia utente-oggetto e all'avvio del modulo, in transazioni a blocchi (500 lotti).
+- **Perché senza chiave:** una chiave `expire:<utente>:<oggetto>:<scadenza>` poteva ripetersi (orologio spostato indietro, stessa scadenza riassegnata) e bloccare per sempre la coppia utente-oggetto. La rimozione del lotto nella stessa transazione basta.
+- **Orologio spostato indietro:** i lotti già materializzati non tornano; quelli non ancora materializzati tornano disponibili. Limite accettato.
+- **Da misurare:** il costo della pulizia all'avvio su database grandi (lineare nei lotti scaduti, non ancora misurato).
+
+### D-66 — Catalogo archiviabile
+- **Campi:** nome, descrizione, icona, `enabled`, `transferable` (falso per impostazione predefinita), `maxPerUser` (0 = 1.000.000), `ttlSec` (assente = non scade; vale solo per le assegnazioni successive). Massimo 300 oggetti complessivi, **compresi gli archiviati**: l'archiviazione non libera un posto.
+- **Id:** generati solo dal server, mai riutilizzati. Nessuna eliminazione fisica: solo archiviazione, rifiutata se un premio cita l'oggetto.
+- **Nomi:** unici su `name_key` = NFKC, spazi compattati e rimossi ai bordi, minuscole (`toLowerCase`, indipendente dalla lingua del sistema). **Nella 0.4.0 i nomi degli oggetti archiviati restano riservati.**
+- **Restrizioni sui nomi:** solo quelle necessarie: nome non vuoto, nessun carattere di controllo, e non può terminare con uno spazio seguito da un numero intero (serve a `!use <nome> [n]`, D-70). I caratteri simili di alfabeti diversi (omografi) non sono rilevati.
+- **Risoluzione di un riferimento:** prima l'id esatto, poi `name_key`.
+- **Oggetto disattivato o archiviato:** bloccati assegnazione, acquisto, uso e trasferimento; consentiti consultazione (marcato «non attivo»), revoca amministrativa e scadenza. `has_item` risponde falso.
+- **`maxPerUser` ridotto sotto un saldo:** nessuna confisca; si rifiutano le nuove entrate finché il saldo non scende; uso e uscite restano possibili.
+
+### D-67 — Premi inventario: esclusivi, atomici, non rimborsabili dopo la consegna
+- **Premio:** nuovo `fulfil.kind = 'items'` con `grants` (da 1 a 5 oggetti diversi). `grants` è ammesso solo con `items`: nessun premio misto con azione o suono. I premi esistenti non cambiano.
+- **Atomicità:** controlli sugli oggetti, addebito, riscatto, assegnazione ed evasione in una sola transazione, in questo ordine; se un controllo fallisce non si addebita nulla. Il riscatto nasce evaso e `fulfilAutomatic` non interviene. Un oggetto disattivato, archiviato o oltre `maxPerUser` annulla l'acquisto.
+- **Nessun rimborso** ordinario o automatico dopo la consegna: errore 409 `items_delivered`. La decisione si basa sui dati immutabili del riscatto (operazioni con `ref` = id del riscatto), non sulla configurazione corrente del premio. Modificare il premio, disattivare o archiviare l'oggetto, trasferire o far scadere non cambia nulla.
+- **Nessuna nuova evasione:** un riscatto inventario non può essere evaso di nuovo tramite endpoint o sub-action (oggi nessuna sub-action evade riscatti).
+- **Rettifiche:** esplicite e tracciate (revoca degli oggetti, D-69; punti con la rettifica esistente), con motivo e riferimento al riscatto. Non liberano scorte né limiti per utente.
+- **Avviso:** la dashboard comunica chiaramente la non rimborsabilità dei premi inventario.
+- **Conferma per gli acquisti da chat:** prima dell'addebito serve una conferma esplicita. Il meccanismo si progetta nello Step 4.5.7, senza nuovi timer. Requisiti: la conferma è legata all'identità completa `piattaforma:login` dell'acquirente e alla specifica offerta; una conferma ripetuta non genera un secondo acquisto; se prezzo o contenuto del premio cambiano prima della conferma, si conferma di nuovo. I premi tradizionali non cambiano.
+- **Blocco fino alla conferma:** l'unico percorso d'acquisto oggi è la sub-action `community.buy` (usata da `!buy`). Finché il requisito qui sopra non è soddisfatto, `community.buy` rifiuta i premi `items` senza addebito, quindi nessuna automazione può acquistarli. Il trattamento delle invocazioni non originate dalla chat si definisce nello Step 4.5.7.
+- **Evento `community_redemption`:** resta, e non cambia la natura atomica e definitiva del riscatto. La pubblicazione avviene dopo il commit e un suo fallimento non può far apparire fallito un acquisto già registrato.
+- **Alternative scartate:** rimborso di quantità equivalenti (può togliere oggetti di un altro acquisto); provenienza tracciata per unità (complessa e segue i trasferimenti verso terzi).
+
+### D-68 — Cinque sub-action Community; trasferimenti solo tramite automazioni (applica D-45 Q3)
+
+| Sub-action | Parametri | Argomenti restituiti | Chiave |
+|---|---|---|---|
+| `community.give_item` | `user`, `item`, `quantity` (1), `expiresInSec` facoltativo, `reason` | `itemOk`, `itemDuplicate`, `itemError`, `itemQuantity`, `inventoryItemName` | `invgive:` + chiave del nodo |
+| `community.use_item` | `user`, `item`, `quantity` (1) | `useOk`, `useDuplicate`, `useError`, `itemQuantity` | `invuse:` + chiave del nodo |
+| `community.transfer_item` | `from`, `to`, `item`, `quantity` | `itemTransferOk`, `itemTransferDuplicate`, `itemTransferError` | `invxfer:` + chiave del nodo |
+| `community.get_inventory` | `user`, `into` (`inventory`), `limit` (10) | `<into>Text`, `<into>Count`, `<into>N`, `<into>NQuantity` | sola lettura |
+| `community.has_item` | `user`, `item`, `quantity` (1) | `hasItem`, `itemQuantity` | sola lettura |
+
+- **Errori:** `not_found`, `disabled`, `invalid`, `insufficient`, `limit`, `blocked`, `not_transferable`, `conflict`.
+- **Argomenti:** le nuove sub-action usano `inventoryItemName`, perché `itemName` è già impostato da `community.buy`; gli argomenti esistenti non si rinominano. Nello Step 4.5.5 si verifica l'intero insieme dei nuovi argomenti contro il catalogo esistente. Un'esecuzione successiva della stessa sub-action sovrascrive i propri argomenti, secondo la semantica attuale del motore.
+- **Trasferimento, limiti:** stessa piattaforma; destinatario già noto; al massimo 100 unità; oggetto `transferable`; limite del destinatario; mittente e destinatario non bloccati; mai verso sé stessi (confronto senza maiuscole). Uscita ed entrata sono una sola operazione. Nessun limite giornaliero nella 0.4.0.
+- **Nessuna rotta API e nessuna operazione dalla dashboard per trasferire.**
+- **Confine di autorizzazione:** le automazioni configurate dall'amministratore. Quelle esposte agli spettatori non devono permettere di scegliere un mittente diverso dalla propria identità, salvo un comportamento amministrativo configurato esplicitamente.
+- **Audit:** l'operazione registra mittente, destinatario, azione ed esecuzione; in più una voce nel log di audit.
+- **Fuori perimetro:** `points.transfer` non ha limiti né controllo di conflitto sulla chiave. È un problema separato, da valutare, che non blocca l'inventario.
+
+### D-69 — Assegnazioni e revoche amministrative tracciate
+- **Richiedono:** permesso `community:adjust` (regola esplicita in `permissions.ts`), motivo obbligatorio (3–300 caratteri), identificazione dell'attore, chiave idempotente, e riferimento facoltativo all'operazione o al riscatto originale.
+- **Assegnazione:** nuova acquisizione, con il TTL del catalogo o una scadenza assoluta futura. **Revoca:** toglie quantità disponibili, mai sotto zero.
+- **Uso per conto dell'utente:** distinto dalla revoca. Richiede `community:adjust`, motivo, attore autenticato, chiave idempotente e audit; rispetta le quantità disponibili e, dopo il commit, emette `community_item_used` (D-70). La revoca non genera eventi di consumo.
+- **Utenti bloccati:** la revoca resta consentita (anche come nuovo tentativo), con permessi e audit, per poter gestire il loro inventario; assegnazione e uso per conto sono rifiutati.
+- Non sono un rimborso automatico e non modificano i movimenti originali: aggiungono nuovi movimenti.
+- **Compensazione automatica** di un'operazione: fuori perimetro.
+- **API interne:** elenco oggetti in `GET /api/v1/community` (`community:read`), salvataggio e archiviazione del catalogo (`community:write`), inventario di un utente e storico dei movimenti (`community:read`), rettifiche sotto il profilo utente (`community:adjust`). Nessuno scope External API (L-6) e nessun permesso nuovo.
+- **Interfaccia:** dentro `CommunityPage` (L-3). La dashboard genera l'id della richiesta con `crypto.getRandomValues` (`randomUUID` non esiste su HTTP in LAN).
+
+### D-70 — Comandi di chat disattivati e evento `community_item_used`
+- **Comandi:** `!inv` e `!use <nome> [n]`, installati **disattivati**. Cooldown per utente: 10 s e 5 s. Risposte di al massimo 200 caratteri («+N altri»), con messaggi d'errore fissi che non ripetono il testo dell'utente.
+- **Parsing di `!use`:** un solo token è sempre il nome. Con più token, l'ultimo è la quantità se è un intero (solo cifre ASCII `0`–`9`), altrimenti fa parte del nome. Il resto del testo è il nome. Quantità predefinita 1, massimo 100.
+
+| Testo | Nome | Quantità |
+|---|---|---|
+| `!use pozione` | `pozione` | 1 |
+| `!use pozione rossa 2` | `pozione rossa` | 2 |
+| `!use 2024` | `2024` | 1 |
+| `!use 2024 3` | `2024` | 3 |
+| `!use pozione 0` · `!use pozione 101` | — | errore di quantità, senza consumo |
+| `!use pozione -1` · `!use pozione 2.5` | tutto il testo | 1 (di norma `not_found`) |
+| `!use` | — | errore fisso, senza consumo |
+
+  La restrizione sui nomi (D-66) usa la stessa definizione di intero: `Anno 2024` non è un nome ammesso, `2024` e `3 stelle` sì.
+- **Identità:** quella completa `piattaforma:login` del mittente reale, mai presa dal testo del comando; il solo login non basta e per questi comandi non c'è ripiego su Twitch. Le identità di piattaforme diverse restano separate.
+- **Evento:** solo per l'operazione «usa» (sub-action, chat, «usa per conto» dalla dashboard con gli stessi requisiti di D-69); mai per revoca, scadenza o trasferimento. `sourceId = use:<opId>`. Pubblicato dopo il commit, con filtro per oggetto. Il payload contiene `userKey` e `sourcePlatform`, così un'azione collegata agisce sull'utente della piattaforma giusta.
+- **Ripubblicazione:** il nuovo tentativo di un consumo riuscito può ripubblicare l'evento, ma con il payload e l'origine salvati alla prima esecuzione, senza ripetere il consumo, senza azzerare la catena, e con la deduplicazione del bus su `sourceId`.
+- **Rifiuto di sicurezza:** un nuovo tentativo rifiutato (autorizzazione o blocco) non ripubblica l'evento.
+- **Fallimento della pubblicazione:** il consumo resta registrato e non va dichiarato annullato. Senza un nuovo tentativo l'evento può andare perso (crash tra commit e pubblicazione), come per gli altri eventi community.
+- **Cicli:** valgono le protezioni esistenti (un'azione non riattiva sé stessa, catena di 16, sospensione a 4 livelli, budget di 256 esecuzioni per radice). Il budget per radice è in memoria e si azzera al riavvio; la profondità della catena viaggia con l'evento.
+
+### D-71 — Decisioni L della Fase 4 (recuperate dalla sessione originale del 2026-12-10)
+Registrate ora; il loro contenuto non cambia.
+- **L-1 — non approvata:** nessun tick periodico e nessuna eccezione a D-39.
+- **L-2:** spettatore attivo = utente che ha scritto in chat negli ultimi N minuti, usando `automation_chatters`; nessun nuovo permesso OAuth.
+  - *Nota:* questa definizione vale per le funzioni basate su `automation_chatters`. I punti per permanenza dello Step 4.4.2 usano un modello diverso e proprio (`community_live`, `community_presence`, accredito lazy tra due messaggi; M4_ARCHITECTURE § 3.4).
+- **L-3:** interfaccia minima indispensabile in `CommunityPage`; pagine dedicate rinviate alla Fase 8.
+- **L-4:** inventario con quantità, scadenza facoltativa e consumo tramite dashboard, sub-action o comando. Trasferimenti tra utenti solo tramite automazioni.
+- **L-5:** il widget saldo mostra solo l'utente configurato esplicitamente; non usa automaticamente l'ultimo spettatore che ha interagito.
+- **L-6:** scope dell'API esterna per il Loyalty rinviati alla Fase 7.
+
+### D-72 — Oggetti esclusivamente virtuali
+- Gli oggetti si possono acquistare nello shop con punti virtuali, **mai con denaro reale**, e **non si convertono** in punti né in denaro. Nessun cash-out, deposito o prelievo (coerente con D-39 e D-40, che restano invariate).
+
+### D-73 — Idempotenza obbligatoria per operazione
+- **Tabella delle operazioni** (D-64): chiave univoca, fingerprint SHA-256 di un JSON canonico, esito originale persistito. Nessun `once:false` per le nuove operazioni che modificano.
+- **Sicurezza prima di tutto:** autenticazione e autorizzazione (compreso il blocco dell'utente) precedono la restituzione di qualsiasi esito. Poi si cerca il duplicato, **prima** dei controlli sullo stato corrente di oggetto e saldo.
+- **Utente bloccato:** il blocco precede l'esito salvato. Ripetendo un'operazione riuscita dopo il blocco si ottiene `blocked`: nessun esito divulgato, nessun nuovo movimento, operazione originale immutata, nessun evento ripubblicato. Dopo lo sblocco, la stessa richiesta autorizzata restituisce l'esito originale con `Duplicate=true`. Nei trasferimenti il controllo riguarda entrambe le parti. La revoca amministrativa (D-69) non è soggetta al blocco.
+- **Blocco e disattivazione sono diversi:** un oggetto disattivato o archiviato non impedisce il recupero autorizzato dell'esito originale.
+- **Chiavi amministrative** (`invadm:<requestId>`): l'operazione conserva l'identificativo dell'account che l'ha creata. La stessa chiave usata da un altro attore dà `conflict`, senza effetti e senza esito.
+- **Altre chiavi:** `invbuy:<idRiscatto>`; per le sub-action `<prefisso>:sa:<runKey>:<azione>:<nodo>:<n>`. Caso peggiore 159 caratteri; oltre 200 si rifiuta, **mai** si tronca.
+- **Fingerprint:** tipo di operazione, utenti in minuscolo, riferimento all'oggetto come richiesto (normalizzato), quantità, `expiresInSec` e `expiresAt` in campi distinti, come passati. Per le rettifiche amministrative anche motivo e riferimento. Esclusi nome visualizzato, TTL del catalogo e, per le sub-action, il testo del motivo (può contenere variabili).
+- **Esito:** stessa chiave e stesso fingerprint restituiscono quello salvato (oggetto e nome di allora, quantità, lotti con scadenze assolute, saldi): nessun ricalcolo del TTL, nessun fallimento per rinomina, disattivazione o saldo cambiato dopo. Fingerprint diverso: `conflict`.
+- **Errori di dominio:** non sono persistiti come operazioni riuscite; un tentativo successivo rivaluta.
+- **Limite ereditato (D-61):** in rami paralleli che usano lo stesso nodo le occorrenze possono scambiarsi tra i tentativi: nessun doppio effetto, ma un `conflict` e un effetto può mancare.
+
+### D-74 — Rollback 0.4.0 → 0.3.0 solo con immagine e dati precedenti
+- Lo schema è additivo, ma questo **non** significa compatibilità con il migratore della 0.3.0: secondo la lettura del codice, la 0.3.0 rifiuta un database con migrazioni sconosciute (anche a modulo spento) e un backup più recente. Vale già per le migrazioni della 0.4.0 precedenti all'inventario; la voce «schema» di D-63 riguarda solo la modifica di D-63.
+- **Rollback:** immagine precedente **e** copia pre-migration o backup `.sfbak` di prima dell'aggiornamento. I dati creati dopo il backup non ci saranno.
+- **Vietato** forzare il downgrade cancellando righe da `schema_migrations`: la 0.3.0 addebiterebbe i premi `items` senza consegnarli e, salvandoli, ne perderebbe la configurazione.
+- **Il downgrade reale non è stato eseguito né verificato.** L'aggiornamento di `ROLLBACK.md` è **obbligatorio** nello Step 4.5.9, prima della pubblicazione della 0.4.0.
+
+### Prove richieste per D-64–D-74 (non ancora implementate)
+- **Schema e integrità:** migrazione su database popolato; invariante con saldi progressivi `lot_after`; limiti per lotto e complessivi; scadenze già trascorse rifiutate.
+- **Concorrenza:** 50 usi e trasferimenti paralleli sullo stesso lotto senza negativi né doppi consumi; riscatti paralleli con scorta e `maxPerUser`.
+- **Idempotenza:** stessa chiave dopo rinomina, disattivazione, cambio di saldo e TTL; fingerprint diverso; motivo o riferimento diverso; conflitto tra attori amministrativi; riavvio reale; chiavi di 159 e oltre 200 caratteri; rami paralleli.
+- **Blocco e idempotenza:** operazione riuscita, blocco, retry `blocked` senza esito, movimenti o eventi; sblocco e retry con `Duplicate=true`; trasferimento con mittente o destinatario bloccato; revoca su utente bloccato; oggetto disattivato che non impedisce il recupero.
+- **Conferma d'acquisto:** premi `items` rifiutati da `community.buy` prima della conferma; identità completa e offerta specifica; conferma ripetuta; prezzo o contenuto cambiato.
+- **Limiti e argomenti:** 300 oggetti con gli archiviati; 10.000, 100 e 1.000.000 ai confini; nessuna collisione tra gli argomenti; ogni riga della tabella di `!use`.
+- **Shop:** nessun addebito senza consegna; 409 `items_delivered`, anche con premio modificato e oggetto archiviato; nuova evasione impossibile; pubblicazione fallita dopo un commit riuscito.
+- **Scadenze:** confine esatto, più lotti, trasferimento, orologio avanti e indietro, riacquisizione con la stessa scadenza; costo della pulizia su 100.000 righe misurato.
+- **Eventi e chat:** ripubblicazione con payload e origine originali; cicli sulla stessa azione e in catena A↔B; parsing di `!use`; isolamento delle identità tra piattaforme.
+- **Compatibilità:** elenco di migrazioni della 0.3.0 su un database 0.4.0 → `MigrationError` (simulazione, non un downgrade reale).
+- **Unicode:** nomi equivalenti in forma composta e scomposta, maiuscole non ASCII.
