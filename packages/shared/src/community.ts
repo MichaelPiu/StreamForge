@@ -293,3 +293,114 @@ export interface GameResult {
 
 /** Colori della roulette europea (0 verde). */
 export const ROULETTE_RED = [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36] as const;
+
+// --- Inventario degli oggetti virtuali (Fase 4, Step 4.5, D-64…D-73) -------------------------
+// Oggetti esclusivamente virtuali (D-72). Quantità, TTL e istanti sono interi; gli istanti in ms UTC.
+
+export const INVENTORY_LIMITS = {
+  /** Oggetti del catalogo, archiviati compresi. */
+  maxItems: 300,
+  /** Unità di un lotto e totale per utente e oggetto. */
+  maxBalance: 1_000_000,
+  maxGrant: 10_000,
+  maxTransfer: 100,
+  maxChatUse: 100,
+} as const;
+
+export interface InventoryItemDef {
+  name: string;
+  description: string;
+  icon: string;
+  enabled: boolean;
+  transferable: boolean;
+  /** 0 = solo il limite generale. */
+  maxPerUser: number;
+  /** null = non scade. Vale per le assegnazioni successive. */
+  ttlSec: number | null;
+}
+
+export interface InventoryItem extends InventoryItemDef {
+  id: string;
+  archivedAt: number | null;
+}
+
+export interface InventoryLot {
+  /** "piattaforma:login" in minuscolo. */
+  user: string;
+  itemId: string;
+  /** 0 = senza scadenza. */
+  expiresAt: number;
+  quantity: number;
+}
+
+export type InventoryOpKind = 'grant' | 'purchase' | 'use' | 'transfer' | 'expire' | 'revoke';
+
+export interface InventoryOperation {
+  id: string;
+  /** null solo per le scadenze. */
+  idemKey: string | null;
+  fingerprint: string | null;
+  kind: InventoryOpKind;
+  ref: string | null;
+  actor: string | null;
+  reason: string;
+  result: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface InventoryMovement {
+  seq: number;
+  opId: string;
+  user: string;
+  itemId: string;
+  itemName: string;
+  expiresAt: number;
+  delta: number;
+  lotAfter: number;
+  createdAt: number;
+}
+
+export interface InventoryHistoryEntry extends InventoryMovement {
+  kind: InventoryOpKind;
+  ref: string | null;
+  actor: string | null;
+  reason: string;
+}
+
+export interface InventoryHistoryPage {
+  entries: InventoryHistoryEntry[];
+  /** Cursore per la pagina successiva (più vecchia); null se è l'ultima. */
+  nextBefore: number | null;
+}
+
+export type InventoryIssueCode =
+  | 'balance_mismatch'
+  | 'negative_running_balance'
+  | 'lot_after_mismatch'
+  | 'total_over_limit'
+  | 'operation_without_moves'
+  | 'move_without_operation'
+  | 'unknown_item'
+  | 'invalid_sign'
+  | 'transfer_unbalanced'
+  | 'transfer_item_mismatch'
+  | 'transfer_expiry_mismatch'
+  | 'transfer_parties'
+  | 'invalid_expiry_move';
+
+/** Solo ciò che serve a individuare la riga: niente nomi, motivi, attori o esiti. */
+export interface InventoryIssue {
+  code: InventoryIssueCode;
+  opId?: string;
+  seq?: number;
+  user?: string;
+  itemId?: string;
+  expiresAt?: number;
+}
+
+export interface InventoryVerifyResult {
+  ok: boolean;
+  issues: InventoryIssue[];
+  /** true se per almeno un controllo ci sono più violazioni di quelle elencate. */
+  truncated: boolean;
+}

@@ -11,6 +11,7 @@ import {
 } from '@streamforge/shared';
 import type { Database } from '../../core/db/database.ts';
 import type { Migration } from '../../core/db/migrate.ts';
+import { INVENTORY_MIGRATION } from './inventory-store.ts';
 
 /** Schema del modulo Community (M4). Solo aggiunte: nessuna tabella esistente cambia. */
 export const COMMUNITY_MIGRATIONS: Migration[] = [
@@ -157,6 +158,8 @@ export const COMMUNITY_MIGRATIONS: Migration[] = [
       CREATE INDEX community_presence_updated ON community_presence(updated_at);
     `,
   },
+  // Step 4.5.2: inventario (D-64). Solo tabelle nuove, lette e scritte da inventory-store.ts.
+  INVENTORY_MIGRATION,
 ];
 
 export interface LiveRow {
