@@ -318,6 +318,8 @@ export interface LoopAuditEntry {
 }
 const PARALLEL_LIMIT = 16;
 const HISTORY_MS = 7 * 86_400_000;
+/** Nome del sottoscrittore durevole del motore sull'Event Bus (registrato dal modulo, usato dalla pulizia: D-63). */
+export const AUTOMATION_SUBSCRIBER = 'automation.engine';
 /** Passi conservati nella traccia di un'esecuzione (i successivi sono contati, non registrati). */
 export const MAX_TRACE = 500;
 /** Voci massime nella mappa dei cooldown prima di una pulizia. */
@@ -783,7 +785,7 @@ export class AutomationEngine {
         this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args, attempt: r.attempt + 1, priority: a.priority });
       }
     }
-    this.store.pruneRuns(HISTORY_MS);
+    this.store.pruneRuns(HISTORY_MS, AUTOMATION_SUBSCRIBER);
     this.store.pruneDeletedVersions();
     this.pump();
   }

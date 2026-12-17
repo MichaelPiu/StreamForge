@@ -17,7 +17,7 @@ import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from './ledger.ts';
-import { AutomationEngine, MAX_CHAT_CHAIN } from './engine.ts';
+import { AUTOMATION_SUBSCRIBER, AutomationEngine, MAX_CHAT_CHAIN } from './engine.ts';
 import { readOrigin, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 import { AutomationDebugger, DebugError } from './debugger.ts';
 import { filesDirOf, registerCoreSubActions } from './core-subactions.ts';
@@ -28,7 +28,7 @@ import { Scheduler } from './scheduler.ts';
 import { cleanAction, cleanCommand, cleanSchedule, cleanTimer, cleanTrigger, setKnownTypes, typesIn } from './validate.ts';
 import { substitute } from './vars.ts';
 
-export const AUTOMATION_SUBSCRIBER = 'automation.engine';
+export { AUTOMATION_SUBSCRIBER };
 
 interface ExportRequest {
   actionIds?: string[];

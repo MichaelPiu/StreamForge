@@ -638,3 +638,66 @@ Correzioni delle riserve R-3 e R-4 della review di 4.4.7 + 4.4.7d (D-61) e di un
   - Raggiunto il limite, nessun nodo parte, anche negli altri rami.
   - Ogni nuova esecuzione e ogni nuovo tentativo ha un contatore indipendente, come le azioni concatenate. Il contatore non è un limite sull'intera catena.
 - **Prove:** `apps/server/test/p4-engine-limits-and-picks.test.ts`. Riserve aperte sui test, da trattare in un hardening successivo: la misura della memoria non è automatizzata nella suite; i test R-4 dipendono da `Math.random` globale e da `retryDelayMs`; alcuni test R-3 sono accoppiati alla struttura interna.
+- **Aggiornamento 2026-12-17 (Step 4.4.7f, 4.4.7g, 4.4.7i).** Le voci precedenti restano invariate; questo punto registra solo lo stato successivo.
+  - *Test consolidati (commit `66adecd`):* `p4-engine-limits-and-picks.test.ts`, `p4-random-decisions-fixes.test.ts`, `p4-random-decisions.test.ts` e `p4-random-retry-b1-repro.test.ts` non dipendono più da `Math.random` globale né da `retryDelayMs` brevi.
+    - Il nuovo tentativo resta in coda (`retryDelayMs` 300.000) e il test lo rilascia in modo esplicito.
+    - Il casuale è fissato per test; il salvataggio delle decisioni è osservato direttamente.
+    - I rami paralleli si sincronizzano con cancelli espliciti invece che con attese.
+    - La crescita dei percorsi (R-3) è verificata contando gli oggetti raggiungibili dallo stato per esecuzione.
+  - *Riserve che restano:* la memoria reale sotto carico non è misurata in modo automatico; la prova di R-3 conta strutture, non byte.
+  - *Dipendenze temporali residue*, non regressioni accertate:
+    - un test di arresto in `p4-random-decisions.test.ts` tiene viva l'esecuzione con un `core.delay` di 60 s;
+    - `p4-community-idempotency*.test.ts` e `p4-points-idempotency.test.ts` usano `retryDelayMs` 100, ma nell'intervallo non modificano nulla.
+  - *Deduplicazione per evento dopo il cambio delle chiavi community (4.4.7i).* Prima di `d4da609` la chiave era `<op>:<eventId>:<azione>`, ora è `<op>:sa:<runKey>:<azione>:<nodo>:<n>`. Ci si è chiesti se lo stesso evento potesse produrre due esecuzioni con runKey diversi e quindi due effetti economici. Prove in `apps/server/test/p4-event-dedup.test.ts`, con bus, motore e database reali.
+    - *Fatti verificati.*
+      - Lo stesso `sourceId` ricevuto due volte produce un solo evento: vincolo `UNIQUE (platform, type, source_id)`, permanente.
+      - La consegna al motore è at-least-once: viene ripetuta dopo un'eccezione, dopo un timeout, dopo un riavvio con consegna «processing» e con il retry manuale di una consegna «dead».
+      - Ogni ripetizione è comunque fermata dall'indice unico `automation_runs_event_source` su `source = event:<eventId>:<triggerId>`: `INSERT OR IGNORE`, nessuna seconda esecuzione.
+      - Verificato su: riconsegna dopo successo; errore prima della creazione; errore dopo la creazione; errore tra due trigger (si crea solo l'esecuzione mancante); riavvio prima di segnare la consegna; riavvio durante l'esecuzione (ripresa con lo stesso runKey).
+      - In questi casi saldo, XP, riscatti e righe del registro restano invariati.
+    - *Cambiamento di comportamento voluto, non un duplicato:* la stessa azione con due trigger che corrispondono allo stesso evento ha due esecuzioni e ora due accrediti community, come già succedeva per `points.*`. Prima di `d4da609` il secondo accredito community era scartato.
+    - *Rischio teorico, riprodotto solo in condizioni artificiali:* la deduplicazione per esecuzione dura quanto la riga in `automation_runs`. La pulizia rimuove le esecuzioni concluse da più di 7 giorni, all'avvio del motore. Servono tutte queste condizioni insieme:
+      - un primo tentativo di consegna crea l'esecuzione di un trigger e poi fallisce su un altro;
+      - la consegna arriva a «dead»;
+      - il server viene riavviato oltre 7 giorni dopo;
+      - l'utente ritenta la consegna dalla dashboard.
+
+      In questo caso l'azione già eseguita riparte con un runKey nuovo e l'effetto community si ripete; con le chiavi per evento non si sarebbe ripetuto. Il test simula in SQL gli 8 tentativi e i 7 giorni e inietta il guasto.
+    - *Osservazione collaterale:* se `handleEvent` si interrompe dopo aver creato un'esecuzione, il `pump` finale non avviene e l'esecuzione resta in coda fino al `pump` successivo (altro evento, riavvio, avvio manuale, riconsegna riuscita). Comporta ritardo, non duplicati.
+    - *Classificazione:* il doppio effetto per riconsegna è NON RAGGIUNGIBILE nei percorsi ordinari. Il caso «dead» più pulizia è riprodotto solo in modo artificiale e resta un rischio residuo documentato, senza correzione in questo passo.
+    - *Seguito (aggiunto con lo Step 4.4.7k):* l'analisi 4.4.7j ha trovato un secondo percorso che non richiede alcun intervento: consegna «pending» con il server spento per più di 7 giorni. La pulizia avviene in `engine.start()`, prima di `bus.start()`. Entrambi i percorsi sono corretti in D-63 e verificati dai test di `p4-event-dedup.test.ts`.
+
+### D-63 — Retention delle esecuzioni da evento condizionata alla consegna (Step 4.4.7k, 2026-12-17)
+Correzione del rischio residuo registrato in D-62 (4.4.7i) e analizzato in 4.4.7j.
+- **Problema:** l'unicità di `event:<eventId>:<triggerId>` (indice `automation_runs_event_source`) impedisce una seconda esecuzione dello stesso evento e trigger solo finché la riga esiste. `pruneRuns`, chiamata soltanto da `engine.start()`, eliminava le esecuzioni concluse da più di 7 giorni anche se la consegna dell'evento al motore poteva ancora essere ripetuta. Alla riconsegna, il trigger già elaborato ripartiva con un runKey nuovo e gli effetti economici si ripetevano. Due percorsi:
+  - consegna «dead», riavvio oltre i 7 giorni, retry manuale dalla dashboard;
+  - consegna «pending» (o «processing») con il server spento per più di 7 giorni: al riavvio la pulizia precede `bus.start()` e la riconsegna è automatica.
+- **Decisione:** `pruneRuns(olderThanMs, subscriber)` non elimina un'esecuzione `event:%` se esiste una riga di `event_deliveries` per quell'evento e per `subscriber` con stato diverso da `done`.
+  - La protezione copre ogni stato diverso da `done` (`pending`, `processing`, `dead` e qualsiasi stato futuro): sono gli unici da cui il bus può riconsegnare. Una consegna `done` non torna mai riconsegnabile.
+  - L'id dell'evento si ricava da `source` come il tratto tra `event:` e il primo `:` successivo. È un ULID generato dal bus, quindi non contiene `:`; anche gli id dei trigger (`ID_RE`) non lo contengono.
+  - La ricerca usa la chiave primaria `(event_id, subscriber)` di `event_deliveries`; la scansione esterna usa `automation_runs_finished`. Il piano è verificato da un test con `EXPLAIN QUERY PLAN`.
+  - Restano invariate la pulizia delle esecuzioni manuali (`manual:`), API (`api:`), `requeue:`, `retry:` e pianificate, e quella delle esecuzioni da evento con la consegna `done` o già eliminata dal bus.
+  - Conservare la riga del primo tentativo basta: l'indice unico vale solo per le origini `event:`.
+  - Non cambiano runKey, chiavi del ledger, registro delle decisioni né semantica dei nuovi tentativi.
+- **Dipendenza esplicita:** il modulo Automation legge la tabella `event_deliveries` del bus, nello stesso database. Lo schema del bus è migrato prima dell'avvio dei moduli. Il nome del sottoscrittore (`AUTOMATION_SUBSCRIBER`) ora è definito in `engine.ts` e `module.ts` lo riesporta: stesso valore e stessa API, nessun import circolare, nessuna stringa duplicata.
+- **Alternative scartate:**
+  - *Registro dedicato evento×trigger (B):* stesse garanzie, ma con una tabella, una migrazione, un backfill e una pulizia legata alla stessa condizione.
+  - *runKey derivato da evento e trigger (C):* deduplica gli effetti del ledger, non l'esecuzione. Messaggi, overlay, richieste HTTP e `add_points` con `once: false` si ripeterebbero, e un ramo casuale potrebbe cambiare perché il registro delle decisioni andrebbe perso.
+- **Crescita dei dati:** una consegna non conclusa trattiene tutte le esecuzioni da evento di quell'evento, una per trigger elaborato, non una sola. Prova misurata: 4 eventi con 5 trigger ciascuno (20 esecuzioni); con 3 consegne non concluse («dead», «processing», «pending») restano 15 esecuzioni e vengono eliminate solo le 5 dell'evento con la consegna `done`. Quando le consegne diventano `done`, alla pulizia successiva vengono eliminate tutte e 15.
+  - Le consegne «dead» non vengono mai eliminate dal bus: le loro esecuzioni restano finché la consegna non è ritentata con successo.
+  - Non è previsto alcun limite, perché riaprirebbe la regressione.
+- **Prerequisito dello schema del bus:** `pruneRuns` richiede la tabella `event_deliveries`. Senza la tabella la query fallisce («no such table»): non c'è un ripiego silenzioso, ed è voluto.
+  - Nell'applicazione la condizione è garantita dall'ordine delle migrazioni: in `app.ts` `EVENT_BUS_MIGRATIONS` precede quelle dei moduli e `migrate()` termina prima di `engine.start()`.
+  - Un uso dello store fuori dall'applicazione (test o strumenti con le sole `AUTOMATION_MIGRATIONS`) che chiami `pruneRuns` deve inizializzare anche lo schema del bus. Oggi nessun uso del genere chiama `pruneRuns`.
+- **Nessuna migrazione e nessun nuovo timer:** la pulizia resta all'avvio del motore.
+- **Compatibilità con le installazioni esistenti e con la 0.3.0:**
+  - *Schema SQLite:* invariato. Nessuna migrazione, nessuna tabella o indice nuovi. I database esistenti si aprono senza modifiche (provato da T10). La compatibilità dello schema con la 0.3.0 è dedotta da questa assenza di modifiche.
+  - *Downgrade reale alla 0.3.0:* non verificato. Non si dichiara una compatibilità completa a runtime con il ritorno alla 0.3.0, che non applica questa protezione e torna alla pulizia precedente.
+- **Limiti:**
+  - Le esecuzioni già eliminate prima di questa correzione non si possono recuperare: una consegna «dead» antica, ritentata dopo l'aggiornamento, può ancora ripetere l'effetto.
+  - La deduplicazione resta legata all'id del trigger. Un trigger rimosso e riaggiunto, un'azione duplicata, un import in modalità copia o una `PUT` via API senza id producono un id nuovo. Una consegna non conclusa riconsegnata dopo quella modifica crea un'esecuzione per il nuovo trigger. Le modifiche dalla dashboard (lista e Flow Editor) e il ripristino di una versione conservano gli id.
+  - Il `requeue` manuale di un'esecuzione resta un nuovo avvio esplicito, con un runKey nuovo.
+- **Prove:** `apps/server/test/p4-event-dedup.test.ts`, test da T1 a T13, piano della query e compatibilità con un database esistente.
+  - T1, T2 e T3 riproducono i percorsi con un riavvio reale del server.
+  - Con la protezione rimossa (mutazione su copia), T2 e T3 osservano il doppio effetto e T1 la perdita dell'esecuzione.
+  - Altre mutazioni intercettate: protezione solo per «dead», nessun filtro sul sottoscrittore, protezione anche con la consegna `done`, nessuna protezione per «pending».

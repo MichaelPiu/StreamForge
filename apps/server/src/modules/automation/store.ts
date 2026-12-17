@@ -484,8 +484,23 @@ export class AutomationStore {
       trace: r.trace ? decodeTrace(r.trace) : [],
     };
   }
-  pruneRuns(olderThanMs: number): number {
-    return this.db.run("DELETE FROM automation_runs WHERE status IN ('done','failed','cancelled','interrupted') AND finished_at < ?", [now() - olderThanMs]).changes;
+  /**
+   * Elimina le esecuzioni concluse da più di `olderThanMs` (D-63). Un'esecuzione nata da un evento
+   * (`event:<eventId>:<triggerId>`) resta finché la consegna di quell'evento a `subscriber` non è «done»:
+   * la sua riga è ciò che impedisce, con l'indice unico su `source`, una seconda esecuzione dello stesso
+   * evento e trigger quando la consegna viene ripetuta (riavvio, nuovo tentativo, retry manuale di una «dead»).
+   * L'id dell'evento è un ULID senza «:», quindi è il tratto tra «event:» e il primo «:» successivo.
+   */
+  pruneRuns(olderThanMs: number, subscriber: string): number {
+    return this.db.run(
+      `DELETE FROM automation_runs
+       WHERE status IN ('done','failed','cancelled','interrupted') AND finished_at < ?
+         AND NOT (source LIKE 'event:%' AND EXISTS (
+           SELECT 1 FROM event_deliveries d
+           WHERE d.event_id = substr(automation_runs.source, 7, instr(substr(automation_runs.source, 7), ':') - 1)
+             AND d.subscriber = ? AND d.status <> 'done'))`,
+      [now() - olderThanMs, subscriber],
+    ).changes;
   }
 
   // --- Versioni, bozze, template ----------------------------------------------
