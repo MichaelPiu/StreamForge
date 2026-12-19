@@ -76,6 +76,13 @@ const CHECKS: [InventoryIssueCode, string][] = [
          OR COUNT(DISTINCT CASE WHEN m.delta < 0 THEN m.user COLLATE NOCASE END) <> 1
          OR COUNT(DISTINCT CASE WHEN m.delta > 0 THEN m.user COLLATE NOCASE END) <> 1`,
   ],
+  // Un movimento ordinario (non di scadenza) non può toccare un lotto già scaduto al momento dell'operazione.
+  [
+    'expired_lot_move',
+    `SELECT m.seq, m.op_id AS opId, m.user, m.item_id AS itemId, m.expires_at AS expiresAt
+     FROM community_inventory_moves m JOIN community_inventory_ops o ON o.id = m.op_id
+     WHERE o.kind <> 'expire' AND m.expires_at > 0 AND m.expires_at <= m.created_at`,
+  ],
   // Una scadenza svuota un lotto che scade, e solo dopo il suo istante.
   [
     'invalid_expiry_move',

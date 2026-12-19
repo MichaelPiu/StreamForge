@@ -27,6 +27,9 @@ import type { AutomationModule } from '../automation/module.ts';
 import { subActionKey, type RunCtx } from '../automation/engine.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
+import { InventoryExpirySweeper } from './inventory-expiry.ts';
+import { InventoryService } from './inventory-service.ts';
+import { InventoryStore } from './inventory-store.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, sameEffect, type LedgerQuery } from '../automation/ledger.ts';
 import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
 
@@ -38,6 +41,10 @@ import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
 export interface CommunityModule extends AppModule {
   store: CommunityStore;
   service: CommunityService;
+  /** Servizio dell'inventario (Step 4.5.3). Nessuna rotta né sotto-azione lo espone ancora. */
+  inventory: InventoryService;
+  /** Pulizia iniziale delle scadenze (D-65): parte in `start()`, si ferma in `stop()`. */
+  inventorySweeper: InventoryExpirySweeper;
 }
 
 export const COMMUNITY_SUBSCRIBER = 'community';
@@ -223,6 +230,14 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     now: () => Date.now(),
   };
   const service = new CommunityService(store, ports);
+  const inventory = new InventoryService(new InventoryStore(ctx.db), {
+    now: ports.now,
+    blocked: ports.blocked,
+    knownUser: (user) => store.profile(user) !== undefined,
+    ensureProfile: (user, displayName, now) => void store.touch(user, displayName, now),
+    audit: ports.audit,
+  });
+  const inventorySweeper = new InventoryExpirySweeper(inventory, { report: (r) => ctx.log.warn({ state: r.state, reason: r.reason, orphans: r.orphans, blocks: r.blocks }, 'Pulizia delle scadenze dell\'inventario interrotta: nessuna riparazione automatica') });
   const OWNER = 'community';
 
   const who = (req: FastifyRequest) => req.session!.user.username;
@@ -274,6 +289,8 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     dependsOn: ['auth', 'automation'],
     store,
     service,
+    inventory,
+    inventorySweeper,
     init() {
       const { app, guards, bus } = ctx;
       bus.subscribe(COMMUNITY_SUBSCRIBER, (e) => service.onEvent(e));
@@ -553,8 +570,11 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       // Dopo un riavvio: i sondaggi e giveaway a tempo ancora aperti riprendono il loro timer.
       for (const p of store.openPolls()) scheduleClose('poll', p.id, p.closesAt);
       for (const g of store.openGiveaways()) scheduleClose('giveaway', g.id, g.closesAt);
+      // Pulizia iniziale delle scadenze: a blocchi, cedendo il controllo; l'esito è nel rapporto, mai un'eccezione.
+      void inventorySweeper.start();
     },
-    stop() {
+    async stop() {
+      await inventorySweeper.stop();
       ctx.scheduler.cancelOwner(OWNER);
       if (ports.ledger.xp) ports.ledger.xp = null;
     },

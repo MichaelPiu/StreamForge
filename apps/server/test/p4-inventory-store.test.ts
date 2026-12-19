@@ -61,6 +61,26 @@ const code = (fn: () => unknown) => {
   }
   return null;
 };
+/**
+ * Scrive un'operazione saltando lo store (SQL diretto), per costruire dati incoerenti che `record()`
+ * ora rifiuta e verificare che `inventoryVerify()` li individui comunque (database già corrotto).
+ */
+function forceRecord(db: Database, kind: InventoryOpKind, changes: InventoryChange[], at = T) {
+  n++;
+  const id = `raw${n}`;
+  db.transaction(() => {
+    db.run('INSERT INTO community_inventory_ops (id, idem_key, fingerprint, kind, ref, actor, reason, result, created_at) VALUES (?, ?, ?, ?, NULL, NULL, \'\', \'{}\', ?)', [id, `k${n}`, hex(n), kind, at]);
+    for (const c of changes) {
+      const user = c.user.toLowerCase();
+      const cur = db.get<{ quantity: number }>('SELECT quantity FROM community_inventory WHERE user = ? AND item_id = ? AND expires_at = ?', [user, c.itemId, c.expiresAt])?.quantity ?? 0;
+      const after = cur + c.delta;
+      if (after === 0) db.run('DELETE FROM community_inventory WHERE user = ? AND item_id = ? AND expires_at = ?', [user, c.itemId, c.expiresAt]);
+      else db.run('INSERT INTO community_inventory (user, item_id, expires_at, quantity) VALUES (?, ?, ?, ?) ON CONFLICT(user, item_id, expires_at) DO UPDATE SET quantity = excluded.quantity', [user, c.itemId, c.expiresAt, after]);
+      db.run('INSERT INTO community_inventory_moves (op_id, user, item_id, item_name, expires_at, delta, lot_after, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [id, user, c.itemId, c.itemName, c.expiresAt, c.delta, after, at]);
+    }
+  });
+}
+
 
 async function populate() {
   const x = await database(BEFORE);
@@ -369,7 +389,7 @@ describe('T15-T17 — inventoryVerify', () => {
       const item = x.store.createItem(def('A'));
       const other = x.store.createItem(def('B'));
       for (const i of [item.id, other.id]) x.store.record(op('grant'), [change('twitch:a', i, 9, T + HOUR), change('twitch:a', i, 9)]);
-      x.store.record(op('transfer'), changes(item.id, other.id));
+      forceRecord(x.db, 'transfer', changes(item.id, other.id));
       return codes(x.db);
     };
     expect(await run((i) => [change('twitch:a', i, -2), change('twitch:b', i, 3)])).toEqual(['transfer_unbalanced']);
@@ -537,13 +557,11 @@ describe('record() — totale per utente e oggetto', () => {
     const x = await twoItems();
     const before = x.all();
     expect(code(() => x.store.record(op('grant'), [change('twitch:a', x.item, half + 1, T + HOUR), change('twitch:a', x.item, half)]))).toBe('limit');
-    // L'ultimo movimento è un'uscita, ma il netto supera il limite.
-    expect(code(() => x.store.record(op('grant'), [change('twitch:a', x.item, half + 2, T + HOUR), change('twitch:a', x.item, half), change('twitch:a', x.item, -1)]))).toBe('limit');
+    // Un'assegnazione non può contenere uscite (invariante strutturale, Step 4.5.3): rifiutata prima del limite.
+    expect(code(() => x.store.record(op('grant'), [change('twitch:a', x.item, half + 2, T + HOUR), change('twitch:a', x.item, half), change('twitch:a', x.item, -1)]))).toBe('invalid');
     expect(x.all()).toEqual(before);
-    x.store.record(op('grant'), [change('twitch:a', x.item, half, T + HOUR), change('twitch:a', x.item, half)]);
-    // Entrata prima dell'uscita: il totale finale non cambia, lot_after resta sequenziale.
-    const moves = x.store.record(op('grant'), [change('twitch:a', x.item, 5, T + 2 * HOUR), change('twitch:a', x.item, -5)]);
-    expect(moves.map((m) => m.lotAfter)).toEqual([5, half - 5]);
+    const moves = x.store.record(op('grant'), [change('twitch:a', x.item, half, T + HOUR), change('twitch:a', x.item, half)]);
+    expect(moves.map((m) => m.lotAfter)).toEqual([half, half]);
   });
 
   it('più coppie e trasferimenti: se una supera il limite non resta nulla', async () => {
@@ -604,7 +622,7 @@ describe('scadenze, letture, verifica e nomi — lacune emerse dalle mutazioni',
     const run = async (changes: (item: string) => InventoryChange[]) => {
       const x = await twoItems();
       for (const u of ['twitch:a', 'twitch:b', 'twitch:c']) x.store.record(op('grant'), [change(u, x.item, 9, T + HOUR), change(u, x.item, 9)]);
-      x.store.record(op('transfer'), changes(x.item));
+      forceRecord(x.db, 'transfer', changes(x.item));
       return codes(x.db);
     };
     const bad = ['transfer_parties'];

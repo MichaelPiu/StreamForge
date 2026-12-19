@@ -124,9 +124,17 @@ export const INVENTORY_SQL = {
   due: 'SELECT user, item_id AS itemId, expires_at AS expiresAt, quantity FROM community_inventory WHERE expires_at > 0 AND expires_at <= ? ORDER BY expires_at, rowid LIMIT ?',
   dueOfPair: 'SELECT user, item_id AS itemId, expires_at AS expiresAt, quantity FROM community_inventory WHERE user = ? AND item_id = ? AND expires_at > 0 AND expires_at <= ? ORDER BY expires_at LIMIT ?',
   pairTotal: 'SELECT SUM(quantity) AS total FROM community_inventory WHERE user = ? AND item_id = ?',
+  holdings: 'SELECT item_id AS itemId, SUM(quantity) AS quantity, COUNT(*) AS lots, MIN(CASE WHEN expires_at > 0 THEN expires_at END) AS nextExpiry FROM community_inventory WHERE user = ? AND (expires_at = 0 OR expires_at > ?) AND item_id > ? GROUP BY item_id ORDER BY item_id LIMIT ?',
 } as const;
 
 const userKey = (u: string) => u.toLowerCase();
+/** Intero sicuro in [min, max]; altrimenti `invalid` (mai un arrotondamento silenzioso). */
+const bounded = (v: unknown, min: number, max: number, what: string): number => {
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min || v > max) throw new InventoryStoreError('invalid', `${what} non valido`);
+  return v;
+};
+/** Dimensione di pagina o di blocco: un intero sicuro >= 1 (NaN, frazioni e zero si rifiutano); oltre il massimo si limita. */
+const pageSize = (v: unknown, max: number, what: string): number => Math.min(bounded(v, 1, Number.MAX_SAFE_INTEGER, what), max);
 const time = (v: number, what: string) => {
   if (!Number.isSafeInteger(v) || v < 0 || v > MAX_TIME_MS) throw new InventoryStoreError('invalid', `${what} non valido`);
   return v;
@@ -160,6 +168,37 @@ interface OpRow {
   created_at: number;
 }
 const toOp = (r: OpRow): InventoryOperation => ({ id: r.id, idemKey: r.idem_key, fingerprint: r.fingerprint, kind: r.kind, ref: r.ref, actor: r.actor, reason: r.reason, result: JSON.parse(r.result) as Record<string, unknown>, createdAt: r.created_at });
+
+/**
+ * Invarianti strutturali, indipendenti dalle regole commerciali (Step 4.5.3): segni coerenti con il
+ * tipo di operazione, nessun movimento ordinario su un lotto già scaduto, trasferimenti bilanciati.
+ * Funzione pura: si esegue prima di toccare il database.
+ */
+function assertStructure(op: { kind: InventoryOpKind }, at: number, changes: InventoryChange[]): void {
+  for (const c of changes) {
+    const expiresAt = time(c.expiresAt, 'Scadenza');
+    if (!Number.isSafeInteger(c.delta) || c.delta === 0) throw new InventoryStoreError('invalid', 'Quantità non valida');
+    if (op.kind === 'expire') {
+      if (!(c.delta < 0 && expiresAt > 0 && expiresAt <= at)) throw new InventoryStoreError('invalid', 'Scadenza non valida');
+      continue;
+    }
+    // Entrate solo per assegnazioni e acquisti, uscite per consumi e revoche; il trasferimento ha entrambe.
+    if ((op.kind === 'grant' || op.kind === 'purchase') && c.delta < 0) throw new InventoryStoreError('invalid', 'Segno non coerente con il tipo di operazione');
+    if ((op.kind === 'use' || op.kind === 'revoke') && c.delta > 0) throw new InventoryStoreError('invalid', 'Segno non coerente con il tipo di operazione');
+    // Un lotto scaduto si può solo registrare come scaduto: né entrate, né consumi, né trasferimenti.
+    if (expiresAt > 0 && expiresAt <= at) throw new InventoryStoreError('expired');
+  }
+  if (op.kind !== 'transfer') return;
+  const users = new Set(changes.map((c) => userKey(c.user)));
+  const items = new Set(changes.map((c) => c.itemId));
+  if (users.size !== 2 || items.size !== 1) throw new InventoryStoreError('invalid', 'Trasferimento non valido');
+  const out = new Set(changes.filter((c) => c.delta < 0).map((c) => userKey(c.user)));
+  const inn = new Set(changes.filter((c) => c.delta > 0).map((c) => userKey(c.user)));
+  if (out.size !== 1 || inn.size !== 1 || [...out][0] === [...inn][0]) throw new InventoryStoreError('invalid', 'Trasferimento senza un mittente e un destinatario');
+  const perExpiry = new Map<number, number>();
+  for (const c of changes) perExpiry.set(c.expiresAt, (perExpiry.get(c.expiresAt) ?? 0) + c.delta);
+  if ([...perExpiry.values()].some((v) => v !== 0)) throw new InventoryStoreError('invalid', 'Trasferimento non bilanciato per scadenza');
+}
 
 export class InventoryStore {
   readonly db: Database;
@@ -232,7 +271,23 @@ export class InventoryStore {
   }
   /** Lotti scaduti a `now` (al massimo `limit`), dal più vecchio. */
   dueLots(now: number, limit: number = EXPIRY_BATCH): InventoryLot[] {
-    return this.db.all<InventoryLot>(INVENTORY_SQL.due, [time(now, 'Istante'), Math.min(Math.max(limit, 1), EXPIRY_BATCH)]);
+    return this.db.all<InventoryLot>(INVENTORY_SQL.due, [time(now, 'Istante'), pageSize(limit, EXPIRY_BATCH, 'Blocco')]);
+  }
+  /** Lotti scaduti a `now` di una sola coppia utente-oggetto (al massimo `limit`). */
+  dueLotsOfPair(user: string, itemId: string, now: number, limit: number = EXPIRY_BATCH): InventoryLot[] {
+    return this.db.all<InventoryLot>(INVENTORY_SQL.dueOfPair, [userKey(user), itemId, time(now, 'Istante'), pageSize(limit, EXPIRY_BATCH, 'Blocco')]);
+  }
+  /**
+   * Una pagina di oggetti posseduti (solo lotti disponibili a `now`), per `item_id`; il cursore è
+   * l'ultimo `itemId` letto. Un lotto scaduto non ancora registrato non compare e non conta.
+   */
+  holdings(user: string, now: number, q: { after?: string; limit?: number } = {}): { itemId: string; quantity: number; lots: number; nextExpiry: number }[] {
+    const limit = q.limit === undefined ? 100 : pageSize(q.limit, 501, 'Limite');
+    return this.db.all<{ itemId: string; quantity: number; lots: number; nextExpiry: number }>(INVENTORY_SQL.holdings, [userKey(user), time(now, 'Istante'), q.after ?? '', limit]);
+  }
+  /** Lotti il cui oggetto non esiste: corruzione, mai un errore di business (segnala, non ripara). */
+  orphanLots(limit = 20): InventoryLot[] {
+    return this.db.all<InventoryLot>('SELECT user, item_id AS itemId, expires_at AS expiresAt, quantity FROM community_inventory WHERE item_id NOT IN (SELECT id FROM community_inventory_items) ORDER BY expires_at, rowid LIMIT ?', [pageSize(limit, 100, 'Limite')]);
   }
 
   // --- Scrittura ---------------------------------------------------------------------
@@ -246,14 +301,12 @@ export class InventoryStore {
   record(op: InventoryOperationInput, changes: InventoryChange[]): InventoryMovement[] {
     if (!changes.length) throw new InventoryStoreError('invalid', 'Operazione senza movimenti');
     const at = time(op.createdAt, 'Istante');
+    assertStructure(op, at, changes);
     return this.db.transaction(() => {
       if (op.idemKey !== null && this.operationByKey(op.idemKey)) throw new InventoryStoreError('duplicate_key');
       const moves = changes.map((c) => {
         const user = userKey(c.user);
         const expiresAt = time(c.expiresAt, 'Scadenza');
-        if (!Number.isSafeInteger(c.delta) || c.delta === 0) throw new InventoryStoreError('invalid', 'Quantità non valida');
-        if (op.kind === 'expire' && !(c.delta < 0 && expiresAt > 0 && expiresAt <= at)) throw new InventoryStoreError('invalid', 'Scadenza non valida');
-        if (c.delta > 0 && expiresAt > 0 && expiresAt <= at) throw new InventoryStoreError('expired');
         if (!this.item(c.itemId)) throw new InventoryStoreError('not_found');
         const cur = this.db.get<{ quantity: number }>('SELECT quantity FROM community_inventory WHERE user = ? AND item_id = ? AND expires_at = ?', [user, c.itemId, expiresAt])?.quantity ?? 0;
         const lotAfter = cur + c.delta;
@@ -296,9 +349,9 @@ export class InventoryStore {
    * blocco incompleto significa che non resta altro. Nessuno la avvia da solo: né timer né avvio del modulo.
    */
   materializeExpired(now: number, q: { pair?: { user: string; itemId: string }; limit?: number } = {}): { lots: number; units: number; operations: number } {
-    const limit = Math.min(Math.max(q.limit ?? EXPIRY_BATCH, 1), EXPIRY_BATCH);
+    const limit = q.limit === undefined ? EXPIRY_BATCH : pageSize(q.limit, EXPIRY_BATCH, 'Blocco');
     return this.db.transaction(() => {
-      const due = q.pair ? this.db.all<InventoryLot>(INVENTORY_SQL.dueOfPair, [userKey(q.pair.user), q.pair.itemId, time(now, 'Istante'), limit]) : this.dueLots(now, limit);
+      const due = q.pair ? this.dueLotsOfPair(q.pair.user, q.pair.itemId, now, limit) : this.dueLots(now, limit);
       const pairs = new Map<string, InventoryLot[]>();
       for (const l of due) {
         const k = JSON.stringify([userKey(l.user), l.itemId]);
@@ -340,6 +393,8 @@ export class InventoryStore {
   history(q: InventoryHistoryQuery = {}): InventoryHistoryPage {
     const where: string[] = [];
     const p: (string | number)[] = [];
+    const limit = q.limit === undefined ? 100 : pageSize(q.limit, 500, 'Limite');
+    if (q.before !== undefined) bounded(q.before, 1, Number.MAX_SAFE_INTEGER, 'Cursore');
     if (q.user !== undefined) {
       where.push('m.user = ?');
       p.push(userKey(q.user));
@@ -352,7 +407,6 @@ export class InventoryStore {
       where.push('m.seq < ?');
       p.push(q.before);
     }
-    const limit = Math.min(Math.max(q.limit ?? 100, 1), 500);
     p.push(limit + 1);
     const rows = this.db.all<InventoryHistoryEntry>(
       `SELECT m.seq, m.op_id AS opId, m.user, m.item_id AS itemId, m.item_name AS itemName, m.expires_at AS expiresAt, m.delta, m.lot_after AS lotAfter, m.created_at AS createdAt, o.kind, o.ref, o.actor, o.reason

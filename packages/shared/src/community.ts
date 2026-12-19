@@ -386,7 +386,8 @@ export type InventoryIssueCode =
   | 'transfer_item_mismatch'
   | 'transfer_expiry_mismatch'
   | 'transfer_parties'
-  | 'invalid_expiry_move';
+  | 'invalid_expiry_move'
+  | 'expired_lot_move';
 
 /** Solo ciò che serve a individuare la riga: niente nomi, motivi, attori o esiti. */
 export interface InventoryIssue {
