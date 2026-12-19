@@ -1322,8 +1322,15 @@ describe('I — contratto e compatibilità', () => {
     w.clock.t = T + 120_000;
     w.inv.expireBlock();
     verified(w);
+    // A runtime il prototype contiene anche i metodi dichiarati `private` in TypeScript: i due elenchi sono
+    // distinti e ciascuno è esatto (API pubblica TS / interni), così un metodo nuovo in qualunque categoria fa fallire il test.
+    const publicApi = ['grant', 'use', 'revoke', 'transfer', 'inventoryOf', 'availability', 'hasItem', 'history', 'expireBlock', 'expirePairBlock', 'setDrainRequester',
+      // Step 4.5.4: nessuna nuova scrittura diretta; `purchase` passa da record() come le altre, il resto sono letture, gestione del contesto d'acquisto e archiviazione del catalogo.
+      'purchase', 'beginPurchase', 'endPurchase', 'checkShopGrants', 'deliveredFor', 'shopRewardsReferencing', 'archiveItem'];
+    const internal = ['clock', 'mutate', 'settle', 'activeItem', 'take', 'source', 'available', 'purchaseBacked'];
     const methods = Object.getOwnPropertyNames(InventoryService.prototype).filter((n) => n !== 'constructor');
-    expect(methods.sort()).toEqual(['availability', 'clock', 'expireBlock', 'expirePairBlock', 'setDrainRequester', 'activeItem', 'grant', 'hasItem', 'history', 'inventoryOf', 'mutate', 'revoke', 'settle', 'source', 'take', 'available', 'transfer', 'use'].sort());
+    expect(methods.sort()).toEqual([...publicApi, ...internal].sort());
+    expect(publicApi.filter((n) => internal.includes(n))).toEqual([]);
   });
 
   it('i risultati persistiti contengono nomi storici, quantità, saldi e scadenze assolute', async () => {

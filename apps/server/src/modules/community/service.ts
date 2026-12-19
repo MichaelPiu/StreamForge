@@ -19,11 +19,13 @@ import {
   type PollDto,
   type QuestMetric,
   type RedemptionDto,
+  type ShopItem,
   type StreamEvent,
 } from '@streamforge/shared';
 import type { EventInput } from '../../core/events/bus.ts';
 import { ulid } from '../../core/ids.ts';
 import { sameEffect, type PointsLedger } from '../automation/ledger.ts';
+import { normalizeUser, type InventoryErrorCode, type InventoryService, type PurchaseResult } from './inventory-service.ts';
 import type { CommunityStore, Counter, ProfileRow } from './store.ts';
 
 /**
@@ -45,6 +47,8 @@ export interface CommunityPorts {
   /** Intero casuale in [0, max): crypto.randomInt in produzione, deterministico nei test. */
   random(max: number): number;
   now(): number;
+  /** Servizio dell'inventario (Step 4.5.4): serve ai premi `items`. Senza, quei premi non si salvano né si comprano. */
+  inventory?: InventoryService;
 }
 
 export class CommunityError extends Error {
@@ -54,6 +58,42 @@ export class CommunityError extends Error {
     super(message);
     this.status = status;
     this.code = code;
+  }
+}
+
+export interface BuyInput {
+  user: string;
+  displayName: string;
+  item: string;
+  roles?: string[];
+  input?: string;
+  idemKey?: string | null;
+  platform?: string;
+}
+export interface BuyResult {
+  ok: true;
+  redemption: RedemptionDto;
+  duplicate: boolean;
+  /** Solo per i premi `items`: consegne registrate (quantità, scadenze assolute), identiche in ogni nuovo tentativo. */
+  delivered?: PurchaseResult[];
+}
+
+/** Errore di consegna → errore Shop: la transazione esterna si annulla rilanciando. `busy` è ritentabile con la stessa chiave. */
+function deliveryError(code: InventoryErrorCode): CommunityError {
+  switch (code) {
+    case 'busy':
+      return new CommunityError(503, 'busy', 'Inventario occupato: nessun addebito, riprova con la stessa richiesta');
+    case 'limit':
+      return new CommunityError(409, 'inventory_limit', 'Limite per utente dell’oggetto raggiunto');
+    case 'blocked':
+      return new CommunityError(403, 'blocked', 'Utente bloccato');
+    case 'conflict':
+      return new CommunityError(409, 'conflict', 'Conflitto di idempotenza: consegna già registrata con dati diversi');
+    case 'not_found':
+    case 'disabled':
+      return new CommunityError(409, 'item_unavailable', 'Oggetto non disponibile');
+    default:
+      return new CommunityError(500, 'inventory_error', 'Consegna non riuscita');
   }
 }
 
@@ -180,21 +220,40 @@ export class CommunityService {
   private tx<T>(fn: () => T): T {
     const outer = this.depth === 0;
     this.depth++;
+    let out: T;
     try {
-      const out = this.store.db.transaction(fn);
-      this.depth--;
-      if (outer) this.flush();
-      return out;
+      out = this.store.db.transaction(fn);
     } catch (e) {
       this.depth--;
       if (outer) this.pending = [];
       throw e;
     }
+    // Il commit è avvenuto: da qui in poi nulla può far apparire fallita l'operazione (D-67).
+    this.depth--;
+    if (outer) this.flush();
+    return out;
   }
+  /**
+   * Pubblica gli eventi raccolti, solo dopo il commit esterno. Un evento che non si riesce a
+   * pubblicare non ferma gli altri e non cambia l'esito dell'operazione già registrata (nessun
+   * rimborso, nessun errore al chiamante): si lascia traccia nel registro di audit. Senza un nuovo
+   * tentativo l'evento può andare perso (crash o errore tra commit e pubblicazione), come per gli
+   * altri eventi della Community; nessun outbox transazionale.
+   */
   private flush() {
     const list = this.pending;
     this.pending = [];
-    for (const e of list) this.p.publish(e);
+    for (const e of list) {
+      try {
+        this.p.publish(e);
+      } catch (err) {
+        try {
+          this.p.audit('community.event_publish_failed', e.sourceId ?? null, { type: e.type, error: err instanceof Error ? err.message : 'errore' }, 'system');
+        } catch {
+          // Anche la traccia è best effort: l'operazione è già salva.
+        }
+      }
+    }
   }
   private emit(type: string, sourceId: string, user: { key: string; name: string } | null, data: Record<string, unknown>) {
     const login = user?.key.split(':').pop() ?? '';
@@ -525,10 +584,57 @@ export class CommunityService {
   }
 
   // --- Shop ------------------------------------------------------------------------
-  buy(o: { user: string; displayName: string; item: string; roles?: string[]; input?: string; idemKey?: string | null; platform?: string }): { ok: true; redemption: RedemptionDto; duplicate: boolean } {
+  /**
+   * Acquisto di un premio dello Shop. I premi `items` (oggetti dell'inventario, D-67) NON si comprano da
+   * qui: sono non rimborsabili dopo la consegna e richiedono una conferma esplicita che si progetta nello
+   * Step 4.5.7. Finché non c'è, `community.buy` e ogni altro chiamante li rifiutano senza addebito.
+   * Nessun parametro, flag o testo dell'utente può sbloccarli: l'unica via è `buyInventoryReward()`.
+   */
+  buy(o: BuyInput): BuyResult {
+    return this.purchase(o, false);
+  }
+
+  /**
+   * Percorso interno controllato dei premi `items` (Step 4.5.4): atomico, senza conferma. Non è
+   * raggiunto da nessuna sotto-azione, rotta HTTP o comando di chat: il codice di produzione non lo
+   * chiama ancora (lo farà lo Step 4.5.7 dopo la conferma legata all'identità, al premio, al prezzo e
+   * al contenuto dell'offerta). Un test verifica che nessun altro file di `src` lo citi.
+   */
+  buyInventoryReward(o: BuyInput): BuyResult {
+    return this.purchase(o, true);
+  }
+
+  /**
+   * Salva un premio dopo aver verificato la configurazione `items` contro il catalogo (D-67): oggetti
+   * esistenti per id, attivi se il premio è abilitato, quantità entro i limiti dell'oggetto. La forma
+   * (da 1 a 5 oggetti diversi, nessun premio misto) è già garantita da `cleanItem`.
+   */
+  saveShopItem(i: ShopItem): void {
+    if (i.fulfil.kind === 'items') {
+      const inv = this.p.inventory;
+      if (!inv) throw new CommunityError(503, 'inventory_unavailable', 'Inventario non disponibile');
+      const c = inv.checkShopGrants(i.fulfil.grants, { requireActive: i.enabled });
+      if (!c.ok) throw new CommunityError(400, 'invalid_input', c.error === 'not_found' ? 'Oggetto inesistente' : c.error === 'disabled' ? 'Oggetto disattivato o archiviato' : c.error === 'limit' ? 'Quantità oltre il limite per utente dell’oggetto' : 'Oggetti del premio non validi');
+    } else if (i.fulfil.grants !== undefined) {
+      throw new CommunityError(400, 'invalid_input', 'Gli oggetti sono ammessi solo nei premi di tipo oggetti');
+    }
+    this.store.saveItem(i);
+  }
+
+  private purchase(o: BuyInput, allowItems: boolean): BuyResult {
     const ref = o.item.trim().toLowerCase();
     const item = this.store.items().find((i) => i.id.toLowerCase() === ref || i.name.toLowerCase() === ref);
     if (!item || !item.enabled) throw new CommunityError(404, 'not_found', 'Premio non trovato');
+    const isItems = item.fulfil.kind === 'items';
+    if (isItems && !allowItems) throw new CommunityError(409, 'confirmation_required', 'Questo premio richiede una conferma di acquisto non ancora disponibile');
+    // Contratto del percorso items: questo servizio gestisce la transazione dell'acquisto e pubblica
+    // l'evento solo dopo il suo commit. Dentro una transazione SQLite aperta da un chiamante esterno
+    // il commit effettivo non è osservabile (l'evento uscirebbe prima): rifiutato prima di ogni effetto.
+    // (Limite preesistente dei percorsi tradizionali, che non cambia.)
+    if (isItems && (this.depth > 0 || this.store.db.health.depth > 0)) throw new CommunityError(409, 'external_transaction', 'L’acquisto di oggetti non può essere eseguito dentro una transazione esterna');
+    const inv = this.p.inventory;
+    if (isItems && !normalizeUser(o.user)) throw new CommunityError(400, 'invalid_user', 'Serve l’identità completa piattaforma:login');
+    if (isItems && !inv) throw new CommunityError(503, 'inventory_unavailable', 'Inventario non disponibile');
     const [platform, login] = o.user.includes(':') ? [o.user.split(':')[0]!, o.user.split(':').slice(1).join(':')] : ['twitch', o.user];
     if (this.p.blocked(platform, login)) throw new CommunityError(403, 'blocked', 'Utente bloccato');
     const roles = o.roles ?? [];
@@ -552,20 +658,48 @@ export class CommunityService {
         const last = this.store.lastRedemption(item.id, o.user);
         if (last !== null && now - last < item.cooldownSec * 1000) throw new CommunityError(429, 'cooldown', `Riprova tra ${Math.ceil((item.cooldownSec * 1000 - (now - last)) / 1000)} s`);
       }
+      // D-67: prima i controlli sugli oggetti, poi addebito, riscatto, consegna ed evasione.
+      if (isItems) {
+        const c = inv!.checkShopGrants(item.fulfil.grants, { requireActive: true });
+        if (!c.ok) throw new CommunityError(409, c.error === 'limit' ? 'inventory_limit' : c.error === 'invalid' ? 'invalid_reward' : 'item_unavailable', 'Oggetti del premio non disponibili');
+      }
       const id = ulid(now);
       const debit = item.cost > 0 ? this.p.ledger.post({ user: o.user, displayName: o.displayName, delta: -item.cost, kind: 'spend', requireBalance: true, idemKey: `buy:${id}`, ref: item.id, reason: `Shop: ${item.name}` }) : null;
       if (debit && !debit.ok) throw new CommunityError(402, 'insufficient', `Punti insufficienti (servono ${item.cost})`);
-      const red: RedemptionDto = { id, itemId: item.id, itemName: item.name, user: o.user, displayName: o.displayName, cost: item.cost, status: 'pending', input: (o.input ?? '').slice(0, 200), note: '', ledgerId: debit?.ok ? (debit.entry?.id ?? null) : null, createdAt: now, updatedAt: now, actor: null };
-      this.store.insertRedemption(red, o.idemKey ?? null);
+      // Un premio `items` nasce già evaso: la consegna è nella stessa transazione e `fulfilAutomatic` non interviene.
+      const red: RedemptionDto = { id, itemId: item.id, itemName: item.name, user: o.user, displayName: o.displayName, cost: item.cost, status: isItems ? 'fulfilled' : 'pending', input: (o.input ?? '').slice(0, 200), note: isItems ? 'Oggetti consegnati' : '', ledgerId: debit?.ok ? (debit.entry?.id ?? null) : null, createdAt: now, updatedAt: now, actor: isItems ? 'system' : null };
+      if (isItems) {
+        // Il contesto si apre PRIMA che la riga del riscatto esista e si chiude nel `finally`: vale solo per
+        // questo acquisto (offerta esatta, un solo `now`), mai per un riscatto già registrato.
+        const pc = inv!.beginPurchase({ redemptionId: id, shopItemId: item.id, user: o.user, price: item.cost, now, grants: item.fulfil.grants ?? [] });
+        if (!pc) throw new CommunityError(500, 'inventory_error', 'Consegna non avviabile');
+        try {
+          this.store.insertRedemption(red, o.idemKey ?? null);
+          for (const g of pc.grants) {
+            const r = inv!.purchase(pc, g);
+            // Un `ok: false` non annulla da solo la transazione esterna: si interrompe qui (rollback di addebito,
+            // riscatto, scorta, profilo, audit e consegne già fatte). `busy` ha già chiesto il drain mirato,
+            // che parte dopo la fine della transazione e sopravvive a questo rollback.
+            if (!r.ok) throw deliveryError(r.error);
+          }
+        } finally {
+          inv!.endPurchase(pc);
+        }
+      } else {
+        this.store.insertRedemption(red, o.idemKey ?? null);
+      }
       this.bump(o.user, 'purchases');
       this.questProgress(o.user, o.displayName, 'purchases', 1);
       this.checkBadges(o.user);
       this.emit('community_redemption', `red:${id}`, { key: o.user, name: o.displayName }, { itemId: item.id, itemName: item.name, cost: item.cost, redemptionId: id, input: red.input });
       return { redemption: red, duplicate: false };
     });
-    if (!res.duplicate) this.fulfilAutomatic(res.redemption, item.fulfil);
+    if (!res.duplicate && !isItems) this.fulfilAutomatic(res.redemption, item.fulfil);
     this.p.notify('redemption', res.redemption.id);
-    return { ok: true, ...res, redemption: this.store.redemption(res.redemption.id) ?? res.redemption };
+    // Consegne dal dato storico (operazioni `purchase`): valgono anche per un nuovo tentativo, qualunque sia
+    // la configurazione attuale del premio e dell'oggetto.
+    const delivered = inv ? inv.deliveredFor(res.redemption.id) : [];
+    return { ok: true, ...res, redemption: this.store.redemption(res.redemption.id) ?? res.redemption, ...(delivered.length ? { delivered } : {}) };
   }
 
   private fulfilAutomatic(r: RedemptionDto, f: { kind: string; actionId?: string; soundId?: string }) {
@@ -583,6 +717,7 @@ export class CommunityService {
   fulfil(id: string, actor: string, note = ''): RedemptionDto {
     const r = this.store.redemption(id);
     if (!r) throw new CommunityError(404, 'not_found', 'Riscatto non trovato');
+    this.assertNotDelivered(id);
     if (r.status !== 'pending') throw new CommunityError(409, 'conflict', 'Il riscatto non è in attesa');
     this.store.setRedemption(id, 'fulfilled', note, actor, this.p.now());
     this.p.audit('community.redemption_fulfilled', id, { item: r.itemName, user: r.user }, actor);
@@ -590,11 +725,22 @@ export class CommunityService {
     return this.store.redemption(id)!;
   }
 
+  /**
+   * D-67: un riscatto con oggetti consegnati non si rimborsa né si evade di nuovo. La decisione si basa
+   * sulle operazioni `purchase` con `ref` = id del riscatto (dato storico immutabile), non sulla
+   * configurazione corrente del premio: resta valida se il premio cambia tipo, è modificato o eliminato,
+   * e se gli oggetti sono stati usati, trasferiti, revocati o sono scaduti.
+   */
+  private assertNotDelivered(redemptionId: string): void {
+    if (this.p.inventory?.deliveredFor(redemptionId).length) throw new CommunityError(409, 'items_delivered', 'Oggetti già consegnati: il riscatto non è rimborsabile né evadibile. Usa una rettifica esplicita');
+  }
+
   refund(id: string, actor: string, note = ''): RedemptionDto {
     this.tx(() => {
       const r = this.store.redemption(id);
       if (!r) throw new CommunityError(404, 'not_found', 'Riscatto non trovato');
       if (r.status === 'refunded') throw new CommunityError(409, 'conflict', 'Già rimborsato');
+      this.assertNotDelivered(id);
       if (r.cost > 0) this.p.ledger.post({ user: r.user, displayName: r.displayName, delta: r.cost, kind: 'refund', idemKey: `refund:${id}`, ref: r.ledgerId, actor, reason: `Rimborso: ${r.itemName}` });
       this.store.setRedemption(id, 'refunded', note, actor, this.p.now());
     });

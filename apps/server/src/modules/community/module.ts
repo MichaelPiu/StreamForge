@@ -3,6 +3,7 @@ import { Type } from 'typebox';
 import {
   BADGE_METRICS,
   COMMUNITY_LIMITS,
+  INVENTORY_LIMITS,
   DEFAULT_COMMUNITY_SETTINGS,
   MULTIPLIER_LIMITS,
   PRESENCE_LIMITS,
@@ -15,6 +16,7 @@ import {
   type MultiplierWindow,
   type PresenceSettings,
   type QuestDef,
+  type ShopGrant,
   type ShopItem,
   type SubActionNode,
 } from '@streamforge/shared';
@@ -197,7 +199,25 @@ export function cleanItem(b: unknown, id: string): ShopItem {
   const name = str(o.name, 60);
   if (!name) throw new HttpError(400, 'invalid_input', 'Nome obbligatorio');
   const f = isObj(o.fulfil) ? o.fulfil : {};
-  const kind = f.kind === 'action' ? 'action' : f.kind === 'sound' ? 'sound' : 'manual';
+  const kind = f.kind === 'action' ? 'action' : f.kind === 'sound' ? 'sound' : f.kind === 'items' ? 'items' : 'manual';
+  // Premi `items` (D-67): da 1 a 5 oggetti diversi per id, quantità intere; `grants` solo con `items`, mai insieme ad azione o suono.
+  if (kind !== 'items' && f.grants !== undefined) throw new HttpError(400, 'invalid_input', 'Gli oggetti sono ammessi solo nei premi di tipo oggetti');
+  let grants: ShopGrant[] | null = null;
+  if (kind === 'items') {
+    if (str(f.actionId, 40) || str(f.soundId, 60)) throw new HttpError(400, 'invalid_input', 'Un premio di tipo oggetti non può avere azione o suono');
+    const list: unknown = f.grants;
+    const bad = () => new HttpError(400, 'invalid_input', `Oggetti del premio non validi: da 1 a ${INVENTORY_LIMITS.maxShopGrants} oggetti diversi, quantità intere da 1 a ${INVENTORY_LIMITS.maxGrant}`);
+    if (!Array.isArray(list) || list.length < 1 || list.length > INVENTORY_LIMITS.maxShopGrants) throw bad();
+    const seen = new Set<string>();
+    grants = list.map((g: unknown) => {
+      const o2 = isObj(g) ? g : {};
+      const itemId = typeof o2.itemId === 'string' ? o2.itemId : '';
+      const quantity = o2.quantity;
+      if (!itemId || itemId.length > 200 || seen.has(itemId) || typeof quantity !== 'number' || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > INVENTORY_LIMITS.maxGrant) throw bad();
+      seen.add(itemId);
+      return { itemId, quantity };
+    });
+  }
   if (kind === 'action' && !str(f.actionId, 40)) throw new HttpError(400, 'invalid_input', 'Scegli l’azione da eseguire');
   if (kind === 'sound' && !str(f.soundId, 60)) throw new HttpError(400, 'invalid_input', 'Scegli il suono');
   return {
@@ -211,7 +231,7 @@ export function cleanItem(b: unknown, id: string): ShopItem {
     cooldownSec: int(o.cooldownSec, 0, 0, 7 * 86400),
     minLevel: int(o.minLevel, 1, 1, 1000),
     roles: roleList(o.roles),
-    fulfil: { kind, ...(kind === 'action' ? { actionId: str(f.actionId, 40) } : {}), ...(kind === 'sound' ? { soundId: str(f.soundId, 60) } : {}) },
+    fulfil: { kind, ...(kind === 'action' ? { actionId: str(f.actionId, 40) } : {}), ...(kind === 'sound' ? { soundId: str(f.soundId, 60) } : {}), ...(grants ? { grants } : {}) },
     enabled: o.enabled !== false,
   };
 }
@@ -229,14 +249,20 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     random: (max) => randomInt(Math.max(1, max)),
     now: () => Date.now(),
   };
-  const service = new CommunityService(store, ports);
   const inventory = new InventoryService(new InventoryStore(ctx.db), {
     now: ports.now,
     blocked: ports.blocked,
     knownUser: (user) => store.profile(user) !== undefined,
     ensureProfile: (user, displayName, now) => void store.touch(user, displayName, now),
     audit: ports.audit,
+    redemption: (id) => {
+      const r = store.redemption(id);
+      return r ? { id: r.id, itemId: r.itemId, user: r.user, status: r.status, cost: r.cost, ledgerId: r.ledgerId, displayName: r.displayName } : null;
+    },
   });
+  // Lo Shop consegna i premi `items` tramite l'inventario (Step 4.5.4, D-67).
+  ports.inventory = inventory;
+  const service = new CommunityService(store, ports);
   const inventorySweeper = new InventoryExpirySweeper(inventory, { report: (r) => ctx.log.warn({ state: r.state, reason: r.reason, orphans: r.orphans, blocks: r.blocks }, 'Pulizia delle scadenze dell\'inventario interrotta: nessuna riparazione automatica') });
   const OWNER = 'community';
 
@@ -421,7 +447,14 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       };
       crud('badges', () => store.badges(), cleanBadge, (b) => store.saveBadge(b), (id) => store.deleteBadge(id), COMMUNITY_LIMITS.maxBadges, 'badge');
       crud('quests', () => store.quests(), cleanQuest, (q) => store.saveQuest(q), (id) => store.deleteQuest(id), COMMUNITY_LIMITS.maxQuests, 'quest');
-      crud('items', () => store.items(), cleanItem, (i) => store.saveItem(i), (id) => store.deleteItem(id), COMMUNITY_LIMITS.maxItems, 'premi');
+      crud('items', () => store.items(), cleanItem, (i) => {
+        try {
+          service.saveShopItem(i);
+        } catch (e) {
+          if (e instanceof CommunityError) throw new HttpError(e.status, e.code, e.message);
+          throw e;
+        }
+      }, (id) => store.deleteItem(id), COMMUNITY_LIMITS.maxItems, 'premi');
 
       app.get(
         '/api/v1/community/profiles',

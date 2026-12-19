@@ -22,7 +22,7 @@
  * archiviazione, scadenza o variazione dei saldi.
  */
 import { createHash } from 'node:crypto';
-import { INVENTORY_LIMITS, type InventoryHistoryPage, type InventoryLot } from '@streamforge/shared';
+import { INVENTORY_LIMITS, type InventoryHistoryPage, type InventoryLot, type ShopGrant } from '@streamforge/shared';
 import { ulid } from '../../core/ids.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
 import { EXPIRY_BATCH, type InventoryChange, type InventoryHistoryQuery, type InventoryStore, InventoryStoreError } from './inventory-store.ts';
@@ -90,6 +90,40 @@ export function viewerContext(user: string): ViewerContext {
   return mint({ kind: 'viewer', user: u.key });
 }
 const isMinted = (c: unknown): c is InventoryContext => typeof c === 'object' && c !== null && minted.has(c);
+
+/**
+ * Contesto operativo di UN acquisto dello Shop (Step 4.5.4b, D-67). Non fa parte di `InventoryContext`:
+ * non apre `grant`, `use`, `revoke` né `transfer`, e `purchase()` non accetta altri contesti.
+ *
+ * Si ottiene solo da `beginPurchase()`, che lo apre per un riscatto che NON esiste ancora: lo Shop lo
+ * apre prima di creare la riga del riscatto e lo chiude (`endPurchase`) in un `finally` dentro la
+ * stessa transazione. Dopo la chiusura, o per un riscatto già registrato, nessun contesto — vecchio
+ * o nuovo — può consegnare altro. Autorizza esattamente le coppie oggetto/quantità dell'offerta, una
+ * volta ciascuna, in una copia profondamente congelata (non tiene riferimenti alla configurazione del
+ * premio). Come per gli altri contesti, è una guardia contro gli errori di integrazione nel processo,
+ * non una barriera contro codice ostile con accesso arbitrario.
+ */
+export interface PurchaseContext {
+  readonly kind: 'shop';
+  readonly redemptionId: string;
+  /** Id del premio dello Shop. */
+  readonly shopItemId: string;
+  /** Identità normalizzata `piattaforma:login`. */
+  readonly user: string;
+  /** Prezzo effettivo dell'acquisto (0 = premio gratuito). */
+  readonly price: number;
+  /** Timestamp logico dell'acquisto: unico per riscatto, consegne, scadenze e movimenti. */
+  readonly now: number;
+  /** Offerta autorizzata: da 1 a 5 oggetti distinti, quantità esatte. */
+  readonly grants: readonly Readonly<ShopGrant>[];
+}
+interface PurchaseState {
+  open: boolean;
+  /** Oggetto → quantità autorizzata, non ancora consegnata in questo acquisto. */
+  pending: Map<string, number>;
+}
+const purchaseStates = new WeakMap<object, PurchaseState>();
+const isMintedPurchase = (c: unknown): c is PurchaseContext => typeof c === 'object' && c !== null && purchaseStates.has(c);
 const actorOf = (c: InventoryContext) => (c.kind === 'admin' ? c.actor : c.kind === 'automation' ? `automation:${c.actionId}` : `viewer:${c.user}`);
 
 // --- Identità, chiavi e parametri ------------------------------------------------------------
@@ -165,7 +199,7 @@ export const fingerprintOf = (v: Record<string, unknown>): string => createHash(
 
 // --- Tipi pubblici ---------------------------------------------------------------------------
 
-export type InventoryErrorCode = 'not_found' | 'disabled' | 'invalid' | 'insufficient' | 'limit' | 'blocked' | 'not_transferable' | 'conflict' | 'forbidden' | 'busy';
+export type InventoryErrorCode = 'not_found' | 'disabled' | 'invalid' | 'insufficient' | 'limit' | 'blocked' | 'not_transferable' | 'conflict' | 'forbidden' | 'busy' | 'referenced';
 
 export type InventoryOutcome<T> = { ok: true; duplicate: boolean; result: T } | { ok: false; error: InventoryErrorCode };
 
@@ -174,7 +208,7 @@ export interface LotShare {
   quantity: number;
 }
 export interface OperationSource {
-  context: InventoryContext['kind'];
+  context: InventoryContext['kind'] | PurchaseContext['kind'];
   actor: string;
   actionId: string | null;
   runId: string | null;
@@ -197,6 +231,15 @@ export interface GrantResult extends ResultBase {
   /** Scadenza assoluta dei lotti creati (0 = senza). */
   expiresAt: number;
   /** Disponibile dell'utente per l'oggetto dopo l'operazione. */
+  balance: number;
+}
+/** Consegna di un oggetto per un riscatto dello Shop (D-67). `redemptionId` coincide con `ref` dell'operazione. */
+export interface PurchaseResult extends ResultBase {
+  kind: 'purchase';
+  user: string;
+  redemptionId: string;
+  /** Scadenza assoluta dei lotti creati (0 = senza), calcolata una volta e salvata (D-73). */
+  expiresAt: number;
   balance: number;
 }
 export interface UseResult extends ResultBase {
@@ -265,6 +308,8 @@ export interface InventoryPorts {
   /** Crea il profilo se manca (nella transazione corrente). */
   ensureProfile(user: string, displayName: string, now: number): void;
   audit?(action: string, target: string | null, details: Record<string, unknown>, actor: string | null): void;
+  /** Riscatto dello Shop (Step 4.5.4): serve a verificare che una consegna abbia un acquisto reale. */
+  redemption?(id: string): { id: string; itemId: string; user: string; status: string; cost: number; ledgerId: string | null; displayName: string } | null;
 }
 
 /**
@@ -335,9 +380,9 @@ export class InventoryService {
    * in una transazione (savepoint se già dentro un'altra): un errore di dominio non lascia effetti
    * e non si registra come operazione riuscita.
    */
-  private mutate<T>(o: { kind: 'grant' | 'use' | 'revoke' | 'transfer'; key: string; fingerprint: string; actor: string; parties: InventoryUser[]; body: (now: number) => T }): InventoryOutcome<T> {
+  private mutate<T>(o: { kind: 'grant' | 'use' | 'revoke' | 'transfer' | 'purchase'; key: string; fingerprint: string; actor: string; parties: InventoryUser[]; body: (now: number) => T; now?: number }): InventoryOutcome<T> {
     for (const u of o.parties) if (this.p.blocked(u.platform, u.login)) return { ok: false, error: 'blocked' };
-    const now = this.clock();
+    const now = o.now ?? this.clock();
     try {
       return this.store.db.transaction((): InventoryOutcome<T> => {
         const prev = this.store.operationByKey(o.key);
@@ -604,6 +649,193 @@ export class InventoryService {
         this.p.audit?.('community.inventory_transfer', it.id, { item: it.name, from: from.key, to: to.key, quantity, actionId: ctx.actionId, runId: ctx.runId, opId: id }, actor);
         return result;
       },
+    });
+  }
+
+  // --- Acquisti dello Shop (Step 4.5.4, D-67) ---------------------------------------------------
+
+  /**
+   * Verifica una configurazione `grants` di un premio `items`, senza scrivere. Si usa al salvataggio del
+   * premio e di nuovo all'acquisto (catalogo e limiti possono essere cambiati nel frattempo).
+   *
+   * Riferimento per ID, non per nome: un premio conserva l'id stabile dell'oggetto, che il server non
+   * riusa mai (D-66); il nome può cambiare e darebbe un riferimento instabile. Lo stesso vale per la
+   * chiave di idempotenza e il fingerprint della consegna, che usano l'id. (Le assegnazioni e i consumi
+   * delle automazioni risolvono invece id e poi nome: una stessa richiesta fatta una volta per id e
+   * una per nome dà `conflict`, per via del fingerprint, che non cambia.)
+   *
+   * `requireActive`: un premio abilitato deve citare solo oggetti attivi. Un premio disabilitato deve
+   * poter essere salvato anche se un oggetto citato è stato disattivato nel frattempo.
+   */
+  checkShopGrants(grants: unknown, o: { requireActive: boolean }): { ok: true; grants: ShopGrant[] } | { ok: false; error: 'invalid' | 'not_found' | 'disabled' | 'limit'; itemId?: string } {
+    if (!Array.isArray(grants) || grants.length < 1 || grants.length > INVENTORY_LIMITS.maxShopGrants) return { ok: false, error: 'invalid' };
+    const seen = new Set<string>();
+    const out: ShopGrant[] = [];
+    for (const g of grants as unknown[]) {
+      if (typeof g !== 'object' || g === null) return { ok: false, error: 'invalid' };
+      const itemId = (g as { itemId?: unknown }).itemId;
+      const quantity = cleanQuantity((g as { quantity?: unknown }).quantity, INVENTORY_LIMITS.maxGrant);
+      if (typeof itemId !== 'string' || !label(itemId, 200) || !quantity || seen.has(itemId)) return { ok: false, error: 'invalid' };
+      seen.add(itemId);
+      const it = this.store.item(itemId);
+      if (!it) return { ok: false, error: 'not_found', itemId };
+      if (o.requireActive && (!it.enabled || it.archivedAt !== null)) return { ok: false, error: 'disabled', itemId };
+      if (quantity > (it.maxPerUser > 0 ? it.maxPerUser : MAX)) return { ok: false, error: 'limit', itemId };
+      out.push({ itemId, quantity });
+    }
+    return { ok: true, grants: out };
+  }
+
+  private openPurchase: PurchaseContext | null = null;
+
+  /**
+   * Apre il contesto di un acquisto (unico punto di creazione). Rifiutato (`null`) se: non si è dentro
+   * una transazione esterna; un altro acquisto è già aperto; il riscatto esiste già o ha già consegne
+   * (un riscatto storico non si riapre: nessun nuovo contesto basta per consegnare altro); parametri non
+   * validi. Non consegna nulla: la consegna resta `purchase()`. Chi apre deve chiudere con `endPurchase`.
+   */
+  beginPurchase(spec: { redemptionId: string; shopItemId: string; user: string; price: number; now: number; grants: readonly ShopGrant[] }): PurchaseContext | null {
+    if (this.store.db.health.depth < 1 || this.openPurchase) return null;
+    const redemptionId = label(spec?.redemptionId, 200);
+    const shopItemId = label(spec?.shopItemId, 200);
+    const user = normalizeUser(spec?.user);
+    if (!redemptionId || !shopItemId || !user || !Number.isSafeInteger(spec.price) || spec.price < 0) return null;
+    if (!Number.isSafeInteger(spec.now) || spec.now <= 0 || spec.now > MAX_TIME_MS) return null;
+    if (!Array.isArray(spec.grants) || spec.grants.length < 1 || spec.grants.length > INVENTORY_LIMITS.maxShopGrants) return null;
+    const grants: Readonly<ShopGrant>[] = [];
+    const pending = new Map<string, number>();
+    for (const g of spec.grants) {
+      const itemId = typeof g?.itemId === 'string' ? label(g.itemId, 200) : null;
+      const quantity = cleanQuantity(g?.quantity, INVENTORY_LIMITS.maxGrant);
+      if (!itemId || !quantity || pending.has(itemId)) return null;
+      pending.set(itemId, quantity);
+      grants.push(Object.freeze({ itemId, quantity }));
+    }
+    if (this.p.redemption?.(redemptionId) || this.deliveredFor(redemptionId).length) return null;
+    const ctx = Object.freeze<PurchaseContext>({ kind: 'shop', redemptionId, shopItemId, user: user.key, price: spec.price, now: spec.now, grants: Object.freeze(grants) });
+    purchaseStates.set(ctx, { open: true, pending });
+    this.openPurchase = ctx;
+    return ctx;
+  }
+
+  /** Chiude il contesto (da chiamare in un `finally`): dopo commit, rollback o errore non si riattiva. */
+  endPurchase(ctx: PurchaseContext): void {
+    const st = isMintedPurchase(ctx) ? purchaseStates.get(ctx) : undefined;
+    if (st) st.open = false;
+    if (this.openPurchase === ctx) this.openPurchase = null;
+  }
+
+  /** Il riscatto e l'addebito sono quelli dell'acquisto in corso: stesso utente, premio, prezzo e createdAt; addebito coerente. */
+  private purchaseBacked(ctx: PurchaseContext): { displayName: string } | null {
+    const red = this.p.redemption?.(ctx.redemptionId) ?? null;
+    if (!red || normalizeUser(red.user)?.key !== ctx.user || red.itemId !== ctx.shopItemId || red.status !== 'fulfilled' || red.cost !== ctx.price) return null;
+    const created = this.store.db.get<{ created_at: number }>('SELECT created_at FROM community_redemptions WHERE id = ?', [ctx.redemptionId]);
+    if (!created || created.created_at !== ctx.now) return null;
+    const key = `buy:${ctx.redemptionId}`;
+    if (ctx.price === 0) {
+      if (red.ledgerId !== null || this.store.db.get('SELECT 1 FROM points_ledger WHERE idem_key = ?', [key])) return null;
+      return red;
+    }
+    if (red.ledgerId === null) return null;
+    const e = this.store.db.get<{ user: string; currency: string; delta: number; kind: string; idem_key: string | null; ref: string | null; reverses: string | null }>('SELECT user, currency, delta, kind, idem_key, ref, reverses FROM points_ledger WHERE id = ?', [red.ledgerId]);
+    if (!e || e.user.toLowerCase() !== ctx.user || e.currency !== 'points' || e.delta !== -ctx.price || e.kind !== 'spend' || e.idem_key !== key || e.ref !== ctx.shopItemId || e.reverses !== null) return null;
+    return red;
+  }
+
+  /**
+   * Consegna di un oggetto dell'offerta, durante l'acquisto che ha aperto il contesto. Esige: contesto
+   * aperto e corrente (non chiuso da commit, rollback o errore), transazione esterna, coppia
+   * oggetto/quantità esattamente autorizzata e non ancora consegnata, riscatto dell'acquisto in corso
+   * (stesso utente, premio, prezzo, timestamp) già evaso e con addebito coerente. Un `ok: false` NON
+   * annulla l'acquisto da solo: chi chiama deve interrompere la transazione esterna (rilanciando).
+   * Chiave `invbuy:<riscatto>:<oggetto>` (D-73) costruita qui, fingerprint senza timestamp; `ref` = id
+   * del riscatto, il legame immutabile che il rimborso consulta. Un solo `now` (quello del contesto).
+   */
+  purchase(ctx: PurchaseContext, i: ShopGrant): InventoryOutcome<PurchaseResult> {
+    if (!isMintedPurchase(ctx)) return { ok: false, error: 'forbidden' };
+    const st = purchaseStates.get(ctx)!;
+    if (!st.open || this.openPurchase !== ctx || this.store.db.health.depth < 1) return { ok: false, error: 'forbidden' };
+    const itemId = typeof i?.itemId === 'string' ? i.itemId : '';
+    const quantity = cleanQuantity(i?.quantity, INVENTORY_LIMITS.maxGrant);
+    if (!quantity || st.pending.get(itemId) !== quantity) return { ok: false, error: 'forbidden' };
+    const red = this.purchaseBacked(ctx);
+    if (!red) return { ok: false, error: 'forbidden' };
+    const key = cleanKey(`invbuy:${ctx.redemptionId}:${itemId}`);
+    const user = normalizeUser(ctx.user);
+    if (!key || !user) return { ok: false, error: 'invalid' };
+    const fingerprint = fingerprintOf({ op: 'purchase', ctx: 'shop', user: user.key, redemption: ctx.redemptionId, itemId, quantity });
+    const actor = `shop:${ctx.redemptionId}`;
+    const out = this.mutate({
+      kind: 'purchase',
+      key,
+      fingerprint,
+      actor,
+      parties: [user],
+      now: ctx.now,
+      body: (now): PurchaseResult => {
+        const it = this.store.item(itemId);
+        if (!it) throw new Domain('not_found');
+        if (!it.enabled || it.archivedAt !== null) throw new Domain('disabled');
+        let expiresAt = 0;
+        if (it.ttlSec !== null) {
+          expiresAt = now + it.ttlSec * 1000;
+          if (!Number.isSafeInteger(expiresAt) || expiresAt > MAX_TIME_MS) throw new Domain('invalid');
+        }
+        this.settle(user.key, it.id, now);
+        if (this.available(user.key, it.id, now) + quantity > (it.maxPerUser > 0 ? it.maxPerUser : MAX)) throw new Domain('limit');
+        this.p.ensureProfile(user.key, red.displayName || user.login, now);
+        const id = ulid(now);
+        const source: OperationSource = { context: 'shop', actor, actionId: null, runId: null };
+        let result!: PurchaseResult;
+        this.store.record(
+          { id, idemKey: key, fingerprint, createdAt: now, kind: 'purchase', ref: ctx.redemptionId, actor, reason: '', result: () => (result = { v: 1, kind: 'purchase', opId: id, itemId: it.id, itemName: it.name, user: user.key, redemptionId: ctx.redemptionId, quantity, expiresAt, lots: [{ expiresAt, quantity }], balance: this.available(user.key, it.id, now), source, createdAt: now }) },
+          [{ user: user.key, itemId: it.id, itemName: it.name, expiresAt, delta: quantity }],
+        );
+        return result;
+      },
+    });
+    if (out.ok) st.pending.delete(itemId);
+    return out;
+  }
+
+  /**
+   * Consegne registrate per un riscatto: operazioni `purchase` con `ref` = id del riscatto, in ordine di
+   * registrazione. Dato storico immutabile: non dipende dalla configurazione corrente del premio né
+   * dall'oggetto (rinominato, disattivato, archiviato, consumato, scaduto). Le operazioni amministrative
+   * possono citare un riscatto in `ref` ma non sono mai `purchase`.
+   */
+  deliveredFor(redemptionId: string): PurchaseResult[] {
+    return this.store.db
+      .all<{ result: string }>("SELECT result FROM community_inventory_ops WHERE kind = 'purchase' AND ref = ? ORDER BY created_at, id", [redemptionId])
+      .map((r) => JSON.parse(r.result) as PurchaseResult);
+  }
+
+  // --- Catalogo ------------------------------------------------------------------------------------
+
+  /** Premi dello Shop che citano l'oggetto (id), al massimo `limit`. */
+  shopRewardsReferencing(itemId: string, limit = 5): string[] {
+    return this.store.db
+      .all<{ id: string }>("SELECT id FROM community_shop_items WHERE json_extract(def, '$.fulfil.kind') = 'items' AND EXISTS (SELECT 1 FROM json_each(def, '$.fulfil.grants') WHERE json_extract(value, '$.itemId') = ?) ORDER BY id LIMIT ?", [itemId, limit])
+      .map((r) => r.id);
+  }
+
+  /**
+   * Archivia un oggetto (D-66): rifiutato (`referenced`) finché un premio dello Shop lo cita, anche se il
+   * premio è disabilitato. Non cancella nulla: operazioni, movimenti e lotti restano. Solo amministratori.
+   */
+  archiveItem(ctx: InventoryContext, itemId: string): InventoryOutcome<{ itemId: string; archivedAt: number }> {
+    if (!isMinted(ctx) || ctx.kind !== 'admin') return { ok: false, error: 'forbidden' };
+    const ref = typeof itemId === 'string' && label(itemId, 200) ? itemId : null;
+    if (!ref) return { ok: false, error: 'invalid' };
+    const now = this.clock();
+    return this.store.db.transaction((): InventoryOutcome<{ itemId: string; archivedAt: number }> => {
+      const it = this.store.item(ref);
+      if (!it) return { ok: false, error: 'not_found' };
+      if (it.archivedAt !== null) return { ok: true, duplicate: true, result: { itemId: it.id, archivedAt: it.archivedAt } };
+      if (this.shopRewardsReferencing(it.id, 1).length) return { ok: false, error: 'referenced' };
+      this.store.archiveItem(it.id, now);
+      this.p.audit?.('community.inventory_item_archived', it.id, { item: it.name }, actorOf(ctx));
+      return { ok: true, duplicate: false, result: { itemId: it.id, archivedAt: now } };
     });
   }
 

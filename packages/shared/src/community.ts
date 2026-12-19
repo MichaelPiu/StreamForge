@@ -182,6 +182,12 @@ export interface QuestDef {
   enabled: boolean;
 }
 
+/** Un oggetto consegnato da un premio `items`: id stabile del catalogo e quantità. */
+export interface ShopGrant {
+  itemId: string;
+  quantity: number;
+}
+
 export interface ShopItem {
   id: string;
   name: string;
@@ -195,7 +201,11 @@ export interface ShopItem {
   cooldownSec: number;
   minLevel: number;
   roles: string[];
-  fulfil: { kind: 'manual' | 'action' | 'sound'; actionId?: string; soundId?: string };
+  /**
+   * `items` (Step 4.5.4, D-67): consegna oggetti dell'inventario con `grants` (1–5 oggetti diversi, per id).
+   * `grants` è ammesso solo con `items`; un premio `items` non ha azione né suono.
+   */
+  fulfil: { kind: 'manual' | 'action' | 'sound' | 'items'; actionId?: string; soundId?: string; grants?: ShopGrant[] };
   enabled: boolean;
 }
 
@@ -305,6 +315,8 @@ export const INVENTORY_LIMITS = {
   maxGrant: 10_000,
   maxTransfer: 100,
   maxChatUse: 100,
+  /** Oggetti diversi per premio dello Shop (D-67). */
+  maxShopGrants: 5,
 } as const;
 
 export interface InventoryItemDef {
