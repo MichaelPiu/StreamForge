@@ -281,7 +281,7 @@ function Exporter() {
   );
 }
 
-type AutomationCheck = AutomationCompatReport & { actions: number; commands: number; fullVersion: 1 | 2 };
+type AutomationCheck = AutomationCompatReport & { actions: number; commands: number; fullVersion: 1 | 2; requires: '0.3.0' | '0.4.0' | null };
 const IMPORT_LABELS: Record<string, string> = { actions: 'azioni', triggers: 'trigger', queues: 'code', commands: 'comandi', timers: 'timer', schedules: 'pianificazioni', pinnedToTwitch: 'moderazioni fissate su Twitch (come nella 0.2.0)' };
 
 function Automations() {
@@ -330,7 +330,7 @@ function Automations() {
       {check && (
         <Modal title="Compatibilità con StreamForge 0.2.0" onClose={() => setCheck(null)}>
           <p className="text-sm">
-            Il file completo funziona solo nella 0.3.0 o successive: la 0.2.0 lo rifiuta per intero, senza importare nulla. Il file per la 0.2.0 contiene {check.includedActions.length} di {check.actions} azioni; queste restano fuori perché lì non esisterebbero o si comporterebbero in modo diverso:
+            Il file completo funziona solo nella {check.requires ?? '0.3.0'} o successive: la 0.2.0 lo rifiuta per intero, senza importare nulla. Il file per la 0.2.0 contiene {check.includedActions.length} di {check.actions} azioni; queste restano fuori perché lì non esisterebbero o si comporterebbero in modo diverso:
           </p>
           <ul className="mt-3 max-h-72 space-y-2 overflow-auto text-sm">
             {check.entries.map((en) => (
@@ -350,7 +350,7 @@ function Automations() {
               <Download className="size-4" /> Esporta per 0.2.0 ({check.includedActions.length} di {check.actions} azioni)
             </Button>
             <Button variant="primary" onClick={() => void run('x', async () => { await download('0.3.0'); setCheck(null); })}>
-              <Download className="size-4" /> Esporta completo (solo 0.3.0)
+              <Download className="size-4" /> Esporta completo (solo {check.requires ?? '0.3.0'}+)
             </Button>
           </div>
         </Modal>

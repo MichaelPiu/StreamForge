@@ -8,6 +8,7 @@ import {
   type TriggerDef,
   AUTOMATION_TEMPLATES,
   TWITCH_ONLY_IN_V020,
+  automationRequires,
   automationV020Report,
   toV020Bundle,
 } from '@streamforge/shared';
@@ -553,7 +554,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
         const cmdIds = new Set(triggers.map((t) => t.criteria.commandId).filter((x): x is string => typeof x === 'string'));
         const timerIds = new Set(triggers.map((t) => t.criteria.timerId).filter((x): x is string => typeof x === 'string'));
         const bundle: AutomationBundle = { format: 'streamforge.automation', version: 1, exportedAt: new Date().toISOString(), name: b.name, author: req.session!.user.username, description: b.description ?? '', actions, triggers, queues: [], commands: store.commands().filter((c) => cmdIds.has(c.id)), timers: store.timers().filter((t) => timerIds.has(t.id)), schedules: [] };
-        if (!automationV020Report(bundle).compatible) Object.assign(bundle, { version: 2, requires: '0.3.0' });
+        const requires = automationRequires(bundle);
+        if (requires) Object.assign(bundle, { version: 2, requires });
         const id = ulid();
         store.saveUserTemplate({ id, name: b.name, description: b.description ?? '', category: b.category ?? 'I miei template', bundle, author: req.session!.user.username });
         audit(req, 'automation.template_saved', id);
@@ -609,7 +611,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
       app.post('/api/v1/automation/runs/:id/requeue', { preHandler: guards.mutate, schema: IdParams }, async (req) => {
         const r = store.run((req.params as { id: string }).id);
         if (!r) throw new HttpError(404, 'not_found', 'Esecuzione non trovata');
-        return { runId: engine.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`) };
+        // Il requeue conserva l'identità della run originaria (D-68): non diventa amministrativo.
+        return { runId: engine.requeue(r.id) };
       });
 
       // --- Code ----------------------------------------------------------------
@@ -751,7 +754,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       app.post('/api/v1/automation/export/check', { preHandler: guards.mutate, schema: { body: Type.Object(ExportBody, { additionalProperties: false }) } }, async (req) => {
         const bundle = buildExport(req.body as ExportRequest);
         const report = automationV020Report(bundle);
-        return { ...report, actions: bundle.actions.length, commands: bundle.commands.length, fullVersion: report.compatible ? 1 : 2 };
+        return { ...report, actions: bundle.actions.length, commands: bundle.commands.length, fullVersion: report.compatible ? 1 : 2, requires: automationRequires(bundle) };
       });
       app.post(
         '/api/v1/automation/export',
@@ -763,8 +766,9 @@ export function automationModule(ctx: AppContext): AutomationModule {
           if (b.target !== '0.2.0') {
             // Completa: tutto. Se la 0.2.0 la rifiuterebbe o la eseguirebbe diversamente, versione 2: la 0.2.0
             // la rifiuta per intero prima di scrivere (controllo del formato in testa all'import).
-            const out: AutomationBundle = report.compatible ? bundle : { ...bundle, version: 2, requires: '0.3.0' };
-            audit(req, 'automation.exported', null, { target: '0.3.0', version: out.version, actions: out.actions.length });
+            const requires = automationRequires(bundle);
+            const out: AutomationBundle = requires ? { ...bundle, version: 2, requires } : bundle;
+            audit(req, 'automation.exported', null, { target: '0.3.0', version: out.version, requires: out.requires ?? null, actions: out.actions.length });
             return out;
           }
           if (bundle.actions.length && !report.includedActions.length) {

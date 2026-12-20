@@ -26,11 +26,11 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
-import { subActionKey, type RunCtx } from '../automation/engine.ts';
+import { ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../automation/engine.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
 import { InventoryExpirySweeper } from './inventory-expiry.ts';
-import { InventoryService } from './inventory-service.ts';
+import { InventoryService, automationContext, type HeldItem } from './inventory-service.ts';
 import { InventoryStore } from './inventory-store.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, sameEffect, type LedgerQuery } from '../automation/ledger.ts';
 import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
@@ -50,6 +50,11 @@ export interface CommunityModule extends AppModule {
 }
 
 export const COMMUNITY_SUBSCRIBER = 'community';
+
+/** Prefisso degli argomenti di `community.get_inventory`: nessuna cifra finale (`inventory1` + `1` non si confonde con `inventory11`). */
+const INVENTORY_PREFIX = /^[A-Za-z](?:[A-Za-z0-9_]{0,30}[A-Za-z_])?$/;
+/** Nomi che il motore o altre sotto-azioni imposterebbero: un prefisso uguale a uno di essi li contaminerebbe. */
+const INVENTORY_RESERVED = new Set(['user', 'userName', 'userLogin', 'userId', 'message', 'rawInput', 'amount', 'currency', 'data', 'roles', 'platform', 'event', 'eventId', 'eventType', 'eventSource', 'isTest', 'occurredAt', 'trigger', 'action', 'actionId', 'actionName', 'run', 'runId', 'attempt', 'macro', 'caller', 'target', 'targetUser', 'source', 'sourcePlatform', 'sourceEventId', 'messageId', 'role', 'points', 'xp', 'level', 'item', 'itemName', 'itemCost', 'redemptionId', 'hasItem']);
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const int = (v: unknown, d: number, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(Math.trunc(v), min), max) : d);
@@ -239,11 +244,17 @@ export function cleanItem(b: unknown, id: string): ShopItem {
 export function communityModule(ctx: AppContext, deps: { automation: AutomationModule }): CommunityModule {
   const store = new CommunityStore(ctx.db);
   const auto = deps.automation.engine;
+  /** Spettatore che ha riscattato (`community:<id riscatto>`): l'azione del premio parte con la sua identità; se non si risolve, «non verificata». */
+  const redeemer = (source: string): string => {
+    const id = /^community:(.+)$/.exec(source)?.[1];
+    return (id ? store.redemption(id)?.user : undefined) ?? ACTOR_UNVERIFIED;
+  };
   const ports: CommunityPorts = {
     ledger: deps.automation.store.ledger,
     publish: (e) => auto.publish(e),
     blocked: (platform, login) => ctx.chatPolicy?.blocksCommands(platform, login) ?? false,
-    runAction: (actionId, args, source) => auto.enqueue(actionId, args, source),
+    // L'azione di un premio parte con l'identità dello spettatore che ha riscattato (letta dal riscatto, non dagli argomenti).
+    runAction: (actionId, args, source) => auto.enqueue(actionId, args, source, undefined, redeemer(source)),
     notify: (topic, id) => ctx.adminHub.broadcast({ type: 'community', topic, ...(id ? { id } : {}) }),
     audit: (action, target, details, actor) => ctx.audit.record({ actorType: actor && actor !== 'system' ? 'user' : 'system', actorId: null, action, target, details: { ...details, ...(actor ? { by: actor } : {}) } }),
     random: (max) => randomInt(Math.max(1, max)),
@@ -301,6 +312,11 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     const roles = same && Array.isArray(c.args.get('roles')) ? (c.args.get('roles') as string[]).map(String) : [];
     return { key, name, roles };
   };
+  /**
+   * Letture dell'inventario (D-68): l'amministratore autorizzato legge qualunque inventario, uno spettatore verificato solo
+   * il proprio, un'identità non verificata nessuno. Il confronto usa l'identità autorevole della run, mai gli argomenti.
+   */
+  const mayRead = (c: RunCtx, key: string): boolean => c.idem.actor === null || (c.idem.actor !== ACTOR_UNVERIFIED && c.idem.actor === key);
   /**
    * Chiave di idempotenza per nodo e occorrenza (K-1), come `points.*`: `<op>:sa:<runKey>:<azione>:<nodo>:<n>`.
    * Stabile tra i tentativi e dopo un riavvio (runKey), distinta per nodo e per occorrenza (cicli,
@@ -378,6 +394,110 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           c.args.set('buyDuplicate', false);
           c.args.set('buyError', e.message);
         }
+      });
+      // --- Inventario (Step 4.5.5, D-68, D-73) -----------------------------------------------------
+      // Le tre sotto-azioni che modificano passano tutte da `InventoryService` (nessuna scrittura diretta,
+      // nessun percorso dello Shop) con una chiave per nodo e occorrenza (`invgive|invuse|invxfer:sa:<runKey>:<azione>:<nodo>:<n>`)
+      // sempre attiva: non esiste un parametro per disattivarla. Un nuovo tentativo o la ripresa dopo un riavvio
+      // restituiscono l'esito storico (Duplicate = true); gli argomenti di esito si azzerano a ogni invocazione,
+      // così un valore positivo di una chiamata precedente non sopravvive a un errore. Errori di dominio →
+      // argomenti `...Error` con il codice del servizio; errori d'infrastruttura risalgono al motore.
+      const invCtx = (c: RunCtx) => automationContext({ actionId: c.action.id, runId: c.runId, actingUser: c.idem.actor });
+      /** Quantità da un parametro: vuoto = predefinita; testo non numerico o frazionario → NaN (il servizio risponde `invalid`). */
+      const invNum = (c: RunCtx, v: unknown, def: number) => {
+        const t = c.sub(v ?? '').trim();
+        return t === '' ? def : /^[+-]?\d+(\.\d+)?$/.test(t) ? Number(t) : Number.NaN;
+      };
+      const invReason = (c: RunCtx, v: unknown) => {
+        const t = c.sub(v ?? '').replace(/[\p{Cc}]/gu, ' ').trim();
+        return (t || `Azione ${c.action.name}`).slice(0, 300);
+      };
+      auto.register('community.give_item', (c, p, node) => {
+        c.args.set('itemOk', false);
+        c.args.set('itemDuplicate', false);
+        c.args.set('itemError', '');
+        c.args.set('itemQuantity', 0);
+        c.args.set('inventoryItemName', '');
+        const key = nodeKey(c, node, 'invgive');
+        const u = userOf(c, p.user);
+        const ttl = c.sub(p.expiresInSec ?? '').trim();
+        const r = inventory.grant(invCtx(c), { idemKey: key, user: u.key, displayName: u.name, item: c.sub(p.item), quantity: invNum(c, p.quantity, 1), ...(ttl !== '' ? { expiresInSec: invNum(c, ttl, Number.NaN) } : {}), reason: invReason(c, p.reason) });
+        c.args.set('itemOk', r.ok);
+        c.args.set('itemDuplicate', r.ok && r.duplicate);
+        c.args.set('itemError', r.ok ? '' : r.error);
+        if (r.ok) {
+          c.args.set('itemQuantity', r.result.quantity);
+          c.args.set('inventoryItemName', r.result.itemName);
+        }
+      });
+      auto.register('community.use_item', (c, p, node) => {
+        c.args.set('useOk', false);
+        c.args.set('useDuplicate', false);
+        c.args.set('useError', '');
+        c.args.set('itemQuantity', 0);
+        const key = nodeKey(c, node, 'invuse');
+        const u = userOf(c, p.user);
+        const r = inventory.use(invCtx(c), { idemKey: key, user: u.key, item: c.sub(p.item), quantity: invNum(c, p.quantity, 1), reason: invReason(c, '') });
+        c.args.set('useOk', r.ok);
+        c.args.set('useDuplicate', r.ok && r.duplicate);
+        c.args.set('useError', r.ok ? '' : r.error);
+        if (r.ok) c.args.set('itemQuantity', r.result.quantity);
+      });
+      auto.register('community.transfer_item', (c, p, node) => {
+        c.args.set('itemTransferOk', false);
+        c.args.set('itemTransferDuplicate', false);
+        c.args.set('itemTransferError', '');
+        const key = nodeKey(c, node, 'invxfer');
+        const from = userOf(c, p.from);
+        const to = userOf(c, p.to);
+        const r = inventory.transfer(invCtx(c), { idemKey: key, from: from.key, to: to.key, item: c.sub(p.item), quantity: invNum(c, p.quantity, 1) });
+        c.args.set('itemTransferOk', r.ok);
+        c.args.set('itemTransferDuplicate', r.ok && r.duplicate);
+        c.args.set('itemTransferError', r.ok ? '' : r.error);
+      });
+      // Lettura: nessuna scrittura, nessuna chiave. `<into>Count` = voci elencate (al massimo `limit`, 1–25), `<into>N` = nome
+      // dell'N-esimo oggetto, `<into>NQuantity` = sua quantità disponibile; solo oggetti attivi e non scaduti, in ordine di id.
+      auto.register('community.get_inventory', (c, p) => {
+        const u = userOf(c, p.user);
+        const prefix = c.sub(p.into ?? '').trim() || 'inventory';
+        if (!INVENTORY_PREFIX.test(prefix) || INVENTORY_RESERVED.has(prefix) || /^input$/i.test(prefix)) throw new Error(`Prefisso argomenti non valido: «${prefix.slice(0, 40)}»`);
+        const limit = Math.min(Math.max(Math.trunc(Number(c.sub(p.limit ?? 10)) || 10), 1), 25);
+        // Solo gli argomenti numerati di questo prefisso: nessun altro argomento si tocca.
+        const stale = new RegExp(`^${prefix}\\d+(Quantity)?$`);
+        for (const k of [...c.args.keys()]) if (stale.test(k)) c.args.delete(k);
+        // Lettura non autorizzata: nessuna lettura, risultato vuoto (uguale a un inventario vuoto: non rivela se l'utente esiste).
+        if (!mayRead(c, u.key)) {
+          c.args.set(`${prefix}Count`, 0);
+          c.args.set(`${prefix}Text`, '');
+          return;
+        }
+        const rows: HeldItem[] = [];
+        let after: string | undefined;
+        for (let scanned = 0; rows.length < limit && scanned < 500; ) {
+          const page = inventory.inventoryOf(u.key, { limit: 50, ...(after ? { after } : {}) });
+          if (!page) break;
+          for (const it of page.items) {
+            scanned++;
+            if (it.usable > 0 && rows.length < limit) rows.push(it);
+          }
+          if (!page.nextAfter) break;
+          after = page.nextAfter;
+        }
+        rows.forEach((it, i) => {
+          c.args.set(`${prefix}${i + 1}`, it.name);
+          c.args.set(`${prefix}${i + 1}Quantity`, it.usable);
+        });
+        c.args.set(`${prefix}Count`, rows.length);
+        c.args.set(`${prefix}Text`, rows.map((it) => `${it.name} ×${it.usable}`).join(' · '));
+      });
+      auto.register('community.has_item', (c, p) => {
+        c.args.set('hasItem', false);
+        c.args.set('itemQuantity', 0);
+        const u = userOf(c, p.user);
+        if (!mayRead(c, u.key)) return;
+        const h = inventory.hasItem(u.key, c.sub(p.item), invNum(c, p.quantity, 1));
+        c.args.set('hasItem', h.has);
+        c.args.set('itemQuantity', h.quantity);
       });
       auto.register('community.giveaway_enter', (c, p) => {
         const u = userOf(c, p.user);

@@ -209,9 +209,10 @@ const iso = () => new Date().toISOString();
 
 /** Argomenti di un'esecuzione per le API: il registro delle decisioni casuali resta interno. */
 function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
-  if (!('__decisions' in a)) return a;
+  if (!('__decisions' in a) && !('__actor' in a)) return a;
   const out = { ...a };
   delete out.__decisions;
+  delete out.__actor;
   return out;
 }
 
@@ -463,6 +464,11 @@ export class AutomationStore {
     if (!r) return null;
     const dto = this.runDto(r);
     return withTrace ? dto : { ...dto, trace: undefined };
+  }
+  /** Origine e argomenti grezzi (con le chiavi riservate) di un'esecuzione: solo per il motore, mai per le API. */
+  runRaw(id: string): { source: string; args: Record<string, unknown> } | null {
+    const r = this.db.get<{ source: string; args: string }>('SELECT source, args FROM automation_runs WHERE id = ?', [id]);
+    return r ? { source: r.source, args: JSON.parse(r.args) as Record<string, unknown> } : null;
   }
   private runDto(r: RunRow): ActionRunDto {
     return {

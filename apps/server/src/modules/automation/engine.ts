@@ -86,17 +86,58 @@ export interface RunCtx {
     decisions: Map<string, DecisionValue>;
     root: Frame;
     persist: ((json: string) => boolean) | null;
+    /**
+     * Identità `piattaforma:login` dello spettatore che ha avviato l'esecuzione (evento con utente), oppure
+     * `null` (avvio manuale, API, timer, pianificazione, debug, evento senza utente). La imposta solo il
+     * server dal trigger (argomento riservato `ACTOR_ARG`), non è un argomento visibile e le sotto-azioni
+     * non possono modificarla: l'inventario la usa come `actingUser` (D-68).
+     */
+    actor: string | null;
   };
 }
 
 /** Argomento riservato che porta l'id del primo tentativo nei nuovi tentativi della stessa esecuzione. */
 export const RUN_KEY_ARG = '__runKey';
+/** Argomento riservato con l'identità dello spettatore che ha avviato l'esecuzione (solo dal trigger, vedi `RunCtx.idem.actor`). */
+export const ACTOR_ARG = '__actor';
+/** Valore di `__actor` per un'esecuzione amministrativa esplicita (avvio manuale/API, evento di sistema senza spettatore). */
+export const ACTOR_ADMIN = '@admin';
+/**
+ * Identità che non corrisponde a nessuno spettatore: l'esecuzione deriva da un'altra di cui non si conosce l'avvio
+ * (evento senza attore trasportato, run storica). `use_item`/`transfer_item` la rifiutano (`forbidden`); le
+ * sotto-azioni di sola assegnazione e lettura non la distinguono. Mai amministrativa per assenza di dati (D-68).
+ */
+export const ACTOR_UNVERIFIED = 'system:unverified';
+const validActor = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200 && (v === ACTOR_ADMIN || /^[a-z0-9_-]+:\S+$/.test(v));
+/** Piattaforme degli eventi senza spettatore prodotti dal server o da canali autenticati: non attribuibili a uno spettatore. */
+const TRUSTED_PLATFORMS: ReadonlySet<string> = new Set(['system', 'custom', 'bridge', 'obs', 'meld']);
+/** Eventi di sistema che derivano sempre da un'esecuzione: senza origine non si può dire di chi siano. */
+const DERIVED_TYPES: ReadonlySet<string> = new Set(['effect_played', 'soundboard_played']);
+/** Identità interna → valore persistito (`null` = amministrativa). */
+const encodeActor = (a: string | null): string => a ?? ACTOR_ADMIN;
+/** Valore persistito → identità interna; ogni forma non valida vale «non verificata». */
+const decodeActor = (v: unknown): string | null => (v === ACTOR_ADMIN ? null : validActor(v) ? v : ACTOR_UNVERIFIED);
+/** Identità dello spettatore di un evento, nella stessa forma della chiave utente (`piattaforma:login`), o `null` senza utente. */
+export function eventActor(e: StreamEvent): string | null {
+  const login = (e.user?.login ?? '').trim().toLowerCase();
+  if (!login) return null;
+  const platform = (typeof e.data?.sourcePlatform === 'string' ? e.data.sourcePlatform : e.platform).trim().toLowerCase();
+  return platform ? `${platform}:${login}` : null;
+}
 /** Argomento riservato con le decisioni casuali già prese, passato solo ai nuovi tentativi e alla ripresa. */
 export const DECISIONS_ARG = '__decisions';
 /** Decisioni casuali registrabili in una sola esecuzione: oltre, il nodo fallisce prima di partire. */
 export const MAX_DECISIONS = 500;
 /** Numero estratto, oppure [indice, numero di opzioni] o [indice, id del nodo scelto]. */
 export type DecisionValue = number | [number, number] | [number, string];
+
+/** Il debugger riceve argomenti dal client: l'identità dell'avvio (`ACTOR_ARG`) può venire solo da un trigger. */
+function stripActor(args: Record<string, unknown>): Record<string, unknown> {
+  if (!(ACTOR_ARG in args)) return args;
+  const out = { ...args };
+  delete out[ACTOR_ARG];
+  return out;
+}
 
 /** Toglie lo stato di un'esecuzione (chiave e decisioni) dagli argomenti di un'esecuzione nuova. */
 function withoutRunState(args: Record<string, unknown>): Record<string, unknown> {
@@ -461,6 +502,13 @@ export class AutomationEngine {
   private readonly rejectLog = new Map<string, { at: number; since: number }>();
   private readonly tempGlobals = new Map<string, unknown>();
   private readonly controllers = new Map<string, AbortController>();
+  /** Identità (valore persistito) delle esecuzioni in corso: gli eventi che producono la portano ai trigger derivati. */
+  private readonly actors = new Map<string, string>();
+  /**
+   * Identità catturata al momento della creazione dell'origine: chi conserva l'oggetto origine (effetti e soundboard lo
+   * tengono fino alla riproduzione) la ritrova anche dopo la fine dell'esecuzione. Debole: non trattiene nulla, né cresce.
+   */
+  private readonly originActors = new WeakMap<StreamForgeOrigin, string>();
   private dueTask: TaskHandle | null = null;
   private readonly tasks: TaskScheduler | null;
   private running = false;
@@ -570,8 +618,13 @@ export class AutomationEngine {
    */
   publish(e: EventInput, origin?: StreamForgeOrigin | null): void {
     const o = origin === undefined ? this.activeOrigin() : origin;
+    // `__actor` lo imposta solo il server: un payload (es. `core.trigger_custom_event`) non può né portarlo né cancellarlo.
+    const data: Record<string, unknown> = { ...(e.data ?? {}) };
+    delete data.__actor;
+    if (o?.source === 'action' && o.runId) data.__actor = this.originActors.get(o) ?? this.actors.get(o.runId) ?? ACTOR_UNVERIFIED;
+    if (o) data.__origin = o;
     try {
-      this.bus.publish(o ? { ...e, data: { ...(e.data ?? {}), __origin: o } } : e);
+      this.bus.publish({ ...e, data });
     } catch (err) {
       this.log.warn({ err }, 'Evento interno rifiutato');
     }
@@ -687,7 +740,7 @@ export class AutomationEngine {
       // La catena prosegue da quella dell'origine; un evento esterno ne inizia una nuova.
       const chain = origin ? origin.chain + 1 : 0;
       const root = origin?.root ?? `event:${e.id}`;
-      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type, __chain: chain, __root: root }, priority: a.priority });
+      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type, __chain: chain, __root: root, [ACTOR_ARG]: this.identityOf(e, origin) }, priority: a.priority });
       if (id) {
         created++;
         if (origin) this.noteRun(root, a.id, chain, true);
@@ -697,12 +750,45 @@ export class AutomationEngine {
     return created;
   }
 
-  /** Esecuzione manuale o da API (Do Action). */
-  enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number): string | null {
+  /**
+   * Identità con cui parte l'esecuzione creata da un evento (valore di `__actor`):
+   * - evento prodotto da un'esecuzione (`__origin` di un'azione): quella dell'esecuzione che l'ha prodotto, trasportata dal
+   *   server in `data.__actor`; se manca (evento di una versione precedente) resta «non verificata», mai amministrativa;
+   * - altrimenti lo spettatore dell'evento (piattaforma + login), oppure, senza spettatore (timer, pianificazione, evento
+   *   di sistema o dell'API autenticata), amministrativa: non c'è nessuno da cui limitarsi.
+   * Non si usa mai l'utente del payload di un evento derivato.
+   */
+  private identityOf(e: StreamEvent, origin: StreamForgeOrigin | null): string {
+    if (origin?.source === 'action') return validActor(e.data?.__actor) ? (e.data!.__actor as string) : ACTOR_UNVERIFIED;
+    const viewer = eventActor(e);
+    if (viewer) return viewer;
+    // Senza spettatore e senza origine: amministrativa solo se la provenienza è interna o autenticata (sistema, timer,
+    // pianificazioni, API autenticata, dispositivi abbinati, software locale). Piattaforme esterne, webhook e plugin possono
+    // portare testo scelto da uno spettatore (donazione anonima, payload di terzi): non provano l'amministratore.
+    // Gli eventi che nascono sempre da un'esecuzione (`effect_played`, `soundboard_played`) senza origine l'hanno persa.
+    if (e.platform === 'system' && DERIVED_TYPES.has(e.type)) return ACTOR_UNVERIFIED;
+    return TRUSTED_PLATFORMS.has(e.platform) ? ACTOR_ADMIN : ACTOR_UNVERIFIED;
+  }
+
+  /**
+   * Requeue amministrativo di un'esecuzione esistente: la nuova esecuzione conserva l'identità di quella originaria
+   * (spettatore, amministrativa o non verificata); richiederlo non la rende amministrativa. Una run senza `__actor`
+   * (storica) segue la regola dell'avvio: manuale/API → amministrativa, altrimenti non verificata.
+   */
+  requeue(runId: string): string | null {
+    const r = this.store.run(runId, false);
+    const raw = this.store.runRaw(runId);
+    if (!r || !raw) return null;
+    const actor = ACTOR_ARG in raw.args ? encodeActor(decodeActor(raw.args[ACTOR_ARG])) : /^(manual|api|debug):/.test(raw.source) ? ACTOR_ADMIN : ACTOR_UNVERIFIED;
+    return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor);
+  }
+
+  /** Esecuzione manuale o da API (Do Action). `actor`: identità trasportata da una run esistente (requeue, riscatto); senza, amministrativa. */
+  enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string): string | null {
     const a = this.store.action(actionId);
     if (!a) return null;
     // Avvio manuale o da API: catena nuova. Le chiavi riservate (`__chain`, `__root`, `__origin`) non arrivano dall'esterno.
-    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: stripReserved(args), priority: priority ?? a.priority });
+    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: { ...stripReserved(args), [ACTOR_ARG]: validActor(actor) ? actor : ACTOR_ADMIN }, priority: priority ?? a.priority });
     this.pump();
     return id;
   }
@@ -765,7 +851,7 @@ export class AutomationEngine {
 
   /** Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). */
   createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string): string {
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: withoutRunState(args), status: 'running', priority: a.priority });
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: stripActor(withoutRunState(args)), status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -915,6 +1001,8 @@ export class AutomationEngine {
     const args: Args = new Map(Object.entries(rawArgs));
     // Il registro delle decisioni non è un argomento: né le sotto-azioni né le catene lo vedono.
     args.delete(DECISIONS_ARG);
+    // L'identità dell'avvio non è un argomento: nessuna sotto-azione (core.set_argument, script) può riscriverla.
+    args.delete(ACTOR_ARG);
     args.set('actionId', action.id);
     args.set('actionName', action.name);
     args.set('runId', runId);
@@ -922,6 +1010,10 @@ export class AutomationEngine {
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
     const runKey = rawArgs[RUN_KEY_ARG];
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
+    // Senza `__actor` (run storica) l'identità non si deduce dagli argomenti: solo l'avvio manuale, API o debugger è amministrativo.
+    const src = debug ? 'debug:' : (this.store.run(runId, false)?.source ?? '');
+    ctx.idem.actor = ACTOR_ARG in rawArgs ? decodeActor(rawArgs[ACTOR_ARG]) : /^(manual|api|debug):/.test(src) ? null : ACTOR_UNVERIFIED;
+    this.actors.set(runId, encodeActor(ctx.idem.actor));
     // Decisioni casuali ripetibili solo se un nuovo tentativo è possibile; mai nel debugger. Un nuovo
     // tentativo già creato (attempt > 1) usa sempre il registro, anche se intanto maxAttempts è sceso a 1.
     if (!debug && (action.maxAttempts > 1 || attempt > 1)) ctx.idem.persist = (json) => this.store.saveDecisions(runId, json);
@@ -942,6 +1034,7 @@ export class AutomationEngine {
       chain: Number.isInteger(chain) && chain > 0 ? Math.min(chain, MAX_CHAIN + 1) : 0,
       root: typeof rawArgs.__root === 'string' && rawArgs.__root ? rawArgs.__root : `run:${runId}`,
     };
+    this.originActors.set(origin, encodeActor(ctx.idem.actor));
     try {
       if (ctx.idem.persist && attempt > 1) {
         const prev = parseDecisions(rawArgs[DECISIONS_ARG]);
@@ -963,9 +1056,12 @@ export class AutomationEngine {
     } finally {
       clearTimeout(timeout);
       this.controllers.delete(runId);
+      this.actors.delete(runId);
     }
     const plainArgs: Record<string, unknown> = {};
     for (const [k, v] of args) if (k !== 'data' || typeof v !== 'object') plainArgs[k] = v;
+    // L'identità dell'avvio resta nella riga (mai tra gli argomenti visibili): un requeue successivo la ritrova invece di scendere a «non verificata».
+    plainArgs[ACTOR_ARG] = encodeActor(ctx.idem.actor);
     this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
@@ -1042,6 +1138,8 @@ export class AutomationEngine {
     args.__chain = chain;
     delete args[RUN_KEY_ARG];
     delete args[DECISIONS_ARG];
+    // Un'azione accodata da un'esecuzione di uno spettatore resta sua (nessun passaggio a «amministrativa»).
+    args[ACTOR_ARG] = encodeActor(parent.idem.actor);
     if (typeof args.__root !== 'string' || !args.__root) args.__root = `run:${parent.runId}`;
     this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
@@ -1072,7 +1170,7 @@ export class AutomationEngine {
       clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
-      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null },
+      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null },
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),

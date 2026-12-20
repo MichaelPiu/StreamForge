@@ -415,6 +415,13 @@ export const SUBACTION_CATALOG: SubActionDescriptor[] = [
   { type: 'community.add_xp', category: 'Community', label: 'Assegna XP', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'amount', label: 'XP', kind: 'text', default: '10' }] },
   { type: 'community.get_profile', category: 'Community', label: 'Leggi profilo (punti, XP, livello)', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'into', label: 'Prefisso argomenti', kind: 'text', default: 'profile' }] },
   { type: 'community.buy', category: 'Community', label: 'Riscatta premio dello shop', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'item', label: 'Premio (nome o id)', kind: 'text', default: '%rawInput%' }] },
+  // Inventario (Step 4.5.5, 0.4.0, D-68). Argomenti: give → itemOk/itemDuplicate/itemError/itemQuantity/inventoryItemName; use → useOk/useDuplicate/useError/itemQuantity;
+  // transfer → itemTransferOk/itemTransferDuplicate/itemTransferError; get_inventory → <into>Text/Count/N/NQuantity; has_item → hasItem/itemQuantity.
+  { type: 'community.give_item', category: 'Community', label: 'Assegna oggetto (inventario)', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'item', label: 'Oggetto (nome o id)', kind: 'text', required: true }, { key: 'quantity', label: 'Quantità (1–10000)', kind: 'text', default: '1' }, { key: 'expiresInSec', label: 'Scade dopo (secondi, vuoto = scadenza del catalogo)', kind: 'text' }, { key: 'reason', label: 'Motivo', kind: 'text' }] },
+  { type: 'community.use_item', category: 'Community', label: 'Consuma oggetto (inventario)', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'item', label: 'Oggetto (nome o id)', kind: 'text', required: true }, { key: 'quantity', label: 'Quantità', kind: 'text', default: '1' }] },
+  { type: 'community.transfer_item', category: 'Community', label: 'Trasferisci oggetto tra utenti', requires: 'community', params: [{ key: 'from', label: 'Da (login)', kind: 'text', default: '%userLogin%' }, { key: 'to', label: 'A (login)', kind: 'text', required: true }, { key: 'item', label: 'Oggetto (nome o id)', kind: 'text', required: true }, { key: 'quantity', label: 'Quantità (1–100)', kind: 'text', default: '1' }] },
+  { type: 'community.get_inventory', category: 'Community', label: 'Leggi inventario', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'into', label: 'Prefisso argomenti', kind: 'text', default: 'inventory' }, { key: 'limit', label: 'Quanti (1–25)', kind: 'number', default: 10 }] },
+  { type: 'community.has_item', category: 'Community', label: 'Controlla possesso di un oggetto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'item', label: 'Oggetto (nome o id)', kind: 'text', required: true }, { key: 'quantity', label: 'Quantità', kind: 'text', default: '1' }] },
   { type: 'community.giveaway_enter', category: 'Community', label: 'Partecipa al giveaway aperto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }] },
   { type: 'community.poll_vote', category: 'Community', label: 'Vota nel sondaggio aperto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'option', label: 'Opzione (numero)', kind: 'text', default: '%input0%' }] },
   { type: 'community.game', category: 'Community', label: 'Gioco con punti virtuali (dadi, roulette)', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'game', label: 'Gioco', kind: 'select', options: [{ value: 'dice', label: 'Dadi' }, { value: 'roulette', label: 'Roulette' }], default: 'dice' }, { key: 'bet', label: 'Puntata', kind: 'text', default: '%input0%' }, { key: 'choice', label: 'Scelta', kind: 'text', default: '%input1%' }] },
@@ -530,7 +537,7 @@ export function subActionDescriptor(type: string): SubActionDescriptor | undefin
 const EFFECT_NONE = new Set([
   'logic.if', 'logic.while', 'logic.repeat', 'logic.group', 'logic.switch', 'logic.case', 'logic.try', 'logic.break', 'logic.loop_break', 'logic.loop_continue',
   'core.delay', 'core.fail', 'core.set_argument', 'core.random_number', 'core.random_choice', 'core.global_get', 'core.user_var_get', 'core.call_macro',
-  'queue.pending_count', 'counter.get', 'quote.get', 'quote.count', 'points.get', 'points.leaderboard', 'community.get_profile', 'community.leaderboard', 'creator.goal_get', 'creator.top_supporters', 'file.read_lines', 'file.exists', 'core.log', 'core.comment',
+  'queue.pending_count', 'counter.get', 'quote.get', 'quote.count', 'points.get', 'points.leaderboard', 'community.get_profile', 'community.leaderboard', 'community.get_inventory', 'community.has_item', 'creator.goal_get', 'creator.top_supporters', 'file.read_lines', 'file.exists', 'core.log', 'core.comment',
 ]);
 const EFFECT_STATE = new Set([
   'core.global_set', 'core.global_delete', 'core.user_var_set', 'core.clear_temp_globals',
@@ -538,7 +545,7 @@ const EFFECT_STATE = new Set([
   'queue.pause', 'queue.blocking', 'queue.clear', 'counter.update', 'quote.add', 'quote.delete', 'group.add_user', 'group.remove_user', 'group.clear',
   'points.add', 'points.transfer', 'points.award_active', 'file.write',
   'moderation.set_trust', 'moderation.permit_link', 'moderation.reset_strikes',
-  'community.add_points', 'community.add_xp', 'community.buy', 'community.giveaway_enter', 'community.poll_vote', 'community.game',
+  'community.add_points', 'community.add_xp', 'community.buy', 'community.give_item', 'community.use_item', 'community.transfer_item', 'community.giveaway_enter', 'community.poll_vote', 'community.game',
   'soundboard.kill', 'soundboard.mute_user',
   'creator.goal_adjust', 'creator.goal_reset', 'creator.now_playing_set', 'creator.now_playing_clear',
 ]);
