@@ -417,3 +417,130 @@ export interface InventoryVerifyResult {
   /** true se per almeno un controllo ci sono più violazioni di quelle elencate. */
   truncated: boolean;
 }
+
+// --- API interne dell'inventario (Step 4.5.6, D-69) -------------------------------------------
+// Rotte della dashboard sotto `/api/v1/community`. Nessuno scope dell'API esterna (L-6). Le richieste
+// non contengono mai l'identità dell'operatore: la deriva il server dalla sessione.
+
+/** `GET /api/v1/community/inventory-items`: catalogo in ordine di nome normalizzato. */
+export interface InventoryCatalogResponse {
+  items: InventoryItem[];
+  /** Oggetti del catalogo, archiviati compresi: è il numero che conta per il limite. */
+  total: number;
+  max: number;
+}
+
+/** Corpo di `PUT /api/v1/community/inventory-items/:id` (`new` crea; l'id lo genera sempre il server). */
+export interface InventoryItemRequest {
+  name: string;
+  description?: string;
+  icon?: string;
+  /** Predefinito: true. */
+  enabled?: boolean;
+  /** Predefinito: false. */
+  transferable?: boolean;
+  /** Predefinito: 0 (solo il limite generale). */
+  maxPerUser?: number;
+  /** Predefinito: null (non scade). Vale per le assegnazioni successive. */
+  ttlSec?: number | null;
+}
+
+/** `DELETE /api/v1/community/inventory-items/:id`: archivia, non elimina. */
+export interface InventoryArchiveResponse {
+  itemId: string;
+  archivedAt: number;
+  /** true se l'oggetto era già archiviato: nessun effetto. */
+  alreadyArchived: boolean;
+}
+
+/** Una voce dell'inventario di un profilo. Solo lotti disponibili (non scaduti). */
+export interface InventoryHeldItem {
+  itemId: string;
+  name: string;
+  /** Falso per oggetti disattivati o archiviati: restano consultabili ma non utilizzabili. */
+  active: boolean;
+  quantity: number;
+  /** Quantità utilizzabile adesso (0 se l'oggetto non è attivo). */
+  usable: number;
+  lots: number;
+  /** Prima scadenza tra i lotti disponibili (0 = nessuna). */
+  nextExpiry: number;
+}
+
+/** `GET /api/v1/community/profiles/:user/inventory`. */
+export interface ProfileInventoryResponse {
+  user: string;
+  displayName: string;
+  items: InventoryHeldItem[];
+  /** Cursore (`after`) della pagina successiva; null se è l'ultima. */
+  nextAfter: string | null;
+}
+
+export type InventoryAdjustOp = 'grant' | 'consume' | 'revoke';
+
+/** Corpo di `POST /api/v1/community/profiles/:user/inventory/adjust`. */
+export interface InventoryAdjustRequest {
+  op: InventoryAdjustOp;
+  /** Id o nome dell'oggetto. */
+  item: string;
+  quantity: number;
+  /** Solo `grant`: scadenza assoluta futura in ms UTC. Senza, vale il TTL del catalogo. */
+  expiresAt?: number;
+  /** 3–300 caratteri. */
+  reason: string;
+  /** Identificativo della richiesta: 8–128 caratteri `A-Z a-z 0-9 . _ : -`. Ripresentare lo stesso per un nuovo tentativo. */
+  requestId: string;
+  /** Solo `grant` e `revoke`: riferimento facoltativo a un riscatto o a un'operazione. */
+  ref?: string;
+}
+
+export interface InventoryAdjustResult {
+  opId: string;
+  op: InventoryAdjustOp;
+  user: string;
+  itemId: string;
+  /** Nome al momento dell'operazione. */
+  itemName: string;
+  quantity: number;
+  /** Lotti toccati, con scadenze assolute (0 = senza). */
+  lots: { expiresAt: number; quantity: number }[];
+  /** Disponibile dell'utente per l'oggetto dopo l'operazione. */
+  balance: number;
+  /** Solo `grant`: scadenza assoluta dei lotti creati (0 = senza). */
+  expiresAt?: number;
+  createdAt: number;
+}
+
+export interface InventoryAdjustResponse {
+  ok: true;
+  /** true se la richiesta era già stata eseguita: nessun nuovo effetto, risultato originale. */
+  duplicate: boolean;
+  result: InventoryAdjustResult;
+}
+
+/** `GET /api/v1/community/inventory/moves`. Dal più recente; `before` = `nextBefore` della pagina precedente. */
+export interface InventoryMovesQuery {
+  user?: string;
+  itemId?: string;
+  kind?: InventoryOpKind;
+  before?: number;
+  limit?: number;
+}
+export type InventoryMovesResponse = InventoryHistoryPage;
+
+/** Codici di errore applicativi delle rotte dell'inventario (campo `error` della risposta). */
+export type InventoryApiErrorCode =
+  | 'invalid_input'
+  | 'unauthenticated'
+  | 'forbidden'
+  | 'not_found'
+  | 'item_disabled'
+  | 'item_archived'
+  | 'item_referenced'
+  | 'name_taken'
+  | 'catalog_full'
+  | 'blocked'
+  | 'insufficient'
+  | 'inventory_limit'
+  | 'conflict'
+  | 'busy';

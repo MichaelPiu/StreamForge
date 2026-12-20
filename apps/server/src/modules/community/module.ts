@@ -4,6 +4,10 @@ import {
   BADGE_METRICS,
   COMMUNITY_LIMITS,
   INVENTORY_LIMITS,
+  roleCapabilities,
+  type InventoryAdjustResponse,
+  type InventoryAdjustResult,
+  type InventoryHistoryEntry,
   DEFAULT_COMMUNITY_SETTINGS,
   MULTIPLIER_LIMITS,
   PRESENCE_LIMITS,
@@ -30,8 +34,9 @@ import { ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../automation/engin
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
 import { InventoryExpirySweeper } from './inventory-expiry.ts';
-import { InventoryService, automationContext, type HeldItem } from './inventory-service.ts';
-import { InventoryStore } from './inventory-store.ts';
+import { InventoryService, adminContext, automationContext, normalizeUser, type GrantResult, type HeldItem, type RevokeResult, type UseResult } from './inventory-service.ts';
+import { InventoryStore, InventoryStoreError } from './inventory-store.ts';
+import { OP_KINDS, cleanAdjustBody, cleanItemBody, inventoryHttpError, storeHttpError } from './inventory-api.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, sameEffect, type LedgerQuery } from '../automation/ledger.ts';
 import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
 
@@ -43,7 +48,7 @@ import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
 export interface CommunityModule extends AppModule {
   store: CommunityStore;
   service: CommunityService;
-  /** Servizio dell'inventario (Step 4.5.3). Nessuna rotta né sotto-azione lo espone ancora. */
+  /** Servizio dell'inventario (Step 4.5.3). Lo usano le sotto-azioni (4.5.5) e le rotte della dashboard (4.5.6). */
   inventory: InventoryService;
   /** Pulizia iniziale delle scadenze (D-65): parte in `start()`, si ferma in `stop()`. */
   inventorySweeper: InventoryExpirySweeper;
@@ -63,6 +68,8 @@ const str = (v: unknown, max: number, d = '') => (typeof v === 'string' ? v.trim
 const ROLES = ['broadcaster', 'moderator', 'vip', 'subscriber'];
 const roleList = (v: unknown) => (Array.isArray(v) ? v.map(String).filter((r) => ROLES.includes(r)) : []);
 const MAXP = COMMUNITY_LIMITS.maxPoints;
+/** Righe di cronologia esaminate al massimo per una richiesta con filtro sul tipo di operazione. */
+const MOVES_SCAN_CAP = 2000;
 
 /** Fattore valido (M-7): da 1,00 a 10,00, troncato a due decimali. Valori non numerici: `d`. */
 const factor = (v: unknown, d: number) => {
@@ -575,6 +582,137 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           throw e;
         }
       }, (id) => store.deleteItem(id), COMMUNITY_LIMITS.maxItems, 'premi');
+
+      // --- Inventario (Step 4.5.6, D-66, D-69, D-73) -------------------------------------------------
+      // Il permesso di ogni rotta lo decide core/permissions.ts (prefisso + metodo): lettura = community:read,
+      // catalogo = community:write, rettifiche (`…/inventory/adjust`) = community:adjust. Non c'è rotta di trasferimento
+      // né di acquisto (D-68, D-67), né scope dell'API esterna (L-6).
+
+      /** Contesto amministrativo di UNA richiesta: l'operatore è l'account della sessione, mai un dato del corpo. */
+      const adminCtx = (req: FastifyRequest) => {
+        const permissions = [...roleCapabilities(req.session!.user.role)];
+        if (!permissions.includes('community:adjust')) throw new HttpError(403, 'forbidden', 'Il tuo ruolo non ha il permesso community:adjust');
+        return adminContext({ actor: who(req), permissions });
+      };
+      /** Errori di dominio e dello store → risposte HTTP (nessun dettaglio interno). */
+      const inventoryCall = <T>(fn: () => T): T => {
+        try {
+          return fn();
+        } catch (e) {
+          if (e instanceof InventoryStoreError) throw storeHttpError(e);
+          throw e;
+        }
+      };
+
+      app.get('/api/v1/community/inventory-items', { preHandler: guards.auth, schema: { querystring: Type.Object({ includeArchived: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req) => {
+        const q = req.query as { includeArchived?: boolean };
+        return { items: inventory.store.items({ includeArchived: q.includeArchived === true }), total: inventory.store.countItems(), max: INVENTORY_LIMITS.maxItems };
+      });
+      // `new` crea (l'id lo genera il server); un id esistente modifica. Un id sconosciuto non crea nulla: il client non sceglie gli id.
+      app.put('/api/v1/community/inventory-items/:id', { preHandler: guards.mutate, schema: { params: Id, body: Type.Unknown() } }, async (req) => {
+        const { id } = req.params as { id: string };
+        const def = cleanItemBody(req.body);
+        const item = inventoryCall(() => (id === 'new' ? inventory.store.createItem(def) : inventory.store.updateItem(id, def)));
+        audit(req, 'community.inventory_item_saved', item.id, { name: item.name, created: id === 'new', enabled: item.enabled });
+        return item;
+      });
+      // Archivia, non elimina: saldi, lotti, operazioni e movimenti restano; il nome e il posto nel catalogo restano occupati.
+      app.delete('/api/v1/community/inventory-items/:id', { preHandler: guards.mutate, schema: { params: Id } }, async (req) => {
+        const { id } = req.params as { id: string };
+        const r = inventoryCall(() => inventory.archiveItem(adminCtx(req), id));
+        if (!r.ok) throw inventoryHttpError(r.error);
+        return { itemId: r.result.itemId, archivedAt: r.result.archivedAt, alreadyArchived: r.duplicate };
+      });
+      app.get(
+        '/api/v1/community/profiles/:user/inventory',
+        { preHandler: guards.auth, schema: { params: UserP, querystring: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), after: Type.Optional(Type.String({ pattern: '^[0-9A-Za-z_-]{1,40}$' })) }, { additionalProperties: false }) } },
+        async (req) => {
+          const u = normalizeUser((req.params as { user: string }).user);
+          if (!u) throw new HttpError(400, 'invalid_input', 'Utente non valido');
+          const profile = store.profile(u.key);
+          if (!profile) throw new HttpError(404, 'not_found', 'Utente non trovato');
+          const q = req.query as { limit?: number; after?: string };
+          const page = inventoryCall(() => inventory.inventoryOf(u.key, { limit: q.limit ?? 50, ...(q.after ? { after: q.after } : {}) }));
+          return { user: u.key, displayName: profile.display_name, items: page?.items ?? [], nextAfter: page?.nextAfter ?? null };
+        },
+      );
+      // Rettifiche amministrative. L'operatore, il permesso e la chiave `invadm:<requestId>` si ricavano qui, non dal corpo.
+      app.post('/api/v1/community/profiles/:user/inventory/adjust', { preHandler: guards.mutate, schema: { params: UserP, body: Type.Unknown() } }, async (req): Promise<InventoryAdjustResponse> => {
+        const { user } = req.params as { user: string };
+        const c = adminCtx(req);
+        const b = cleanAdjustBody(req.body);
+        const idemKey = `invadm:${b.requestId}`;
+        const r = inventoryCall(() => {
+          if (b.op === 'grant') return inventory.grant(c, { idemKey, user, item: b.item, quantity: b.quantity, reason: b.reason, ...(b.expiresAt !== undefined ? { expiresAt: b.expiresAt } : {}), ...(b.ref !== undefined ? { ref: b.ref } : {}) });
+          if (b.op === 'consume') return inventory.use(c, { idemKey, user, item: b.item, quantity: b.quantity, reason: b.reason });
+          return inventory.revoke(c, { idemKey, user, item: b.item, quantity: b.quantity, reason: b.reason, ...(b.ref !== undefined ? { ref: b.ref } : {}) });
+        });
+        if (!r.ok) {
+          const it = r.error === 'disabled' ? inventory.store.findItem(b.item.trim()) : null;
+          throw inventoryHttpError(r.error, it ? { archived: it.archivedAt !== null } : null);
+        }
+        const x: GrantResult | UseResult | RevokeResult = r.result;
+        const result: InventoryAdjustResult = {
+          opId: x.opId,
+          op: b.op,
+          user: x.user,
+          itemId: x.itemId,
+          itemName: x.itemName,
+          quantity: x.quantity,
+          lots: x.lots.map((l) => ({ expiresAt: l.expiresAt, quantity: l.quantity })),
+          balance: x.kind === 'grant' ? x.balance : x.remaining,
+          ...(x.kind === 'grant' ? { expiresAt: x.expiresAt } : {}),
+          createdAt: x.createdAt,
+        };
+        if (!r.duplicate) ports.notify('profile', user);
+        return { ok: true, duplicate: r.duplicate, result };
+      });
+      // Cronologia dei movimenti, dal più recente, a cursore `seq` (stabile: le nuove righe non spostano le pagine).
+      // Il filtro per tipo non è dello store: si applica pagina per pagina, con un tetto di righe esaminate per richiesta.
+      app.get(
+        '/api/v1/community/inventory/moves',
+        {
+          preHandler: guards.auth,
+          schema: {
+            querystring: Type.Object(
+              {
+                user: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+                itemId: Type.Optional(Type.String({ pattern: '^[0-9A-Za-z_-]{1,40}$' })),
+                kind: Type.Optional(Type.Union(OP_KINDS.map((k) => Type.Literal(k)))),
+                before: Type.Optional(Type.Integer({ minimum: 1 })),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
+              },
+              { additionalProperties: false },
+            ),
+          },
+        },
+        async (req) => {
+          const q = req.query as { user?: string; itemId?: string; kind?: string; before?: number; limit?: number };
+          const limit = q.limit ?? 50;
+          const base = { ...(q.user !== undefined ? { user: q.user } : {}), ...(q.itemId !== undefined ? { itemId: q.itemId } : {}) };
+          return inventoryCall(() => {
+            if (!q.kind) return inventory.history({ ...base, limit, ...(q.before !== undefined ? { before: q.before } : {}) });
+            const entries: InventoryHistoryEntry[] = [];
+            let cursor = q.before;
+            let scanned = 0;
+            for (;;) {
+              const page = inventory.history({ ...base, limit: 200, ...(cursor !== undefined ? { before: cursor } : {}) });
+              scanned += page.entries.length;
+              for (let i = 0; i < page.entries.length; i++) {
+                const e = page.entries[i]!;
+                if (e.kind !== q.kind) continue;
+                entries.push(e);
+                // Pagina piena: il cursore è l'ultima riga restituita; non c'è altro solo se questa era l'ultima riga in assoluto.
+                if (entries.length === limit) return { entries, nextBefore: i < page.entries.length - 1 || page.nextBefore !== null ? e.seq : null };
+              }
+              if (page.nextBefore === null) return { entries, nextBefore: null };
+              // Tetto di righe esaminate: si restituisce quanto trovato e il cursore per proseguire.
+              if (scanned >= MOVES_SCAN_CAP) return { entries, nextBefore: page.nextBefore };
+              cursor = page.nextBefore;
+            }
+          });
+        },
+      );
 
       app.get(
         '/api/v1/community/profiles',
