@@ -81,6 +81,12 @@ function subscriptions(uid: string): { type: string; version: string; condition:
 type Ev = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v));
 
+/**
+ * Canale su cui è avvenuto il riscatto, come lo dichiara la notifica (id utente Twitch: solo cifre). Se manca o non è valido si omette:
+ * l'account collegato in questo momento non prova a quale canale appartiene una notifica e non lo sostituisce mai.
+ */
+const broadcasterOf = (e: Ev): { broadcasterId?: string } => (typeof e.broadcaster_user_id === 'string' && /^[1-9]\d{0,19}$/.test(e.broadcaster_user_id) ? { broadcasterId: e.broadcaster_user_id } : {});
+
 /** Traduce una notifica EventSub nell'evento normalizzato dell'Event Bus (null = ignorata). */
 export function mapNotification(type: string, e: Ev, messageId: string, selfId: string): Parameters<ConnectorContext['emit']>[0] | null {
   const user = (p: string) => (e[`${p}_id`] ? { id: str(e[`${p}_id`]), login: str(e[`${p}_login`]), displayName: str(e[`${p}_name`]) || str(e[`${p}_login`]) } : null);
@@ -103,7 +109,7 @@ export function mapNotification(type: string, e: Ev, messageId: string, selfId: 
       return { ...base, type: 'raid', user: user('from_broadcaster_user'), data: { viewers: Number(e.viewers ?? 0) } };
     case 'channel.channel_points_custom_reward_redemption.add': {
       const r = (e.reward ?? {}) as { id?: string; title?: string; cost?: number };
-      return { ...base, type: 'channel_points', user: user('user'), message: str(e.user_input) || null, data: { rewardId: str(r.id), rewardTitle: str(r.title), rewardCost: Number(r.cost ?? 0), redemptionId: str(e.id), redemptionStatus: str(e.status) } };
+      return { ...base, type: 'channel_points', user: user('user'), message: str(e.user_input) || null, data: { rewardId: str(r.id), rewardTitle: str(r.title), rewardCost: Number(r.cost ?? 0), redemptionId: str(e.id), redemptionStatus: str(e.status), ...broadcasterOf(e) } };
     }
     case 'channel.chat.message': {
       const badges = (Array.isArray(e.badges) ? e.badges : []) as { set_id: string }[];

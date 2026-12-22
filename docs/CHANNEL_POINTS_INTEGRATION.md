@@ -29,9 +29,44 @@ Integrazioni).
   restituiti) se è rifiutato (cooldown, coda piena, termine bloccato…).
 - Sub-action: “Completa/rimborsa riscatto” e “Abilita/pausa ricompensa”.
 
+## Identità e provenienza dei riscatti (in sviluppo per la 0.4.0)
+
+> Basi interne, non presenti nelle versioni pubblicate. I collegamenti tra ricompense e Community si
+> possono solo configurare con le API interne: **non sono operativi**, non si possono attivare, non
+> consegnano oggetti e non aggiornano Twitch. Decisioni: D-80…D-91 in `DECISIONS.md`.
+
+- **Identità canonica**: `(platform, broadcaster_id, redemption_id)` (D-81).
+- **Canale**: alla ricezione, `broadcaster_user_id` della notifica viene salvato nell'evento come
+  `broadcasterId`. Se manca o non è un id Twitch valido (solo cifre) il campo si omette; non si usa mai
+  al suo posto l'account collegato.
+- **Dati autorevoli**: il motore conserva un riferimento all'evento di avvio e
+  `engine.provenance(ctx)` rilegge i dati dall'Event Bus.
+
+  | Stato | Significato |
+  |---|---|
+  | `event` con `redemption` e `broadcasterId` | riscatto autentico, identità canonica completa |
+  | `event` con `redemption`, `broadcasterId: null` | riscatto autentico, canale non disponibile |
+  | `event` con `redemption: null` | evento originale che non è un riscatto Twitch valido |
+  | `derived` | evento prodotto da StreamForge, anche se la catena nasce da un riscatto |
+  | `none` | avvio diretto: manuale, API, debugger, premio dello Shop |
+  | `unverified` | provenienza non dimostrabile |
+
+  Solo il primo caso potrà autorizzare una consegna.
+- **Argomenti informativi**: `%broadcasterId%`, `%rewardId%`, `%redemptionId%` e gli altri servono alle
+  automazioni, si possono riscrivere e non provano nulla.
+- **Azioni figlie, macro, tentativi, Riesegui e riavvio** conservano l'evento originale. Riesegui di un
+  riscatto autentico resta autentico: chi consegnerà dovrà deduplicare per identità canonica.
+- **Cambio account**: un evento ricevuto per un canale resta di quel canale anche se poi se ne collega
+  un altro.
+- **Eventi precedenti**: senza canale salvato, `broadcasterId` resta `null`. Nessuna ricostruzione.
+
+Ancora da realizzare: la consegna con registro e deduplicazione, il confronto con il canale del
+collegamento e, prima di ogni aggiornamento remoto, con l'account autorizzato. «Completa/rimborsa
+riscatto» usa ancora gli argomenti dell'automazione.
+
 ## Verificato e non verificato
 
 - Test automatici con un **server Twitch simulato** (Device Code Flow, sottoscrizioni EventSub,
   notifiche duplicate, chat, aggiornamento dello stato del riscatto): `integrations.test.ts`,
-  `effects.test.ts`.
+  `effects.test.ts`; provenienza e canale: `p4-event-provenance.test.ts`.
 - **Non verificato con un account Twitch reale.**

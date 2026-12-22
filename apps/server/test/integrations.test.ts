@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { ActionRunDto, OverlayDto } from '@streamforge/shared';
 import { obsAuth } from '../src/integrations/obs/connector.ts';
-import { mapNotification } from '../src/integrations/twitch/connector.ts';
+import { mapNotification, type TwitchConnector } from '../src/integrations/twitch/connector.ts';
+import type { EventProvenance } from '../src/modules/automation/provenance.ts';
 import { type Session, type TestServer, call, cleanup, login, startServer, waitUntil } from './helpers.ts';
 
 // Server Twitch e OBS SIMULATI che seguono i protocolli documentati (Device Code Flow, Helix,
@@ -16,6 +17,8 @@ interface Mock {
   port: number;
   requests: { method: string; path: string; body: unknown }[];
   sockets: WebSocket[];
+  /** Account restituito da `GET /users`: cambiarlo simula il collegamento di un altro canale. */
+  account: { id: string; login: string; display_name: string };
   notify(type: string, event: Record<string, unknown>, id?: string): void;
 }
 
@@ -34,6 +37,7 @@ async function body(req: IncomingMessage): Promise<unknown> {
 async function twitchMock(): Promise<Mock> {
   const requests: Mock['requests'] = [];
   let polls = 0;
+  const account = { id: '1001', login: 'streamer', display_name: 'Streamer' };
   const http = createServer(async (req, res) => {
     const b = await body(req);
     const url = new URL(req.url!, 'http://x');
@@ -49,7 +53,7 @@ async function twitchMock(): Promise<Mock> {
     }
     if (url.pathname === '/oauth2/validate') return json(200, {});
     if (req.headers.authorization !== 'Bearer tok1' && req.headers.authorization !== 'Bearer tok2') return json(401, { message: 'invalid token' });
-    if (url.pathname === '/helix/users') return json(200, { data: [{ id: '1001', login: 'streamer', display_name: 'Streamer' }] });
+    if (url.pathname === '/helix/users') return json(200, { data: [account] });
     if (url.pathname === '/helix/eventsub/subscriptions') return json(202, { data: [{ id: 's' }] });
     if (url.pathname === '/helix/chat/messages') return json(200, { data: [{ message_id: `sent-${requests.length}`, is_sent: true }] });
     if (url.pathname === '/helix/channel_points/custom_rewards/redemptions') return json(200, { data: [{ status: 'FULFILLED' }] });
@@ -71,6 +75,7 @@ async function twitchMock(): Promise<Mock> {
     port,
     requests,
     sockets,
+    account,
     notify(type, event, id = `msg-${++n}`) {
       for (const ws of sockets) ws.send(JSON.stringify({ metadata: { message_id: id, message_type: 'notification', subscription_type: type }, payload: { subscription: { type }, event } }));
     },
@@ -171,6 +176,64 @@ describe('Twitch (server simulato)', () => {
     // Token scaduto: refresh automatico (client pubblico, senza secret) e nuovo tentativo.
     const rewards = await call<{ id: string; manageable: boolean }[]>(s.base, sess, 'GET', '/api/v1/integrations/twitch/rewards');
     expect(rewards.body[0]).toMatchObject({ id: 'r1', manageable: true });
+  });
+
+  it('canale del riscatto: solo quello valido dichiarato dalla notifica, mai l’account collegato', () => {
+    const REDEEM = 'channel.channel_points_custom_reward_redemption.add';
+    const map = (o: Record<string, unknown>) => mapNotification(REDEEM, { id: 'red1', user_id: '9', user_login: 'v', user_name: 'V', user_input: '', reward: { id: 'r1', title: '3003', cost: 100 }, status: 'unfulfilled', ...o }, 'ev:4', '1001')!;
+    const base = map({});
+    expect(base.data).toEqual({ rewardId: 'r1', rewardTitle: '3003', rewardCost: 100, redemptionId: 'red1', redemptionStatus: 'unfulfilled' });
+    // il campo si aggiunge e basta: tipo, sourceId, spettatore e altri dati non cambiano
+    expect(map({ broadcaster_user_id: '2002', broadcaster_user_login: 'altro' })).toEqual({ ...base, data: { ...base.data, broadcasterId: '2002' } });
+    for (const v of [undefined, null, '', '0', '007', 'streamer', '10 01', ' 1001', '1001\n', '-1', '1.5', '1'.repeat(21), 1001, true, ['1001'], { id: '1001' }]) expect(map({ broadcaster_user_id: v }), JSON.stringify(v)).toEqual(base);
+    // gli altri eventi restano come prima
+    expect(mapNotification('channel.cheer', { user_id: '9', user_login: 'v', user_name: 'V', bits: 5, broadcaster_user_id: '2002' }, 'ev:5', '1001')!.data).toBeUndefined();
+  });
+
+  it('riconnessione, disconnessione e cambio account: l’evento conserva il canale originale, anche con Riesegui', async () => {
+    const engine = s.sf.modules.automation.engine;
+    const seen: { runId: string; prov: EventProvenance }[] = [];
+    engine.register('test.canale', (c) => void seen.push({ runId: c.runId, prov: engine.provenance(c) }), { category: 'Prova', label: 'Sonda', params: [], effect: 'none' });
+    const a = await call<{ id: string }>(s.base, sess, 'POST', '/api/v1/automation/actions', { name: 'Canale', queueId: 'default', triggers: [{ type: 'event.channel_points', criteria: { rewardId: 'r-canale' } }], subActions: [{ id: 'a', type: 'test.canale', enabled: true, params: {} }] });
+    const events = () => s.sf.ctx.db.all<{ red: string; channel: string | null }>("SELECT json_extract(data, '$.redemptionId') AS red, json_extract(data, '$.broadcasterId') AS channel FROM events WHERE type = 'channel_points' AND json_extract(data, '$.rewardId') = 'r-canale' ORDER BY id");
+    const redeem = async (id: string, channel: string | undefined, n: number) => {
+      tw.notify('channel.channel_points_custom_reward_redemption.add', { id, user_id: '9', user_login: 'viewer', user_name: 'Viewer', user_input: '', reward: { id: 'r-canale', title: 'Canale', cost: 100 }, status: 'unfulfilled', ...(channel ? { broadcaster_user_id: channel } : {}) }, `canale-${id}`);
+      await waitUntil(() => seen.length === n, 5000);
+    };
+    const connected = async (sockets: number) => waitUntil(() => tw.sockets.length > sockets && s.sf.ctx.integrations.status('twitch') === 'connected', 8000);
+    const connector = s.sf.ctx.integrations.get('twitch') as TwitchConnector;
+    await redeem('a1', '1001', 1);
+
+    // Connessione persa: alla ripresa la stessa notifica non crea un secondo evento e il canale non cambia.
+    let n = tw.sockets.length;
+    for (const ws of tw.sockets) ws.close();
+    await connected(n);
+    await redeem('a1', '1001', 1);
+    await redeem('a2', '1001', 2);
+
+    // Disconnessione: gli eventi già ricevuti non dipendono dall'account.
+    expect((await call(s.base, sess, 'POST', '/api/v1/integrations/twitch/disconnect')).status).toBe(200);
+    expect(connector.config().userId).toBe('');
+    const [first] = seen;
+    engine.requeue(first!.runId);
+    await waitUntil(() => seen.length === 3, 5000);
+
+    // Collegamento di un altro canale: i nuovi riscatti sono suoi, quelli vecchi (anche consegnati in ritardo) no.
+    Object.assign(tw.account, { id: '2002', login: 'altro', display_name: 'Altro' });
+    n = tw.sockets.length;
+    await call(s.base, sess, 'POST', '/api/v1/integrations/twitch/device');
+    expect((await call(s.base, sess, 'POST', '/api/v1/integrations/twitch/device/poll')).body).toMatchObject({ status: 'authorized', account: 'Altro' });
+    await connected(n);
+    expect(connector.config().userId).toBe('2002');
+    await redeem('b1', '2002', 4);
+    await redeem('a3', '1001', 5);
+    await redeem('x1', undefined, 6);
+    engine.requeue(first!.runId);
+    await waitUntil(() => seen.length === 7, 5000);
+
+    expect(events()).toEqual([{ red: 'a1', channel: '1001' }, { red: 'a2', channel: '1001' }, { red: 'b1', channel: '2002' }, { red: 'a3', channel: '1001' }, { red: 'x1', channel: null }]);
+    expect(seen.map((x) => (x.prov.status === 'event' ? [x.prov.redemption?.redemptionId, x.prov.redemption?.broadcasterId] : x.prov.status))).toEqual([['a1', '1001'], ['a2', '1001'], ['a1', '1001'], ['b1', '2002'], ['a3', '1001'], ['x1', null], ['a1', '1001']]);
+    expect(a.status).toBe(201);
   });
 });
 

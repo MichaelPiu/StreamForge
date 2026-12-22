@@ -1,11 +1,12 @@
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StreamEvent } from '@streamforge/shared';
 import { Database } from '../src/core/db/database.ts';
-import { mapNotification } from '../src/integrations/twitch/connector.ts';
+import { mapNotification, type TwitchConnector } from '../src/integrations/twitch/connector.ts';
 import { ACTOR_ADMIN, ACTOR_UNVERIFIED, eventActor } from '../src/modules/automation/engine.ts';
 import { readEventRef, resolveProvenance, type EventProvenance } from '../src/modules/automation/provenance.ts';
 import { InventoryStore } from '../src/modules/community/inventory-store.ts';
+import { ChannelRewardsStore } from '../src/modules/community/channel-rewards-store.ts';
 import { inventoryVerify } from '../src/modules/community/inventory-verify.ts';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
@@ -66,27 +67,28 @@ const queue = async (id: string, name: string, o: { blocking?: boolean; paused?:
   return q.body.id;
 };
 let seq = 0;
-interface Redeem { login?: string; reward?: string; platform?: 'twitch' | 'kick'; redemption?: string }
+/** `broadcaster` null: notifica senza canale, come gli eventi salvati prima dello Step 4.6.2a.3. */
+interface Redeem { login?: string; reward?: string; platform?: 'twitch' | 'kick'; redemption?: string; broadcaster?: string | null }
 /** Riscatto passato dalla traduzione reale del connettore Twitch, poi pubblicato sul bus. */
 function redeem(o: Redeem = {}): StreamEvent {
   const n = ++seq;
   const l = o.login ?? 'anna';
   const ev = mapNotification('channel.channel_points_custom_reward_redemption.add', {
     id: o.redemption ?? `red-${n}`, user_id: `id-${l}`, user_login: l, user_name: l.toUpperCase(), user_input: '', status: 'unfulfilled',
-    broadcaster_user_id: '1001', reward: { id: o.reward ?? 'rw-1', title: 'Pozione', cost: 100 },
+    ...(o.broadcaster === null ? {} : { broadcaster_user_id: o.broadcaster ?? '1001' }), reward: { id: o.reward ?? 'rw-1', title: 'Pozione', cost: 100 },
   }, `msg-${n}`, '1001')!;
   return bus().publish({ ...ev, platform: o.platform ?? 'twitch' }).event;
 }
-const authentic = (e: StreamEvent, runId: string): EventProvenance => ({
+const authentic = (e: StreamEvent, runId: string, broadcasterId: string | null = '1001'): EventProvenance => ({
   status: 'event',
   runId,
   event: { id: e.id, platform: 'twitch', type: 'channel_points', sourceId: e.sourceId, occurredAt: e.occurredAt, test: false },
-  redemption: { rewardId: String(e.data.rewardId), redemptionId: String(e.data.redemptionId), viewer: e.user!, broadcasterId: null },
+  redemption: { rewardId: String(e.data.rewardId), redemptionId: String(e.data.redemptionId), viewer: e.user!, broadcasterId },
 });
 /** Riscrittura completa di ogni argomento che un consumer ingenuo userebbe. */
 const forge = (victim: StreamEvent) => [
   set('eventId', victim.id), set('sourceEventId', victim.id), set('rewardId', 'rw-falso'), set('redemptionId', String(victim.data.redemptionId)),
-  set('userLogin', 'vittima'), set('userId', 'id-vittima'), set('platform', 'kick'), set('eventType', 'follow'),
+  set('userLogin', 'vittima'), set('userId', 'id-vittima'), set('platform', 'kick'), set('eventType', 'follow'), set('broadcasterId', '2002'),
   set('__eventRef', victim.id), set('__actor', ACTOR_ADMIN), set('__runKey', 'run-falsa'),
 ];
 /** La ripresa parte con il server: le code coinvolte restano in pausa finché la sonda non è registrata. */
@@ -102,7 +104,7 @@ beforeAll(async () => {
   const first = await startServer({ dataDir: dir });
   await first.close();
   const d = new Database(join(dir, 'streamforge.db'));
-  d.run('INSERT INTO module_settings (id, enabled, updated_at) VALUES (?, 1, ?)', ['community', '']);
+  for (const m of ['community', 'effects', 'soundboard']) d.run('INSERT INTO module_settings (id, enabled, updated_at) VALUES (?, 1, ?) ON CONFLICT(id) DO UPDATE SET enabled = 1', [m, '']);
   d.close();
   srv = await startServer({ dataDir: dir });
   s = await login(srv.base);
@@ -118,7 +120,7 @@ beforeEach(() => {
 });
 
 describe('A — acquisizione e separazione dagli argomenti', () => {
-  it('riscatto originale: evento, ricompensa, riscatto, spettatore e run; il canale resta dichiarato non disponibile', async () => {
+  it('riscatto originale: evento, ricompensa, riscatto, spettatore, canale e run', async () => {
     const a = await action('acq', [see('x')], { triggers: REDEEM });
     const e = redeem();
     const [r] = await settled(a, 1)();
@@ -445,5 +447,82 @@ describe('G — Inventory: `chat_use` accodato usa il comando autentico', () => 
     await settled(child, 2)();
     expect([held(vero), held(altro)]).toEqual([3, 5]);
     expect(inventoryVerify(db())).toMatchObject({ ok: true, issues: [] });
+  });
+});
+
+describe('H — canale del riscatto (Step 4.6.2a.3)', () => {
+  it('evento senza canale: riscatto autentico con identità incompleta, anche in figlie, tentativi, Riesegui e riavvio', async () => {
+    const child = await action('figlia-c', [see('figlia')]);
+    // l'argomento omonimo e un account collegato non completano il valore mancante
+    const a = await action('senza canale', [set('broadcasterId', '1001'), see('x'), node('core.run_action', { actionId: child, wait: false }), fail()], { triggers: REDEEM, maxAttempts: 2 });
+    const cfg = vi.spyOn(srv.sf.ctx.integrations.get('twitch') as TwitchConnector, 'config').mockReturnValue({ clientId: '', userId: '1001', login: 'streamer', displayName: 'Streamer', scopes: [] });
+    const e = redeem({ broadcaster: null });
+    expect(e.data).not.toHaveProperty('broadcasterId');
+    const r = await settled(a, 2)();
+    await settled(child, 2)();
+    cfg.mockRestore();
+    await restart();
+    engine().requeue(r[1]!.id);
+    await settled(a, 4)();
+    await settled(child, 4)();
+    expect(seen).toHaveLength(8);
+    for (const x of seen) expect(x.prov).toEqual(authentic(e, r[0]!.id, null));
+  });
+
+  it('valore salvato non valido: null, senza perdere il resto della provenienza', () => {
+    for (const v of ['', '0', 'abc', ' 1001', '1001\n', '1'.repeat(21), 1001, null, { id: '1001' }]) {
+      const e = bus().publish({ platform: 'twitch', type: 'channel_points', sourceId: `canale-${++seq}`, user: { id: 'id-anna', login: 'anna', displayName: 'Anna' }, data: { rewardId: 'rw-1', redemptionId: 'red-v', broadcasterId: v } }).event;
+      expect(resolveProvenance({ eventId: e.id, runId: 'r' }, 'twitch:anna', (id) => bus().getEvent(id), eventActor), JSON.stringify(v)).toEqual(authentic(e, 'r', null));
+    }
+  });
+
+  it('canali diversi: ogni run conserva il proprio; l’argomento è solo informativo', async () => {
+    const a = await action('canali', [see('prima'), set('broadcasterId', '3003'), see('dopo')], { triggers: [{ type: 'event.channel_points', criteria: { rewardId: 'rw-canali' } }] });
+    const evs = [redeem({ reward: 'rw-canali', broadcaster: '1001' }), redeem({ reward: 'rw-canali', broadcaster: '2002' })];
+    const rs = await settled(a, 2)();
+    evs.forEach((e, i) => {
+      const id = ['1001', '2002'][i]!;
+      const mine = seen.filter((x) => x.runId === rs[i]!.id);
+      expect(mine.map((x) => x.args.broadcasterId)).toEqual([id, 3003]);
+      for (const x of mine) expect(x.prov).toEqual(authentic(e, rs[i]!.id, id));
+    });
+  });
+
+  it('evento derivato che dichiara un canale: resta derivato, senza riscatto', async () => {
+    const b = await action('derivata-c', [see('x')], { triggers: [{ type: 'event.custom', criteria: { name: 'prov.canale' } }] });
+    await action('produce-c', [node('core.trigger_custom_event', { name: 'prov.canale', data: '{"broadcasterId":"1001","rewardId":"rw-1","redemptionId":"red-x"}' })], { triggers: REDEEM });
+    redeem();
+    await settled(b, 1)();
+    expect(one('x').prov.status).toBe('derived');
+    expect(one('x').prov).not.toHaveProperty('redemption');
+  });
+
+  it('bonus Channel Points, Effects e Soundboard come prima; un collegamento non consegna e non chiama Twitch', async () => {
+    const calls: string[] = [];
+    const invoke = vi.spyOn(srv.sf.ctx.integrations, 'invoke').mockImplementation(async (_id, name) => void calls.push(name));
+    const settings = (await inject<{ settings: { earning: { bonuses: Record<string, number> } } }>('GET', '/api/v1/community')).body.settings;
+    expect((await inject('PUT', '/api/v1/community/settings', { ...settings, earning: { ...settings.earning, enabled: true, bonuses: { ...settings.earning.bonuses, channelPoints: 7 } } })).status).toBe(200);
+    const effect = (await inject<{ effects: { id: string }[] }>('GET', '/api/v1/effects')).body.effects[0]!;
+    expect((await inject('POST', '/api/v1/effects/bindings', { kind: 'reward', name: 'Canale', rewardId: 'rw-c', effectId: effect.id })).status).toBeLessThan(300);
+    const sound = (await inject<{ sounds: { soundId: string }[] }>('GET', '/api/v1/soundboard')).body.sounds[0]!;
+    expect((await inject('POST', '/api/v1/soundboard/rewards', { soundId: sound.soundId, rewardId: 'rw-c' })).status).toBe(201);
+    const wrapper = await action('wrapper', [fail()], { triggers: [{ type: 'event.channel_points', criteria: { rewardId: 'rw-c' }, enabled: false }], enabled: false });
+    const item = new InventoryStore(db()).createItem({ name: 'Collegato', description: '', icon: '', enabled: true, transferable: false, maxPerUser: 0, ttlSec: null }).id;
+    new ChannelRewardsStore(db()).insertLink({ id: 'l-canale', actionId: wrapper, broadcasterId: '1001', rewardId: 'rw-c', rewardTitle: 'Pozione', kind: 'inventory', itemId: item, quantity: 1, expiresInSec: null, targetActionId: null, autoFulfill: true, autoCancel: true, createdAt: Date.now() });
+    const count = (t: string) => db().get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t}`)!.n;
+    const inventory = () => ['community_inventory', 'community_inventory_ops', 'community_inventory_moves', 'community_reward_redemptions'].map(count);
+    const before = inventory();
+    const e = redeem({ login: 'zoe', reward: 'rw-c' });
+    expect(e.data.broadcasterId).toBe('1001');
+    await waitUntil(() => db().get<{ points: number }>("SELECT points FROM automation_points WHERE user = 'twitch:zoe'")?.points === 7, 5000);
+    const started = () => db().all<{ action_name: string; status: string }>('SELECT action_name, status FROM automation_runs WHERE source LIKE ? ORDER BY action_name', [`event:${e.id}:%`]);
+    await waitUntil(() => started().length === 2 && started().every((r) => r.status === 'done'), 5000);
+    expect(started().map((r) => r.action_name)).toEqual([expect.stringContaining('Effetto'), expect.stringContaining('Soundboard')]);
+    expect(count(`effect_jobs WHERE user LIKE '%zoe%'`)).toBe(1);
+    expect(count(`soundboard_plays WHERE user = 'twitch:zoe'`)).toBe(1);
+    expect(inventory()).toEqual(before);
+    expect(runs(wrapper)).toHaveLength(0);
+    expect(calls).toEqual([]);
+    invoke.mockRestore();
   });
 });

@@ -10,7 +10,8 @@ import { readOrigin } from '../../core/origin.ts';
  * sempre dall'Event Bus, dove la riga è immutabile e la piattaforma è assegnata dal server (non dal chiamante).
  *
  * Regola per chi consuma: agire su un riscatto di Punti Canale SOLO con `status: 'event'` e `redemption` non null (e decidere che
- * cosa fare se `event.test` è vero). `derived`, `none` e `unverified` non autorizzano nulla, anche se la catena nasce da un riscatto.
+ * cosa fare se `event.test` è vero). L'identità canonica del riscatto (piattaforma, canale, riscatto) è completa solo se anche
+ * `redemption.broadcasterId` non è null: senza, il riscatto è autentico ma non autorizza consegne (D-81, D-89). `derived`, `none` e `unverified` non autorizzano nulla, anche se la catena nasce da un riscatto.
  */
 
 /** Argomento riservato con il riferimento all'evento di avvio. */
@@ -37,8 +38,11 @@ export interface RedemptionProvenance {
   redemptionId: string;
   /** Spettatore che ha riscattato (id numerico e login della notifica). */
   viewer: { id: string; login: string; displayName: string };
-  /** L'evento normalizzato non contiene il canale: sempre non disponibile, chi ne ha bisogno deve verificarlo altrove. */
-  broadcasterId: null;
+  /**
+   * Canale del riscatto dichiarato dalla notifica e salvato con l'evento (Step 4.6.2a.3). `null`: evento precedente o notifica senza un id
+   * valido; non si completa con l'account collegato, che può essere cambiato, né con l'argomento `broadcasterId`, che è riscrivibile.
+   */
+  broadcasterId: string | null;
 }
 
 export type EventProvenance =
@@ -94,7 +98,7 @@ export function resolveProvenance(ref: EventRef | null, actor: string | null, ge
 /** Riscatto di un evento originale; `null` se l'evento non è un riscatto Twitch o se manca un identificativo. */
 function redemptionOf(e: StreamEvent): RedemptionProvenance | null {
   if (e.platform !== 'twitch' || e.type !== 'channel_points') return null;
-  const { rewardId, redemptionId } = e.data;
+  const { rewardId, redemptionId, broadcasterId } = e.data;
   if (typeof rewardId !== 'string' || !rewardId || typeof redemptionId !== 'string' || !redemptionId || !e.user?.id || !e.user.login) return null;
-  return { rewardId, redemptionId, viewer: { id: e.user.id, login: e.user.login, displayName: e.user.displayName }, broadcasterId: null };
+  return { rewardId, redemptionId, viewer: { id: e.user.id, login: e.user.login, displayName: e.user.displayName }, broadcasterId: typeof broadcasterId === 'string' && /^[1-9]\d{0,19}$/.test(broadcasterId) ? broadcasterId : null };
 }

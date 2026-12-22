@@ -986,3 +986,24 @@ Precisa la «ripubblicazione con l'origine salvata» di D-70.
 - Un operatore potrà elaborare di nuovo un riscatto rifiutato e aggiornare Twitch a mano. Servirà `community:adjust`; la configurazione resta `community:write`, la lettura `community:read`.
 - La modifica di `core/permissions.ts` è autorizzata solo per lo Step 4.6.3.
 - **Non realizzato** (Step 4.6.3): non esistono rotte di elaborazione o aggiornamento.
+
+## Provenienza dei riscatti: decisioni complementari (Step 4.6.2a)
+
+> Approvate il 2026-12-22. Come per D-80…D-88, ogni voce distingue ciò che esiste da ciò che manca: nessun collegamento è operativo.
+
+### D-89 — Provenienza autentica dei riscatti
+- La consegna dell'inventario da Channel Points richiede un evento originale autentico e un'identità canonica completa (D-81), incluso il canale (`broadcaster_id`). Eventi derivati, non verificabili o senza canale non autorizzano la consegna.
+- Gli aggiornamenti remoti originati da riscatti richiedono le stesse garanzie e, in più, la corrispondenza tra il canale del riscatto e l'account Twitch autorizzato al momento della chiamata.
+- Gli argomenti dell'automazione (`eventId`, `rewardId`, `redemptionId`, `broadcasterId`…) sono informativi: non sono mai la fonte.
+- **Realizzato (4.6.2a–4.6.2a.3):** `engine.provenance(ctx)`, con riferimento all'evento conservato dal motore e canale letto dall'evento salvato. **Non realizzato:** la consegna, il confronto con il canale del collegamento e quello con l'account autorizzato.
+
+### D-90 — Compatibilità storica conservativa
+- Le esecuzioni storiche senza provenienza sufficiente restano non verificabili, anche se ripetute.
+- Gli eventi storici senza canale non vengono associati all'account collegato in seguito: il canale resta non disponibile.
+- Nessuna ricostruzione arbitraria e nessuna attribuzione retroattiva di privilegi.
+- **Realizzato (4.6.2a–4.6.2a.3):** nessun backfill e nessuna migrazione; lo stato è esplicito nel contratto.
+
+### D-91 — Operazioni amministrative e CP9
+- Le operazioni amministrative esplicite già supportate si preservano, dopo aver verificato le autorizzazioni effettive.
+- Per un riscatto autentico si usano solo gli identificativi autorevoli. Per eventi derivati o non verificabili gli argomenti ordinari non sono un ripiego.
+- **Non realizzato** (Step 4.6.2c): `twitch.redemption_status` usa ancora gli argomenti, come nella 0.3.0.
