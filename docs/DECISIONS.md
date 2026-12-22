@@ -877,3 +877,55 @@ Registrate ora; il loro contenuto non cambia.
 - **Eventi e chat:** ripubblicazione con payload e origine originali; cicli sulla stessa azione e in catena A↔B; parsing di `!use`; isolamento delle identità tra piattaforme.
 - **Compatibilità:** elenco di migrazioni della 0.3.0 su un database 0.4.0 → `MigrationError` (simulazione, non un downgrade reale).
 - **Unicode:** nomi equivalenti in forma composta e scomposta, maiuscole non ASCII.
+
+## Inventario: decisioni complementari (Step 4.5.9)
+
+Registrate il 2026-12-22, in sola aggiunta: D-64–D-74 restano come approvate. La frase iniziale di quella sezione («Nessuna è ancora implementata») descrive il 2026-12-17: da allora le decisioni sono state implementate negli Step 4.5.2–4.5.8. **Nessuna versione pubblicata le contiene ancora.** D-75, D-76 e D-77 sono state approvate dal proprietario con lo Step 4.5.8b. D-78 e D-79 mettono per iscritto due scelte già approvate e implementate nello Step 4.5.7, che D-67 e D-70 rinviavano o davano per implicite.
+
+### D-75 — Lettura dei lotti attuali di un oggetto
+- **Rotta interna:** `GET /api/v1/community/profiles/:user/inventory/:itemId/lots`, permesso `community:read`. Nessuno scope External API (L-6).
+- **Fonte:** lettura diretta dei saldi (`community_inventory`), mai ricostruzione dalla cronologia.
+- **`asOf`:** ogni risposta usa un solo istante, restituito al client; tutti i lotti di quella risposta sono valutati rispetto a esso. Confine esclusivo come in D-65: a `asOf = expiresAt` il lotto è già scaduto e non compare.
+- **Pagine:** 50 lotti, al massimo 200. Ordine FEFO, con il lotto senza scadenza per ultimo.
+- **Sola lettura:** nessuna scrittura e nessuna materializzazione delle scadenze.
+- **Limite dichiarato:** tra una pagina e l'altra non c'è un'istantanea immutabile. Ogni pagina ha il proprio `asOf` e può riflettere modifiche avvenute nel frattempo.
+- **Compatibilità:** rotta aggiuntiva; il contratto precedente dell'inventario di un profilo non cambia.
+
+### D-76 — Recupero delle rettifiche amministrative dall'esito incerto
+- **Problema:** se la risposta a una rettifica si perde, l'operatore non sa se è stata eseguita; ripeterla con un nuovo identificativo potrebbe raddoppiarla.
+- **Scelta:** la dashboard conserva la richiesta in `sessionStorage` **prima** dell'invio, con `requestId` e parametri congelati. Mai `localStorage`.
+- **Isolamento:** per account dell'operatore e per origine della pagina.
+- **Nuovo tentativo:** solo esplicito e sempre con la stessa richiesta; nessun tentativo automatico. L'idempotenza del server (D-73) impedisce il doppio effetto.
+- **Eliminazione:** appena l'esito è definitivo. Al logout, alla fine della sessione o al cambio di account si eliminano le richieste degli altri, con un avviso se erano ancora da chiarire.
+- **Abbandono:** esplicito. Elimina solo il promemoria locale: **non annulla** un'operazione che il server avesse già registrato.
+- **Storage non disponibile:** la richiesta parte solo dopo un secondo consenso esplicito dell'operatore.
+- **Limiti accettati:**
+  - il motivo è conservato in chiaro, perché fa parte dell'impronta della richiesta; il browser può scrivere `sessionStorage` su disco;
+  - la dashboard non conosce un identificativo di sessione, quindi l'isolamento è per account e non per sessione;
+  - l'isolamento tra schede dello stesso amministratore non è completo (una scheda duplicata può ricevere una copia dello storage).
+
+### D-77 — Nessun acquisto amministrativo dalla dashboard
+- La dashboard è uno strumento amministrativo: configura premi e catalogo, consulta e rettifica. **Non acquista.**
+- Gli acquisti di premi inventario avvengono solo dalla chat, con l'identità autentica dello spettatore e la conferma esplicita (D-67, D-78).
+- Nessun endpoint di acquisto amministrativo e nessun acquisto per conto di uno spettatore. Per dare un oggetto si usa l'assegnazione tracciata (D-69), che non addebita punti e non crea un riscatto.
+- Un portale per gli spettatori è rinviato e richiede una decisione propria.
+
+### D-78 — Offerte di acquisto casuali in memoria (modello A)
+Completa D-67, che rinviava il meccanismo di conferma allo Step 4.5.7.
+- **Codice:** 96 bit dal generatore crittografico di Node, in base64url (16 caratteri). Non deriva da dati pubblici né dal numero di acquisti.
+- **Validità:** 120 secondi. Al massimo 1000 offerte in tutto e una per coppia spettatore/premio: la nuova invalida la precedente. Nessun timer: la scadenza si valuta alla lettura; quando manca spazio si tolgono le scadute, poi la più vecchia.
+- **Legame:** identità completa `piattaforma:login`, premio e condizioni mostrate. Se le condizioni cambiano, nessun addebito e serve una nuova conferma.
+- **Non è una prenotazione:** punti, scorte, limiti e oggetti si verificano al momento della conferma.
+- **Solo in memoria:** le offerte pendenti si perdono al riavvio e il loro codice non vale più. Limite accettato: nessun addebito è avvenuto, basta chiedere una nuova offerta.
+- **Acquisti completati:** persistenti, con chiave `invc:<codice>`. La stessa conferma restituisce l'esito originale anche dopo la scadenza o un riavvio, senza un secondo addebito.
+- **Chat:** l'offerta contiene prezzo, oggetti, avviso di non rimborsabilità e sintassi, e non si accorcia mai. Se non sta in 200 caratteri è rifiutata con un errore.
+- **Invocazioni non originate dalla chat autentica:** `community.buy` continua a rifiutare i premi `items`, senza addebito.
+
+### D-79 — Provenienza persistita di `community_item_used`
+Precisa la «ripubblicazione con l'origine salvata» di D-70.
+- **Cosa si salva:** con il risultato del consumo, nella stessa transazione, la provenienza della run (`chain`, `root`, `actor`). Mai letta dagli argomenti dell'automazione.
+- **Ripubblicazione:** usa la provenienza salvata, quindi un nuovo tentativo non azzera la catena e non acquisisce l'autorità di chi ritenta.
+- **Proprietario e attore sono distinti:** `userKey` e `sourcePlatform` indicano di chi è l'oggetto, non con quale autorità agisce la run.
+- **Operazioni senza provenienza:** ripubblicate come `system:unverified`, cioè senza autorità.
+- **Riservatezza:** la provenienza è un dato interno; non compare nelle API, nel payload dell'evento né negli argomenti.
+- **Nessun outbox:** se il processo si ferma tra il commit e la pubblicazione, e nessuno ritenta, l'evento è perso mentre il consumo resta. Limite accettato, già in D-70.

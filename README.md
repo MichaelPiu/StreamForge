@@ -102,6 +102,7 @@ docs/            architettura, decisioni, sicurezza, roadmap, report degli sprin
 | [docs/OVERLAY_STUDIO.md](docs/OVERLAY_STUDIO.md) · [docs/OVERLAY_LIBRARY.md](docs/OVERLAY_LIBRARY.md) | Overlay Studio, template, libreria |
 | [docs/OVERLAY_IMPORT_EXPORT.md](docs/OVERLAY_IMPORT_EXPORT.md) · [docs/OVERLAY_FORMAT_SPEC.md](docs/OVERLAY_FORMAT_SPEC.md) · [docs/OVERLAY_SECURITY.md](docs/OVERLAY_SECURITY.md) | Import/export, formato `.sf-overlay`, sicurezza |
 | [docs/INTERACTIVE_EFFECTS.md](docs/INTERACTIVE_EFFECTS.md) · [docs/GIF_PROVIDER_INTEGRATION.md](docs/GIF_PROVIDER_INTEGRATION.md) · [docs/SOUND_ENGINE.md](docs/SOUND_ENGINE.md) · [docs/CHANNEL_POINTS_INTEGRATION.md](docs/CHANNEL_POINTS_INTEGRATION.md) · [docs/GIF_QUEUE_MANAGER.md](docs/GIF_QUEUE_MANAGER.md) | Interactive GIF & Sound |
+| [docs/INVENTORY_GUIDE.md](docs/INVENTORY_GUIDE.md) · [docs/INVENTORY_FINAL_CAMPAIGN.md](docs/INVENTORY_FINAL_CAMPAIGN.md) | Inventario degli oggetti virtuali (0.4.0, non ancora pubblicata): guida e checklist delle prove finali |
 | [docs/RELEASE_PUBLIC_0.1.0_REPORT.md](docs/RELEASE_PUBLIC_0.1.0_REPORT.md) | Rilascio pubblico 0.1.0 |
 | [docs/UMBREL_INSTALL.md](docs/UMBREL_INSTALL.md) · [docs/ROLLBACK.md](docs/ROLLBACK.md) | Installazione su Umbrel, aggiornamento, disinstallazione, rollback |
 | [docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md](docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md) · [docs/sprints/SPRINT_1B_REPORT.md](docs/sprints/SPRINT_1B_REPORT.md) | Report dello Sprint 1b |

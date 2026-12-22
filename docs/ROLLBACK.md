@@ -172,6 +172,36 @@ I passi di «Prima di ogni aggiornamento», tutti e quattro: backup `.sfbak`, re
 - **Interfaccia di Umbrel per il ritorno alla versione precedente**: come in sezione A, verificata solo da `umbreld client`.
 - **Mac Pro reale**: nessuna prova. Le prove sono in umbrelOS containerizzato e in locale.
 
+## F. Rollback dalla 0.4.0 alla 0.3.0
+
+> La 0.4.0 **non è pubblicata**: la sezione prepara la pubblicazione (D-74). «0.3.0 vera» indica il codice del tag `v0.3.0` eseguito in locale su un database temporaneo, **non** l'immagine Docker né un'installazione su Umbrel: su quelle il rollback non è stato provato.
+
+**Regola:** servono l'immagine 0.3.0 **e** i dati di prima dell'aggiornamento. Cambiare solo l'immagine non basta: la 0.4.0 aggiunge cinque migrazioni e la 0.3.0 si rifiuta di avviarsi, anche con Community spento.
+
+### F1. Prima dell'aggiornamento
+Come in E1: scarica un `.sfbak`, verifica di avere la recovery key e copia `keys/`.
+
+### F2. Dopo l'aggiornamento, per tornare indietro
+1. Esporta ciò che vuoi conservare. Le automazioni che usano l'inventario richiedono la 0.4.0 e non si possono importare nella 0.3.0.
+2. Ferma l'app e rimetti l'immagine 0.3.0 con il suo digest (sezione A).
+3. Rimetti la copia `backups/pre-migration-<data>.db` creata dall'aggiornamento (sezione B, strada manuale), oppure ripristina il `.sfbak` di F1.
+4. Avvia e controlla come in E2, punto 6; la versione mostrata deve essere `0.3.0`.
+
+| Caso | Provato |
+|---|---|
+| Aggiornamento: punti, registro, premi, riscatti, profili, overlay e account identici; copia pre-migration presente | 0.3.0 vera |
+| La 0.3.0 si ferma su un database 0.4.0 e non lo modifica | 0.3.0 vera |
+| La 0.3.0 riparte dalla copia pre-migration con i dati di prima | 0.3.0 vera |
+| Ritorno alla 0.3.0 con il `.sfbak` precedente | **no** |
+| Master key ruotata dopo l'aggiornamento (E3) | **no**, per questa coppia di versioni |
+| Immagini Docker, UmbrelOS, Mac Pro | **no** |
+
+### F3. Cosa si perde
+Tutto ciò che è stato fatto dopo l'aggiornamento, compresi catalogo, inventari, cronologia e acquisti di oggetti. Anche i punti tornano quelli della copia: chi ha comprato oggetti riavrà i punti spesi e non avrà gli oggetti.
+
+### F4. Vietato
+Non cancellare righe da `schema_migrations` per far partire la 0.3.0: addebiterebbe i premi «oggetti» senza consegnarli e, salvandoli, ne perderebbe la configurazione.
+
 ## Cosa NON fare
 
 - Non cancellare `data/keys/`: senza master key, e senza recovery key, i segreti cifrati non sono recuperabili.

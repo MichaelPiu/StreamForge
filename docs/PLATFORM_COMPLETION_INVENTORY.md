@@ -153,7 +153,7 @@ Questi punti vanno corretti in ogni caso, indipendentemente dalle nuove funzioni
   - nessun XP e nessun moltiplicatore sulla permanenza. I punti contano però come guadagnati per profilo, quest e badge.
 - **Da completare** (verifica punto per punto in fase 4):
   - configurazione dei punti per permanenza nella dashboard. Oggi le impostazioni `presence` si leggono e si salvano solo tramite le API (`GET /api/v1/community`, `PUT /api/v1/community/settings`); la dashboard mostra già le righe `watch` nello storico, con il loro filtro;
-  - inventario dell'utente, per gli oggetti posseduti e non consumati;
+  - inventario dell'utente, per gli oggetti posseduti e non consumati: **completato negli Step 4.5.2–4.5.8** (server, comandi di chat e dashboard), non ancora pubblicato; vedi [INVENTORY_GUIDE.md](INVENTORY_GUIDE.md);
   - collegamento esplicito tra Channel Points e ricompense (oggi Channel Points vive nel modulo effects);
   - widget per gli overlay (classifica, saldo, ultimo riscatto).
 - **Fatto quando:**
@@ -219,7 +219,7 @@ Questi punti vanno corretti in ogni caso, indipendentemente dalle nuove funzioni
     - storico delle transazioni con filtri e paginazione (`e8484b1`), compreso il tipo «permanenza».
 - **Da implementare nella pagina Community:**
   - configurazione dei punti per permanenza: oggi esistono solo il motore e l'API (`b820b9f`), non il modulo nella dashboard;
-  - inventario degli oggetti dell'utente: assente sia nel server sia nella dashboard.
+  - inventario degli oggetti dell'utente: assente sia nel server sia nella dashboard. *(Aggiornamento 2026-12-22: realizzato in entrambi, Step 4.5.2–4.5.8.)*
 - **Pagine o sezioni dedicate ancora mancanti:**
   - Stream Deck: le chiavi si creano nella pagina «Plugin e API»; non c'è una pagina dedicata;
   - MIDI (mapping): la pagina Desktop Bridge ha solo il Bridge nel browser con MIDI in ingresso e in uscita, senza mapping;
