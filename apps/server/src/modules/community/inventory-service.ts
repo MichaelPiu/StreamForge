@@ -890,6 +890,17 @@ export class InventoryService {
     return { items, nextAfter: rows.length > limit ? page[page.length - 1]!.itemId : null };
   }
 
+  /**
+   * Una pagina dei lotti disponibili di un oggetto (solo per id esatto, anche disattivato o archiviato), a un
+   * unico istante `asOf`. `null` se l'identità o l'oggetto non esistono; elenco vuoto se non ne possiede.
+   */
+  lotsOf(user: string, itemId: string, q: { after?: number; limit?: number } = {}): { user: string; itemId: string; asOf: number; lots: LotShare[]; nextAfter: number | null } | null {
+    const u = normalizeUser(user);
+    if (!u || !this.store.item(itemId)) return null;
+    const asOf = this.clock();
+    return { user: u.key, itemId, asOf, ...this.store.lotsPage(u.key, itemId, asOf, q) };
+  }
+
   /** Disponibilità di un oggetto per un utente; `null` se l'identità o l'oggetto non esistono. */
   availability(user: string, itemRef: string): { itemId: string; name: string; active: boolean; quantity: number; usable: number; lots: LotShare[] } | null {
     const u = normalizeUser(user);

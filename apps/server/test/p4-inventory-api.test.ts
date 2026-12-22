@@ -169,6 +169,7 @@ describe('A — autenticazione e permessi', () => {
         `PUT ${CM}/inventory-items/:id`,
         `DELETE ${CM}/inventory-items/:id`,
         `GET ${CM}/profiles/:user/inventory`,
+        `GET ${CM}/profiles/:user/inventory/:itemId/lots`, // Step 4.5.8a: sola lettura dei lotti
         `POST ${CM}/profiles/:user/inventory/adjust`,
         `GET ${CM}/inventory/moves`,
       ].sort(),

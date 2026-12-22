@@ -125,6 +125,9 @@ export const INVENTORY_SQL = {
   dueOfPair: 'SELECT user, item_id AS itemId, expires_at AS expiresAt, quantity FROM community_inventory WHERE user = ? AND item_id = ? AND expires_at > 0 AND expires_at <= ? ORDER BY expires_at LIMIT ?',
   pairTotal: 'SELECT SUM(quantity) AS total FROM community_inventory WHERE user = ? AND item_id = ?',
   holdings: 'SELECT item_id AS itemId, SUM(quantity) AS quantity, COUNT(*) AS lots, MIN(CASE WHEN expires_at > 0 THEN expires_at END) AS nextExpiry FROM community_inventory WHERE user = ? AND (expires_at = 0 OR expires_at > ?) AND item_id > ? GROUP BY item_id ORDER BY item_id LIMIT ?',
+  // Pagina di lotti di una coppia: la chiave primaria (user, item_id, expires_at) dà intervallo e ordine, senza ordinamenti.
+  lotsPage: 'SELECT expires_at AS expiresAt, quantity FROM community_inventory WHERE user = ? AND item_id = ? AND expires_at > ? ORDER BY expires_at LIMIT ?',
+  permanentLot: 'SELECT expires_at AS expiresAt, quantity FROM community_inventory WHERE user = ? AND item_id = ? AND expires_at = 0',
 } as const;
 
 const userKey = (u: string) => u.toLowerCase();
@@ -284,6 +287,24 @@ export class InventoryStore {
   holdings(user: string, now: number, q: { after?: string; limit?: number } = {}): { itemId: string; quantity: number; lots: number; nextExpiry: number }[] {
     const limit = q.limit === undefined ? 100 : pageSize(q.limit, 501, 'Limite');
     return this.db.all<{ itemId: string; quantity: number; lots: number; nextExpiry: number }>(INVENTORY_SQL.holdings, [userKey(user), time(now, 'Istante'), q.after ?? '', limit]);
+  }
+  /**
+   * Una pagina dei lotti di una coppia disponibili a `now`, in ordine di consumo (D-65): scadenza crescente,
+   * il permanente (al massimo uno) per ultimo. Il cursore è l'ultima scadenza letta. Sola lettura: un lotto
+   * scaduto non ancora registrato non compare e non viene materializzato.
+   */
+  lotsPage(user: string, itemId: string, now: number, q: { after?: number; limit?: number } = {}): { lots: { expiresAt: number; quantity: number }[]; nextAfter: number | null } {
+    const limit = q.limit === undefined ? 50 : pageSize(q.limit, 200, 'Limite');
+    const from = Math.max(time(now, 'Istante'), q.after === undefined ? 0 : time(q.after, 'Cursore'));
+    const u = userKey(user);
+    type Row = { expiresAt: number; quantity: number };
+    const rows = this.db.all<Row>(INVENTORY_SQL.lotsPage, [u, itemId, from, limit + 1]);
+    if (rows.length <= limit) {
+      const permanent = this.db.get<Row>(INVENTORY_SQL.permanentLot, [u, itemId]);
+      if (permanent) rows.push(permanent);
+    }
+    const lots = rows.slice(0, limit);
+    return { lots, nextAfter: rows.length > limit ? lots[lots.length - 1]!.expiresAt : null };
   }
   /** Lotti il cui oggetto non esiste: corruzione, mai un errore di business (segnala, non ripara). */
   orphanLots(limit = 20): InventoryLot[] {

@@ -476,6 +476,28 @@ export interface ProfileInventoryResponse {
   nextAfter: string | null;
 }
 
+/** Un lotto disponibile (non scaduto) di un oggetto posseduto. */
+export interface InventoryLotEntry {
+  quantity: number;
+  /** Istante UTC in ms, esclusivo: a `expiresAt` il lotto è già scaduto. 0 = senza scadenza. */
+  expiresAt: number;
+  permanent: boolean;
+}
+
+/**
+ * `GET /api/v1/community/profiles/:user/inventory/:itemId/lots` (Step 4.5.8a): lotti attuali, letti dai saldi
+ * e non dalla cronologia. Ordine di consumo: scadenza crescente, il lotto permanente per ultimo. Ogni pagina
+ * usa un solo istante (`asOf`); tra due richieste i dati possono cambiare.
+ */
+export interface InventoryLotsResponse {
+  user: string;
+  itemId: string;
+  asOf: number;
+  lots: InventoryLotEntry[];
+  /** Cursore (`after`) della pagina successiva: ultima scadenza letta; null se è l'ultima. */
+  nextAfter: number | null;
+}
+
 export type InventoryAdjustOp = 'grant' | 'consume' | 'revoke';
 
 /** Corpo di `POST /api/v1/community/profiles/:user/inventory/adjust`. */

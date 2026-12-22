@@ -1326,7 +1326,9 @@ describe('I — contratto e compatibilità', () => {
     // distinti e ciascuno è esatto (API pubblica TS / interni), così un metodo nuovo in qualunque categoria fa fallire il test.
     const publicApi = ['grant', 'use', 'revoke', 'transfer', 'inventoryOf', 'availability', 'hasItem', 'history', 'expireBlock', 'expirePairBlock', 'setDrainRequester',
       // Step 4.5.4: nessuna nuova scrittura diretta; `purchase` passa da record() come le altre, il resto sono letture, gestione del contesto d'acquisto e archiviazione del catalogo.
-      'purchase', 'beginPurchase', 'endPurchase', 'checkShopGrants', 'deliveredFor', 'shopRewardsReferencing', 'archiveItem'];
+      'purchase', 'beginPurchase', 'endPurchase', 'checkShopGrants', 'deliveredFor', 'shopRewardsReferencing', 'archiveItem',
+      // Step 4.5.8a: sola lettura dei lotti attuali.
+      'lotsOf'];
     const internal = ['clock', 'mutate', 'settle', 'activeItem', 'take', 'source', 'available', 'purchaseBacked'];
     const methods = Object.getOwnPropertyNames(InventoryService.prototype).filter((n) => n !== 'constructor');
     expect(methods.sort()).toEqual([...publicApi, ...internal].sort());

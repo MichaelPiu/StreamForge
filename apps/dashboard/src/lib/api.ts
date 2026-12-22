@@ -2,20 +2,14 @@
 // richiesta che modifica stato (SECURITY_PLAN §3). Il cookie di sessione è HttpOnly:
 // JavaScript non lo vede mai.
 
+import { ApiError } from './api-error.ts';
+
+export { ApiError, idempotencyKey } from './api-error.ts';
+
 let csrfToken: string | null = null;
 
 export function setCsrf(token: string | null) {
   csrfToken = token;
-}
-
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(status: number, code: string, message: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
 }
 
 type Listener = () => void;
@@ -48,12 +42,6 @@ export const api = {
   put: <T>(path: string, body: unknown) => request<T>('PUT', path, body),
   del: <T>(path: string) => request<T>('DELETE', path),
 };
-
-export function idempotencyKey(): string {
-  const b = new Uint8Array(16);
-  crypto.getRandomValues(b);
-  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-}
 
 /** Richiesta con risposta binaria (download del backup). */
 export async function downloadFile(path: string, body?: unknown): Promise<{ blob: Blob; fileName: string; headers: Headers }> {

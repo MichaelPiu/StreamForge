@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type RefObject, type SelectHTMLAttributes } from 'react';
 import { CheckCircle2, Loader2, TriangleAlert, X } from 'lucide-react';
 
 export function cx(...c: (string | false | null | undefined)[]) {
@@ -160,10 +160,56 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 // --- Finestra modale ---------------------------------------------------------
 
-export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose?: () => void }) {
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+/** Focus dentro la finestra all'apertura, Tab che non ne esce, ritorno all'elemento di partenza alla chiusura. */
+function useDialogFocus(ref: RefObject<HTMLDivElement | null>, active: boolean) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!active || !el) return;
+    const before = document.activeElement as HTMLElement | null;
+    el.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const list = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+      const first = list[0];
+      const last = list[list.length - 1];
+      if (!first || !last) return e.preventDefault();
+      const at = document.activeElement;
+      if (e.shiftKey ? at === first || at === el : at === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
+    el.addEventListener('keydown', onKey);
+    return () => {
+      el.removeEventListener('keydown', onKey);
+      before?.focus();
+    };
+  }, [ref, active]);
+}
+
+/**
+ * `managed`: gestione del focus, Esc e scorrimento interno per i contenuti alti. Senza, il comportamento storico.
+ * `escape` (solo con `managed`): `close` chiude; `confirm` chiede prima, per le modifiche non salvate; `off` ignora
+ * Esc, mentre una richiesta è in corso. Senza `onClose` Esc non fa nulla.
+ */
+export function Modal({ title, children, onClose, managed = false, escape = 'close' }: { title: string; children: ReactNode; onClose?: () => void; managed?: boolean; escape?: 'close' | 'confirm' | 'off' }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useDialogFocus(ref, managed);
+  useEffect(() => {
+    if (!managed || !onClose || escape === 'off') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.repeat) return;
+      e.preventDefault();
+      if (escape === 'close' || window.confirm('Ci sono modifiche non salvate. Uscire?')) onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [managed, onClose, escape]);
   return (
-    <div className="fixed inset-0 z-40 grid place-items-center bg-black/60 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="w-full max-w-xl animate-rise rounded-xl border border-line-strong bg-surface shadow-2xl">
+    <div ref={ref} tabIndex={managed ? -1 : undefined} className="fixed inset-0 z-40 grid place-items-center bg-black/60 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title}>
+      <div className={cx('w-full max-w-xl animate-rise rounded-xl border border-line-strong bg-surface shadow-2xl', managed && 'flex max-h-[calc(100dvh-2rem)] min-w-0 flex-col')}>
         <header className="flex items-center justify-between border-b border-line px-5 py-4">
           <h2 className="text-sm font-semibold">{title}</h2>
           {onClose && (
@@ -172,7 +218,7 @@ export function Modal({ title, children, onClose }: { title: string; children: R
             </button>
           )}
         </header>
-        <div className="space-y-4 p-5">{children}</div>
+        <div className={cx('space-y-4 p-5', managed && 'min-h-0 overflow-y-auto')}>{children}</div>
       </div>
     </div>
   );

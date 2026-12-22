@@ -4,6 +4,7 @@ import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplat
 import { MODULE_ROUTES, ROUTE_CAPABILITY, type AdminServerMessage, type AuthStatus, type DeliveryStats, type StreamEvent } from '@streamforge/shared';
 import { LiveCtx } from './lib/live-context.ts';
 import { api, onUnauthorized, setCsrf } from './lib/api.ts';
+import { keepOnlyOperator } from './lib/inventory-adjust.ts';
 import { useLive } from './lib/live.ts';
 import { Dot, cx, useToast } from './components/ui.tsx';
 import { AuthScreen } from './pages/AuthScreen.tsx';
@@ -142,6 +143,8 @@ function Shell({ status }: { status: AuthStatus }) {
       /* sessione già scaduta */
     }
     setCsrf(null);
+    const lost = keepOnlyOperator(null);
+    if (lost) toast('bad', lostAdjusts(lost));
     await qc.invalidateQueries({ queryKey: ['auth'] });
     toast('ok', 'Disconnesso');
   };
@@ -224,8 +227,11 @@ function Shell({ status }: { status: AuthStatus }) {
   );
 }
 
+const lostAdjusts = (n: number) => `Sessione terminata con ${n === 1 ? 'una rettifica' : `${n} rettifiche`} dell’inventario dall’esito incerto: controlla la cronologia dei movimenti prima di ripeterle.`;
+
 export function App(): ReactNode {
   const qc = useQueryClient();
+  const toast = useToast();
   const status = useQuery({
     queryKey: ['auth'],
     queryFn: async () => {
@@ -237,6 +243,14 @@ export function App(): ReactNode {
   });
 
   useEffect(() => onUnauthorized(() => void qc.invalidateQueries({ queryKey: ['auth'] })), [qc]);
+
+  // Le rettifiche dell'inventario da chiarire appartengono a chi le ha inviate: fine sessione o altro account = eliminate.
+  const operator = status.data ? (status.data.authenticated ? (status.data.user?.id ?? null) : null) : undefined;
+  useEffect(() => {
+    if (operator === undefined) return;
+    const lost = keepOnlyOperator(operator);
+    if (lost) toast('bad', lostAdjusts(lost));
+  }, [operator, toast]);
 
   if (status.isPending) {
     return <div className="bg-aurora grid h-full place-items-center text-sm text-muted">Caricamento…</div>;

@@ -56,8 +56,13 @@ import {
 import { EMPTY_LEDGER_FILTERS, LEDGER_PAGE, ledgerRange, ledgerUrl, type LedgerFilters } from '../lib/ledger-filters.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader, Select, Stat } from '../components/ui.tsx';
 import { Tabs, Textarea, Toggle, useRun } from '../components/forms.tsx';
+import { grantsFromDraft, isDeliveredInventory, type GrantDraft } from '../lib/inventory.ts';
+import { LoadError, useCatalog } from './community/common.tsx';
+import { InventoryTab } from './community/InventoryTab.tsx';
+import { PendingAdjusts, ProfileInventory, type AdjustActivity } from './community/ProfileInventory.tsx';
+import { GrantList, GrantsEditor } from './community/ShopGrants.tsx';
 
-type Tab = 'overview' | 'users' | 'shop' | 'progress' | 'giveaways' | 'polls' | 'ledger';
+type Tab = 'overview' | 'users' | 'shop' | 'inventory' | 'progress' | 'giveaways' | 'polls' | 'ledger';
 interface Overview {
   settings: CommunitySettings;
   badges: BadgeDef[];
@@ -91,10 +96,14 @@ function useCan() {
 
 export function CommunityPage() {
   const [tab, setTab] = useState<Tab>('overview');
+  const can = useCan();
+  const [profile, setProfile] = useState<string | null>(null);
   const ov = useQuery({ queryKey: ['community', 'overview'], queryFn: () => api.get<Overview>('/api/v1/community') });
   return (
     <>
       <PageHeader title="Community" description="Punti virtuali, XP, livelli, badge, quest, shop, giveaway, sondaggi e giochi. I punti non hanno alcun valore in denaro e non si possono comprare né convertire." />
+      {can.adjust && <PendingAdjusts onOpen={setProfile} />}
+      {profile && <ProfileModal key={profile} user={profile} onClose={() => setProfile(null)} />}
       <div className="my-4">
         <Tabs<Tab>
           value={tab}
@@ -103,6 +112,7 @@ export function CommunityPage() {
             { id: 'overview', label: 'Panoramica' },
             { id: 'users', label: 'Spettatori', badge: ov.data ? <Badge>{ov.data.profiles}</Badge> : null },
             { id: 'shop', label: 'Shop' },
+            { id: 'inventory', label: 'Inventario' },
             { id: 'progress', label: 'Badge e quest' },
             { id: 'giveaways', label: 'Giveaway' },
             { id: 'polls', label: 'Sondaggi' },
@@ -113,6 +123,7 @@ export function CommunityPage() {
       {tab === 'overview' && ov.data && <OverviewTab data={ov.data} />}
       {tab === 'users' && <UsersTab />}
       {tab === 'shop' && ov.data && <ShopTab items={ov.data.items} />}
+      {tab === 'inventory' && <InventoryTab can={can} />}
       {tab === 'progress' && ov.data && <ProgressTab badges={ov.data.badges} quests={ov.data.quests} />}
       {tab === 'giveaways' && <GiveawaysTab />}
       {tab === 'polls' && <PollsTab />}
@@ -162,7 +173,7 @@ function OverviewTab({ data }: { data: Overview }) {
         )}
         {can.write && (
           <div className="mt-4 border-t border-line pt-3 text-sm">
-            <div className="mb-2 text-muted">Comandi di chat pronti (!points, !level, !top, !buy, !join, !vote, !dice, !roulette), creati disattivati in «Comandi e timer».</div>
+            <div className="mb-2 text-muted">Comandi di chat pronti (!points, !level, !top, !buy, !inv, !use, !join, !vote, !dice, !roulette), creati disattivati in «Comandi e timer».</div>
             <Button loading={busy === 'cmd'} onClick={() => void run('cmd', async () => { const r = await api.post<{ installed: string[] }>('/api/v1/community/commands/install'); return r; }, 'Comandi installati (disattivati)')}>Installa i comandi</Button>
           </div>
         )}
@@ -513,7 +524,7 @@ function UsersTab() {
             <tbody>
               {list.data.map((p) => (
                 <tr key={p.user} className="cursor-pointer border-t border-line hover:bg-white/5" onClick={() => setOpen(p.user)}>
-                  <td className="py-1">{p.displayName} <span className="text-xs text-faint">{p.user.split(':')[0]}</span></td>
+                  <td className="py-1"><button type="button" className="text-left hover:underline" aria-label={`Apri il profilo ${p.user}`} onClick={(e) => { e.stopPropagation(); setOpen(p.user); }}>{p.displayName}</button> <span className="text-xs text-faint">{p.user.split(':')[0]}</span></td>
                   <td className="text-right tabular-nums">{p.points}</td>
                   <td className="text-right tabular-nums">{p.level}</td>
                   <td className="text-right tabular-nums">{p.messages}</td>
@@ -531,7 +542,7 @@ function UsersTab() {
           ))}
         </ol>
       </Card>
-      {open && <ProfileModal user={open} onClose={() => setOpen(null)} />}
+      {open && <ProfileModal key={open} user={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }
@@ -545,11 +556,15 @@ function ProfileModal({ user, onClose }: { user: string; onClose: () => void }) 
   const [currency, setCurrency] = useState<'points' | 'xp'>('points');
   const [reason, setReason] = useState('');
   const p = q.data?.profile;
+  const [adjusting, setAdjusting] = useState<AdjustActivity>('idle');
+  const unsaved = adjusting === 'editing' || delta !== 0 || reason !== '';
   return (
-    <Modal title={p ? `${p.displayName} · livello ${p.level}` : user} onClose={onClose}>
+    <Modal title={p ? `${p.displayName} · livello ${p.level}` : user} onClose={onClose} managed escape={adjusting === 'sending' || busy ? 'off' : unsaved ? 'confirm' : 'close'}>
+      {q.isPending && <p role="status" className="text-sm text-muted">Caricamento del profilo…</p>}
+      {q.isError && <LoadError error={q.error} retry={() => void q.refetch()} busy={q.isFetching} />}
       {p && (
         <div className="space-y-3 text-sm">
-          <div className="grid grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Stat label="Punti" value={p.points} />
             <Stat label="XP" value={p.xp} sub={`${p.xpToNext} al prossimo`} />
             <Stat label="Serie" value={`${p.streakDays} g`} />
@@ -564,7 +579,8 @@ function ProfileModal({ user, onClose }: { user: string; onClose: () => void }) 
               <Button variant="primary" disabled={!delta || reason.trim().length < 3} loading={busy === 'adj'} onClick={() => void run('adj', async () => { await api.post(`/api/v1/community/profiles/${encodeURIComponent(user)}/adjust`, { currency, delta, reason }); setDelta(0); setReason(''); await qc.invalidateQueries({ queryKey: ['community'] }); }, 'Correzione registrata')}>Applica</Button>
             </div>
           )}
-          <LedgerTable rows={q.data?.ledger ?? []} />
+          <ProfileInventory user={user} can={can} onAdjusting={setAdjusting} />
+          <div className="overflow-x-auto border-t border-line pt-3"><LedgerTable rows={q.data?.ledger ?? []} /></div>
         </div>
       )}
     </Modal>
@@ -657,6 +673,7 @@ function ShopTab({ items }: { items: ShopItem[] }) {
   const can = useCan();
   const { run } = useRun();
   const [edit, setEdit] = useState<Partial<ShopItem> | null>(null);
+  const catalog = useCatalog();
   const pending = useQuery({ queryKey: ['community', 'redemptions'], queryFn: () => api.get<RedemptionDto[]>('/api/v1/community/redemptions?limit=100') });
   const op = (id: string, o: 'fulfil' | 'refund') => void run(o, async () => { await api.post(`/api/v1/community/redemptions/${id}/${o}`, {}); await qc.invalidateQueries({ queryKey: ['community'] }); }, o === 'fulfil' ? 'Segnato come consegnato' : 'Rimborsato');
   return (
@@ -666,7 +683,7 @@ function ShopTab({ items }: { items: ShopItem[] }) {
           <div className="space-y-1 text-sm">
             {items.map((i) => (
               <div key={i.id} className="flex items-center justify-between border-t border-line py-1">
-                <span>{i.enabled ? '' : '⏸ '}{i.name} <span className="text-faint">· {i.fulfil.kind === 'manual' ? 'manuale' : i.fulfil.kind === 'action' ? 'azione' : 'suono'}{i.stock !== null ? ` · scorta ${i.stock}` : ''}</span></span>
+                <span className="min-w-0">{i.enabled ? '' : '⏸ '}{i.name} <span className="text-faint">· {i.fulfil.kind === 'manual' ? 'manuale' : i.fulfil.kind === 'action' ? 'azione' : i.fulfil.kind === 'items' ? 'oggetti' : 'suono'}{i.stock !== null ? ` · scorta ${i.stock}` : ''}</span>{i.fulfil.kind === 'items' && <GrantList grants={i.fulfil.grants} catalog={catalog.data?.items} />}</span>
                 <span className="flex items-center gap-2"><Badge>{i.cost}</Badge>{can.write && <><Button className="!px-2" onClick={() => setEdit(i)}>Modifica</Button><Button className="!px-2" onClick={() => void run('del', async () => { await api.del(`/api/v1/community/items/${i.id}`); await qc.invalidateQueries({ queryKey: ['community'] }); })}><Trash2 className="h-3.5 w-3.5" /></Button></>}</span>
               </div>
             ))}
@@ -682,7 +699,7 @@ function ShopTab({ items }: { items: ShopItem[] }) {
                 <span className="flex items-center gap-1">
                   <Badge tone={r.status === 'pending' ? 'cyan' : r.status === 'fulfilled' ? 'ok' : 'warn'}>{r.status === 'pending' ? 'in attesa' : r.status === 'fulfilled' ? 'consegnato' : 'rimborsato'}</Badge>
                   {can.operate && r.status === 'pending' && <Button className="!px-2" onClick={() => op(r.id, 'fulfil')}>Consegnato</Button>}
-                  {can.operate && r.status !== 'refunded' && <Button className="!px-2" title="Rimborsa" onClick={() => op(r.id, 'refund')}><RotateCcw className="h-3.5 w-3.5" /></Button>}
+                  {isDeliveredInventory(r) ? <span className="text-xs text-muted">non rimborsabile</span> : can.operate && r.status !== 'refunded' && <Button className="!px-2" title="Rimborsa" onClick={() => op(r.id, 'refund')}><RotateCcw className="h-3.5 w-3.5" /></Button>}
                 </span>
               </div>
             ))}
@@ -698,9 +715,24 @@ function ItemModal({ item, onClose }: { item: Partial<ShopItem>; onClose: () => 
   const qc = useQueryClient();
   const { run, busy } = useRun();
   const [v, setV] = useState(item);
+  const catalog = useCatalog();
+  // Fuori da `v`: cambiare tipo di consegna e tornare indietro non perde gli oggetti scelti.
+  const [initialGrants] = useState<GrantDraft[]>(() => (item.fulfil?.grants ?? []).map((g) => ({ itemId: g.itemId, quantity: String(g.quantity) })));
+  const [grants, setGrants] = useState(initialGrants);
+  const [grantError, setGrantError] = useState<string | null>(null);
+  const save = () => {
+    let body: Partial<ShopItem> = v;
+    if (v.fulfil?.kind === 'items') {
+      const g = grantsFromDraft(grants, catalog.data?.items, v.enabled !== false);
+      if ('error' in g) return setGrantError(g.error);
+      body = { ...v, fulfil: { kind: 'items', grants: g.grants } };
+    }
+    setGrantError(null);
+    void run('save', async () => { await api.put(`/api/v1/community/items/${v.id ?? 'new'}`, body); await qc.invalidateQueries({ queryKey: ['community'] }); onClose(); }, 'Premio salvato');
+  };
   const set = (p: Partial<ShopItem>) => setV((x) => ({ ...x, ...p }));
   return (
-    <Modal title={item.id ? 'Modifica premio' : 'Nuovo premio'} onClose={onClose}>
+    <Modal title={item.id ? 'Modifica premio' : 'Nuovo premio'} onClose={onClose} managed escape={busy ? 'off' : v !== item || grants !== initialGrants ? 'confirm' : 'close'}>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Nome"><Input value={v.name ?? ''} maxLength={60} onChange={(e) => set({ name: e.target.value })} /></Field>
         <Field label="Costo"><Input type="number" min={0} value={v.cost ?? 0} onChange={(e) => set({ cost: Number(e.target.value) })} /></Field>
@@ -709,14 +741,15 @@ function ItemModal({ item, onClose }: { item: Partial<ShopItem>; onClose: () => 
         <Field label="Limite per utente" hint="0 = nessuno"><Input type="number" min={0} value={v.perUserLimit ?? 0} onChange={(e) => set({ perUserLimit: Number(e.target.value) })} /></Field>
         <Field label="Finestra del limite"><Select value={v.perUserWindow ?? 'day'} onChange={(e) => set({ perUserWindow: e.target.value as ShopItem['perUserWindow'] })}><option value="day">giorno</option><option value="week">settimana</option><option value="ever">sempre</option></Select></Field>
         <Field label="Cooldown per utente (s)"><Input type="number" min={0} value={v.cooldownSec ?? 0} onChange={(e) => set({ cooldownSec: Number(e.target.value) })} /></Field>
-        <Field label="Consegna"><Select value={v.fulfil?.kind ?? 'manual'} onChange={(e) => set({ fulfil: { kind: e.target.value as 'manual' } })}><option value="manual">manuale (coda dei moderatori)</option><option value="action">esegue un’azione</option><option value="sound">riproduce un suono</option></Select></Field>
+        <Field label="Consegna"><Select value={v.fulfil?.kind ?? 'manual'} onChange={(e) => set({ fulfil: { kind: e.target.value as 'manual' } })}><option value="manual">manuale (coda dei moderatori)</option><option value="action">esegue un’azione</option><option value="sound">riproduce un suono</option><option value="items">consegna oggetti dell’inventario</option></Select></Field>
         {v.fulfil?.kind === 'action' && <Field label="Id dell’azione"><Input value={v.fulfil.actionId ?? ''} onChange={(e) => set({ fulfil: { kind: 'action', actionId: e.target.value } })} /></Field>}
         {v.fulfil?.kind === 'sound' && <Field label="Id del suono"><Input value={v.fulfil.soundId ?? ''} onChange={(e) => set({ fulfil: { kind: 'sound', soundId: e.target.value } })} /></Field>}
+        {v.fulfil?.kind === 'items' && <div className="col-span-2"><GrantsEditor rows={grants} onChange={(x) => { setGrants(x); setGrantError(null); }} catalog={catalog.data?.items} loading={catalog.isPending} error={grantError} /></div>}
         <div className="col-span-2"><Toggle checked={v.enabled !== false} onChange={(x) => set({ enabled: x })} label="Attivo" /></div>
       </div>
       <div className="mt-4 flex justify-end gap-2">
         <Button onClick={onClose}>Annulla</Button>
-        <Button variant="primary" loading={busy === 'save'} onClick={() => void run('save', async () => { await api.put(`/api/v1/community/items/${v.id ?? 'new'}`, v); await qc.invalidateQueries({ queryKey: ['community'] }); onClose(); }, 'Premio salvato')}>Salva</Button>
+        <Button variant="primary" loading={busy === 'save'} onClick={save}>Salva</Button>
       </div>
     </Modal>
   );

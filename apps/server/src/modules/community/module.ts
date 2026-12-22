@@ -8,6 +8,7 @@ import {
   type InventoryAdjustResponse,
   type InventoryAdjustResult,
   type InventoryHistoryEntry,
+  type InventoryLotsResponse,
   DEFAULT_COMMUNITY_SETTINGS,
   MULTIPLIER_LIMITS,
   PRESENCE_LIMITS,
@@ -28,6 +29,7 @@ import type { FastifyRequest } from 'fastify';
 import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
+import { MAX_TIME_MS } from '../automation/ledger.ts';
 import { ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
 import { ACTOR_ADMIN, ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../automation/engine.ts';
@@ -758,6 +760,26 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           const q = req.query as { limit?: number; after?: string };
           const page = inventoryCall(() => inventory.inventoryOf(u.key, { limit: q.limit ?? 50, ...(q.after ? { after: q.after } : {}) }));
           return { user: u.key, displayName: profile.display_name, items: page?.items ?? [], nextAfter: page?.nextAfter ?? null };
+        },
+      );
+      // Lotti attuali di un oggetto, dai saldi (mai dalla cronologia): sola lettura, a pagine (Step 4.5.8a).
+      app.get(
+        '/api/v1/community/profiles/:user/inventory/:itemId/lots',
+        {
+          preHandler: guards.auth,
+          schema: {
+            params: Type.Object({ user: UserP.properties.user, itemId: Id.properties.id }),
+            querystring: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), after: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_TIME_MS })) }, { additionalProperties: false }),
+          },
+        },
+        async (req): Promise<InventoryLotsResponse> => {
+          const p = req.params as { user: string; itemId: string };
+          const u = normalizeUser(p.user);
+          if (!u) throw new HttpError(400, 'invalid_input', 'Utente non valido');
+          if (!store.profile(u.key)) throw new HttpError(404, 'not_found', 'Utente non trovato');
+          const page = inventoryCall(() => inventory.lotsOf(u.key, p.itemId, req.query as { limit?: number; after?: number }));
+          if (!page) throw new HttpError(404, 'not_found', 'Oggetto non trovato');
+          return { ...page, lots: page.lots.map((l) => ({ quantity: l.quantity, expiresAt: l.expiresAt, permanent: l.expiresAt === 0 })) };
         },
       );
       // Rettifiche amministrative. L'operatore, il permesso e la chiave `invadm:<requestId>` si ricavano qui, non dal corpo.
