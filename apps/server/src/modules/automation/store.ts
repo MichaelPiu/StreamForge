@@ -207,12 +207,13 @@ const now = () => Date.now();
 export const clampPriority = (p: unknown): number => (typeof p === 'number' && Number.isFinite(p) ? Math.min(Math.max(Math.round(p), 0), 100) : DEFAULT_ACTION_PRIORITY);
 const iso = () => new Date().toISOString();
 
-/** Argomenti di un'esecuzione per le API: il registro delle decisioni casuali resta interno. */
+/** Argomenti di un'esecuzione per le API: decisioni casuali, identità ed evento di avvio restano interni. */
 function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
-  if (!('__decisions' in a) && !('__actor' in a)) return a;
+  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a)) return a;
   const out = { ...a };
   delete out.__decisions;
   delete out.__actor;
+  delete out.__eventRef;
   return out;
 }
 

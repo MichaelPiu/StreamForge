@@ -6,6 +6,7 @@ import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
 import { currentOrigin, readOrigin, stripReserved, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
+import { EVENT_REF_ARG, readEventRef, resolveProvenance, type EventProvenance, type EventRef } from './provenance.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -94,11 +95,19 @@ export interface RunCtx {
      */
     actor: string | null;
     /**
-     * Id dell'evento che ha avviato l'esecuzione, fissato prima del primo nodo da `rawArgs.eventId`: nessuna sotto-azione può
-     * riscriverlo (a differenza dell'argomento omonimo). Le sotto-azioni che devono fidarsi del testo originale di un comando
+     * Id dell'evento che ha avviato l'esecuzione, fissato prima del primo nodo da `eventRef` (o da `rawArgs.eventId` se non c'è un
+     * riferimento a un evento: run storiche e avvii diretti): nessuna sotto-azione può riscriverlo (a differenza dell'argomento omonimo). Le sotto-azioni che devono fidarsi del testo originale di un comando
      * rileggono l'evento dal bus (Step 4.5.7b).
      */
     eventId: string | null;
+    /** Riferimento riservato all'evento di avvio (`null`: non verificabile). Si legge con `engine.provenance(ctx)`. */
+    eventRef: EventRef | null;
+    /**
+     * Posizione nella catena causale (passaggi già compiuti e radice), fissata prima del primo nodo e condivisa con azioni in linea,
+     * macro e rami. È la sola fonte dei limiti anti-ciclo: gli argomenti `__chain`/`__root` ne sono una copia in sola lettura.
+     */
+    chain: number;
+    chainRoot: string;
   };
 }
 
@@ -137,11 +146,33 @@ export const MAX_DECISIONS = 500;
 /** Numero estratto, oppure [indice, numero di opzioni] o [indice, id del nodo scelto]. */
 export type DecisionValue = number | [number, number] | [number, string];
 
-/** Il debugger riceve argomenti dal client: l'identità dell'avvio (`ACTOR_ARG`) può venire solo da un trigger. */
-function stripActor(args: Record<string, unknown>): Record<string, unknown> {
-  if (!(ACTOR_ARG in args)) return args;
+/** Argomenti riservati con la posizione nella catena causale (vedi `RunCtx.idem.chain`). */
+const CHAIN_ARG = '__chain';
+const ROOT_ARG = '__root';
+
+/**
+ * Argomenti di un'esecuzione. `__chain` e `__root` si leggono (anche i limiti di altri moduli leggono `__chain`) ma li scrive solo il
+ * motore: da una sotto-azione, uno script o un'uscita di macro la scrittura è ignorata, come per l'identità (Step 4.6.2a.1).
+ */
+class RunArgs extends Map<string, unknown> {
+  override set(k: string, v: unknown): this {
+    return k === CHAIN_ARG || k === ROOT_ARG ? this : super.set(k, v);
+  }
+  override delete(k: string): boolean {
+    return k === CHAIN_ARG || k === ROOT_ARG ? false : super.delete(k);
+  }
+}
+function runArgs(values: Record<string, unknown>, chain: number, root: string): Args {
+  const args = new RunArgs(Object.entries(values));
+  Map.prototype.set.call(args, CHAIN_ARG, chain);
+  Map.prototype.set.call(args, ROOT_ARG, root);
+  return args;
+}
+
+/** Il debugger riceve argomenti dal client: identità, evento dell'avvio e catena possono venire solo dal motore. */
+function stripProvenance(args: Record<string, unknown>): Record<string, unknown> {
   const out = { ...args };
-  delete out[ACTOR_ARG];
+  for (const k of [ACTOR_ARG, EVENT_REF_ARG, CHAIN_ARG, ROOT_ARG]) delete out[k];
   return out;
 }
 
@@ -626,7 +657,9 @@ export class AutomationEngine {
     const o = origin === undefined ? this.activeOrigin() : origin;
     // `__actor` lo imposta solo il server: un payload (es. `core.trigger_custom_event`) non può né portarlo né cancellarlo.
     const data: Record<string, unknown> = { ...(e.data ?? {}) };
+    // Lo stesso vale per `__origin`: senza un'origine attiva il payload non può dichiararne una.
     delete data.__actor;
+    delete data.__origin;
     if (o?.source === 'action' && o.runId) data.__actor = this.originActors.get(o) ?? this.actors.get(o.runId) ?? ACTOR_UNVERIFIED;
     if (o) data.__origin = o;
     try {
@@ -760,7 +793,7 @@ export class AutomationEngine {
       // La catena prosegue da quella dell'origine; un evento esterno ne inizia una nuova.
       const chain = origin ? origin.chain + 1 : 0;
       const root = origin?.root ?? `event:${e.id}`;
-      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type, __chain: chain, __root: root, [ACTOR_ARG]: this.identityOf(e, origin) }, priority: a.priority });
+      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type, [CHAIN_ARG]: chain, [ROOT_ARG]: root, [ACTOR_ARG]: this.identityOf(e, origin), [EVENT_REF_ARG]: { eventId: e.id } }, priority: a.priority });
       if (id) {
         created++;
         if (origin) this.noteRun(root, a.id, chain, true);
@@ -803,15 +836,23 @@ export class AutomationEngine {
     const raw = this.store.runRaw(runId);
     if (!r || !raw) return null;
     const actor = ACTOR_ARG in raw.args ? encodeActor(decodeActor(raw.args[ACTOR_ARG])) : /^(manual|api|debug):/.test(raw.source) ? ACTOR_ADMIN : ACTOR_UNVERIFIED;
-    return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor);
+    // Anche l'evento di avvio resta quello della run originaria; se non è verificabile non lo diventa (e non diventa un avvio diretto).
+    // Una run conclusa ha già la prima esecuzione nel riferimento; in una non conclusa gli argomenti sono ancora quelli del server.
+    const key = EVENT_REF_ARG in raw.args ? raw.args[RUN_KEY_ARG] : undefined;
+    const ref = readEventRef(raw.args, raw.source, typeof key === 'string' && key ? key : r.id);
+    return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor, ref);
   }
 
-  /** Esecuzione manuale o da API (Do Action). `actor`: identità trasportata da una run esistente (requeue, riscatto); senza, amministrativa. */
-  enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string): string | null {
+  /**
+   * Esecuzione manuale o da API (Do Action). `actor`: identità trasportata da una run esistente (requeue, riscatto); senza, amministrativa.
+   * `ref`: evento di avvio trasportato da un requeue. Senza, non si scrive nulla e decide `source`: avvio diretto se è uno di quelli
+   * noti, altrimenti non verificabile. Mai preso dagli argomenti.
+   */
+  enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string, ref?: EventRef | null): string | null {
     const a = this.store.action(actionId);
     if (!a) return null;
     // Avvio manuale o da API: catena nuova. Le chiavi riservate (`__chain`, `__root`, `__origin`) non arrivano dall'esterno.
-    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: { ...stripReserved(args), [ACTOR_ARG]: validActor(actor) ? actor : ACTOR_ADMIN }, priority: priority ?? a.priority });
+    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: { ...stripReserved(args), [ACTOR_ARG]: validActor(actor) ? actor : ACTOR_ADMIN, ...(ref ? { [EVENT_REF_ARG]: ref } : {}) }, priority: priority ?? a.priority });
     this.pump();
     return id;
   }
@@ -874,7 +915,7 @@ export class AutomationEngine {
 
   /** Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). */
   createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string): string {
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: stripActor(withoutRunState(args)), status: 'running', priority: a.priority });
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: stripProvenance(withoutRunState(args)), status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -891,6 +932,9 @@ export class AutomationEngine {
         const args = JSON.parse(r.args) as Record<string, unknown>;
         // Stessa chiave del primo tentativo: un'esecuzione interrotta non ripete accrediti già registrati.
         if (typeof args[RUN_KEY_ARG] !== 'string') args[RUN_KEY_ARG] = r.id;
+        // `source` diventa `retry:`: il riferimento va scritto prima che si perda quello di un avvio diretto.
+        const ref = readEventRef(args, r.source, args[RUN_KEY_ARG] as string);
+        if (ref) args[EVENT_REF_ARG] = ref;
         this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args, attempt: r.attempt + 1, priority: a.priority });
       }
     }
@@ -1021,21 +1065,30 @@ export class AutomationEngine {
     const ctl = new AbortController();
     this.controllers.set(runId, ctl);
     const timeout = debug ? undefined : setTimeout(() => ctl.abort(new Error(`Timeout dopo ${action.timeoutMs} ms`)), Math.max(1000, action.timeoutMs));
-    const args: Args = new Map(Object.entries(rawArgs));
+    // Catena e radice dalla riga scritta dal motore (mai dal client del debugger); un valore non valido vale «inizio catena».
+    const rawChain = debug ? 0 : Number(rawArgs[CHAIN_ARG]);
+    const chain = Number.isInteger(rawChain) && rawChain > 0 ? Math.min(rawChain, MAX_CHAIN + 1) : 0;
+    const root = !debug && typeof rawArgs[ROOT_ARG] === 'string' && rawArgs[ROOT_ARG] ? rawArgs[ROOT_ARG] : `run:${runId}`;
+    const args = runArgs(rawArgs, chain, root);
     // Il registro delle decisioni non è un argomento: né le sotto-azioni né le catene lo vedono.
     args.delete(DECISIONS_ARG);
     // L'identità dell'avvio non è un argomento: nessuna sotto-azione (core.set_argument, script) può riscriverla.
     args.delete(ACTOR_ARG);
+    args.delete(EVENT_REF_ARG);
     args.set('actionId', action.id);
     args.set('actionName', action.name);
     args.set('runId', runId);
     args.set('attempt', attempt);
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
+    ctx.idem.chain = chain;
+    ctx.idem.chainRoot = root;
     const runKey = rawArgs[RUN_KEY_ARG];
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
     // Senza `__actor` (run storica) l'identità non si deduce dagli argomenti: solo l'avvio manuale, API o debugger è amministrativo.
     const src = debug ? 'debug:' : (this.store.run(runId, false)?.source ?? '');
-    ctx.idem.eventId = typeof rawArgs.eventId === 'string' && rawArgs.eventId !== '' ? rawArgs.eventId : null;
+    // Nel debugger gli argomenti vengono dal client: mai un riferimento a un evento.
+    ctx.idem.eventRef = readEventRef(debug ? {} : rawArgs, src, ctx.idem.runKey);
+    ctx.idem.eventId = ctx.idem.eventRef?.eventId ?? (typeof rawArgs.eventId === 'string' && rawArgs.eventId !== '' ? rawArgs.eventId : null);
     ctx.idem.actor = ACTOR_ARG in rawArgs ? decodeActor(rawArgs[ACTOR_ARG]) : /^(manual|api|debug):/.test(src) ? null : ACTOR_UNVERIFIED;
     this.actors.set(runId, encodeActor(ctx.idem.actor));
     // Decisioni casuali ripetibili solo se un nuovo tentativo è possibile; mai nel debugger. Un nuovo
@@ -1049,14 +1102,13 @@ export class AutomationEngine {
     }
     let status: 'done' | 'failed' | 'cancelled' = 'done';
     let error: string | null = null;
-    const chain = Number(rawArgs.__chain);
     const origin: StreamForgeOrigin = {
       kind: 'streamforge',
       source: 'action',
       runId,
       actionId: action.id,
-      chain: Number.isInteger(chain) && chain > 0 ? Math.min(chain, MAX_CHAIN + 1) : 0,
-      root: typeof rawArgs.__root === 'string' && rawArgs.__root ? rawArgs.__root : `run:${runId}`,
+      chain,
+      root,
     };
     this.originActors.set(origin, encodeActor(ctx.idem.actor));
     try {
@@ -1084,16 +1136,21 @@ export class AutomationEngine {
     }
     const plainArgs: Record<string, unknown> = {};
     for (const [k, v] of args) if (k !== 'data' || typeof v !== 'object') plainArgs[k] = v;
+    // La catena resta nella riga solo se c'era all'avvio (un avvio diretto non ne ha una).
+    for (const k of [CHAIN_ARG, ROOT_ARG]) if (debug || !(k in rawArgs)) delete plainArgs[k];
     // L'identità dell'avvio resta nella riga (mai tra gli argomenti visibili): un requeue successivo la ritrova invece di scendere a «non verificata».
     plainArgs[ACTOR_ARG] = encodeActor(ctx.idem.actor);
     // Anche l'id dell'evento di avvio resta quello fissato all'inizio: un requeue non eredita un valore riscritto da `core.set_argument`.
     if (ctx.idem.eventId !== null) plainArgs.eventId = ctx.idem.eventId;
+    // La chiave resta solo se c'era all'avvio: una sotto-azione non può crearla, e senza chiave decide `source`.
+    delete plainArgs[EVENT_REF_ARG];
+    if (ctx.idem.eventRef && EVENT_REF_ARG in rawArgs) plainArgs[EVENT_REF_ARG] = ctx.idem.eventRef;
     this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
       if (attempt < action.maxAttempts && !debug) {
         const delay = Math.min(action.retryDelayMs * 2 ** (attempt - 1), 300_000);
-        const next: Record<string, unknown> = { ...rawArgs, [RUN_KEY_ARG]: ctx.idem.runKey };
+        const next: Record<string, unknown> = { ...rawArgs, [RUN_KEY_ARG]: ctx.idem.runKey, ...(ctx.idem.eventRef ? { [EVENT_REF_ARG]: ctx.idem.eventRef } : {}) };
         // Le decisioni già prese passano al nuovo tentativo; un registro non valido resta com'è.
         if (!brokenDecisions) {
           delete next[DECISIONS_ARG];
@@ -1106,6 +1163,14 @@ export class AutomationEngine {
       const dto = this.store.run(runId, false);
       if (dto) this.onRun(dto);
     }
+  }
+
+  /**
+   * Provenienza verificata dell'evento che ha avviato l'esecuzione, uguale in azioni in linea, macro, rami e azioni accodate.
+   * È l'unica fonte per chi deve agire su un riscatto: gli argomenti (`eventId`, `rewardId`, `redemptionId`…) sono riscrivibili.
+   */
+  provenance(ctx: RunCtx): EventProvenance {
+    return resolveProvenance(ctx.idem.eventRef, ctx.idem.actor, (id) => this.bus.getEvent(id), eventActor);
   }
 
   /** Esegue un'azione "in linea" (Esegui azione con attesa): stessi argomenti, stessa esecuzione. */
@@ -1133,7 +1198,8 @@ export class AutomationEngine {
     const m = this.store.action(macroId) ?? this.store.actionByName(macroId);
     if (!m || m.kind !== 'macro') throw new Error(`Macro non trovata: ${macroId}`);
     if (!m.enabled) throw new Error(`Macro disattivata: ${m.name}`);
-    const args: Args = new Map();
+    // Argomenti isolati, ma stessa posizione nella catena: chiamare una macro non la fa ripartire da zero.
+    const args = runArgs({}, parent.idem.chain, parent.idem.chainRoot);
     for (const i of m.inputs ?? []) {
       if (inputs[i.name] !== undefined) args.set(i.name, inputs[i.name]);
       else if (i.default !== undefined) args.set(i.name, parent.sub(i.default));
@@ -1154,19 +1220,22 @@ export class AutomationEngine {
 
   /** Accoda un'altra azione (Esegui azione senza attesa), con protezione dalle catene infinite. */
   enqueueChained(parent: RunCtx, actionId: string): void {
-    const chain = Number(parent.args.get('__chain') ?? 0) + 1;
+    const chain = parent.idem.chain + 1;
     if (chain > MAX_CHAIN) throw new Error(`Catena di azioni troppo lunga (${MAX_CHAIN}): possibile ricorsione`);
     const a = this.store.action(actionId) ?? this.store.actionByName(actionId);
     if (!a) throw new Error(`Azione non trovata: ${actionId}`);
     if (a.kind === 'macro') throw new Error(`«${a.name}» è una macro: usa "Chiama macro"`);
     const args: Record<string, unknown> = {};
     for (const [k, v] of parent.args) args[k] = v;
-    args.__chain = chain;
+    args[CHAIN_ARG] = chain;
+    args[ROOT_ARG] = parent.idem.chainRoot;
     delete args[RUN_KEY_ARG];
     delete args[DECISIONS_ARG];
     // Un'azione accodata da un'esecuzione di uno spettatore resta sua (nessun passaggio a «amministrativa»).
     args[ACTOR_ARG] = encodeActor(parent.idem.actor);
-    if (typeof args.__root !== 'string' || !args.__root) args.__root = `run:${parent.runId}`;
+    // L'evento di avvio è quello fissato dal motore, non `eventId` (che il chiamante può aver riscritto); se non è verificabile, nemmeno qui.
+    delete args[EVENT_REF_ARG];
+    if (parent.idem.eventRef) args[EVENT_REF_ARG] = parent.idem.eventRef;
     this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
   }
@@ -1196,7 +1265,7 @@ export class AutomationEngine {
       clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
-      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null, eventId: null },
+      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null, eventId: null, eventRef: null, chain: 0, chainRoot: `run:${runId}` },
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),

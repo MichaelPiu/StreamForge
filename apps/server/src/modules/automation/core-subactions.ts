@@ -251,7 +251,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
         throw new Error('Dati JSON non validi');
       }
     }
-    const chain = Number(ctx.args.get('__chain') ?? 0) + 1;
+    const chain = ctx.idem.chain + 1;
     if (chain > 16) throw new Error('Catena di eventi personalizzati troppo lunga: possibile ricorsione');
     engine.publish({ platform: 'custom', type: 'custom', user: null, data: { ...data, name, __chain: chain, origin: ctx.action.name } });
   });
