@@ -89,7 +89,7 @@ describe('chat → comandi M2 → Community e Soundboard', () => {
 
   it('comandi predefiniti installati disattivati, una sola volta', async () => {
     const r = await call<{ installed: string[]; skipped: string[] }>(srv.base, s, 'POST', '/api/v1/community/commands/install');
-    expect(r.body.installed).toEqual(['!points', '!level', '!top', '!buy', '!join', '!vote', '!dice', '!roulette']);
+    expect(r.body.installed).toEqual(['!points', '!level', '!top', '!buy', '!inv', '!use', '!join', '!vote', '!dice', '!roulette']);
     expect((await call<{ installed: string[]; skipped: string[] }>(srv.base, s, 'POST', '/api/v1/community/commands/install')).body).toMatchObject({ installed: [], skipped: expect.arrayContaining(['!points']) });
     expect((await call<{ installed: string[] }>(srv.base, s, 'POST', '/api/v1/soundboard/commands/install')).body.installed).toEqual(['!sound', '!soundpack']);
     const cmds = (await call<CommandDef[]>(srv.base, s, 'GET', '/api/v1/automation/commands')).body;

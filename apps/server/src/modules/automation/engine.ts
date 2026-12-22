@@ -93,6 +93,12 @@ export interface RunCtx {
      * non possono modificarla: l'inventario la usa come `actingUser` (D-68).
      */
     actor: string | null;
+    /**
+     * Id dell'evento che ha avviato l'esecuzione, fissato prima del primo nodo da `rawArgs.eventId`: nessuna sotto-azione può
+     * riscriverlo (a differenza dell'argomento omonimo). Le sotto-azioni che devono fidarsi del testo originale di un comando
+     * rileggono l'evento dal bus (Step 4.5.7b).
+     */
+    eventId: string | null;
   };
 }
 
@@ -630,6 +636,20 @@ export class AutomationEngine {
     }
   }
 
+  /**
+   * Ripubblica un evento con la provenienza ORIGINALE salvata da un'operazione (Step 4.5.7b): catena, radice e autorità
+   * di chi l'aveva avviata, non quelle della run di replay (che con un requeue amministrativo ha la catena azzerata).
+   * Restano della run corrente solo `runId` e `actionId`. Fuori da un'esecuzione attiva è una `publish` normale.
+   * `actor` non valido → «non verificata»: una provenienza non verificabile non acquisisce mai più autorità.
+   */
+  publishAs(e: EventInput, prov: { chain: number; root: string; actor: string }): void {
+    const base = this.activeOrigin();
+    if (base?.source !== 'action' || !base.runId) return this.publish(e);
+    const origin: StreamForgeOrigin = { ...base, chain: Math.min(Math.max(0, Math.trunc(prov.chain)), MAX_CHAIN + 1), root: prov.root };
+    this.originActors.set(origin, validActor(prov.actor) ? prov.actor : ACTOR_UNVERIFIED);
+    this.publish(e, origin);
+  }
+
   /** Origine corrente, se appartiene a un'esecuzione ancora attiva (o non è di un'esecuzione). */
   activeOrigin(): StreamForgeOrigin | undefined {
     const o = currentOrigin();
@@ -760,6 +780,9 @@ export class AutomationEngine {
    */
   private identityOf(e: StreamEvent, origin: StreamForgeOrigin | null): string {
     if (origin?.source === 'action') return validActor(e.data?.__actor) ? (e.data!.__actor as string) : ACTOR_UNVERIFIED;
+    // `community_item_used` senza origine di un'esecuzione = consumo per conto dell'utente da parte di un operatore (API):
+    // né lo spettatore proprietario né l'operatore sono provati dall'evento. Conservativo: «non verificata», mai amministrativa (D-68).
+    if (e.platform === 'system' && e.type === 'community_item_used') return ACTOR_UNVERIFIED;
     const viewer = eventActor(e);
     if (viewer) return viewer;
     // Senza spettatore e senza origine: amministrativa solo se la provenienza è interna o autenticata (sistema, timer,
@@ -1012,6 +1035,7 @@ export class AutomationEngine {
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
     // Senza `__actor` (run storica) l'identità non si deduce dagli argomenti: solo l'avvio manuale, API o debugger è amministrativo.
     const src = debug ? 'debug:' : (this.store.run(runId, false)?.source ?? '');
+    ctx.idem.eventId = typeof rawArgs.eventId === 'string' && rawArgs.eventId !== '' ? rawArgs.eventId : null;
     ctx.idem.actor = ACTOR_ARG in rawArgs ? decodeActor(rawArgs[ACTOR_ARG]) : /^(manual|api|debug):/.test(src) ? null : ACTOR_UNVERIFIED;
     this.actors.set(runId, encodeActor(ctx.idem.actor));
     // Decisioni casuali ripetibili solo se un nuovo tentativo è possibile; mai nel debugger. Un nuovo
@@ -1062,6 +1086,8 @@ export class AutomationEngine {
     for (const [k, v] of args) if (k !== 'data' || typeof v !== 'object') plainArgs[k] = v;
     // L'identità dell'avvio resta nella riga (mai tra gli argomenti visibili): un requeue successivo la ritrova invece di scendere a «non verificata».
     plainArgs[ACTOR_ARG] = encodeActor(ctx.idem.actor);
+    // Anche l'id dell'evento di avvio resta quello fissato all'inizio: un requeue non eredita un valore riscritto da `core.set_argument`.
+    if (ctx.idem.eventId !== null) plainArgs.eventId = ctx.idem.eventId;
     this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
@@ -1170,7 +1196,7 @@ export class AutomationEngine {
       clock: parent?.clock ?? { paused: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
-      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null },
+      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null, eventId: null },
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),

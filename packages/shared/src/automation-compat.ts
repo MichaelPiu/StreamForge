@@ -171,8 +171,11 @@ function actionIssues(a: ActionDef, triggers: TriggerDef[], bundle: { actionIds:
 }
 
 /** Sub-action dell'inventario, nate nella 0.4.0 (Step 4.5.5): un file che le contiene richiede almeno la 0.4.0. */
-export const V040_INVENTORY_SUBACTIONS: readonly string[] = ['community.give_item', 'community.use_item', 'community.transfer_item', 'community.get_inventory', 'community.has_item'];
+export const V040_INVENTORY_SUBACTIONS: readonly string[] = ['community.give_item', 'community.use_item', 'community.transfer_item', 'community.get_inventory', 'community.has_item', 'community.chat_inv', 'community.chat_use'];
 const SUB_V040 = new Set(V040_INVENTORY_SUBACTIONS);
+/** Trigger introdotti dalla 0.4.0: la 0.3.0 non li conosce e rifiuterebbe il file intero. */
+export const V040_TRIGGERS: readonly string[] = ['community_item_used'];
+const TRIG_V040 = new Set(V040_TRIGGERS);
 
 type BundleLike = Pick<AutomationBundle, 'actions' | 'triggers' | 'commands'> & Partial<Pick<AutomationBundle, 'timers' | 'schedules'>>;
 
@@ -255,12 +258,12 @@ export function toV020Bundle(b: AutomationBundle, report = automationV020Report(
 
 /**
  * Versione minima di StreamForge che importa il file senza perdite, oppure `null` se la 0.2.0 lo importa
- * senza differenze (file `version: 1`). Le sub-action dell'inventario richiedono la 0.4.0; il resto di
+ * senza differenze (file `version: 1`). Le sub-action dell'inventario e il trigger `community_item_used` richiedono la 0.4.0; il resto di
  * ciò che la 0.2.0 non conosce richiede la 0.3.0. Un file con inventario non è mai dichiarato per la 0.3.0.
  */
 export function automationRequires(b: BundleLike): '0.3.0' | '0.4.0' | null {
   let inventory = false;
   for (const a of b.actions) walk(a.subActions, (n) => void (inventory ||= SUB_V040.has(n.type)));
-  if (inventory) return '0.4.0';
+  if (inventory || b.triggers.some((t) => TRIG_V040.has(t.type))) return '0.4.0';
   return automationV020Report(b).compatible ? null : '0.3.0';
 }

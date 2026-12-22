@@ -25,6 +25,7 @@ import {
 import type { EventInput } from '../../core/events/bus.ts';
 import { ulid } from '../../core/ids.ts';
 import { sameEffect, type PointsLedger } from '../automation/ledger.ts';
+import { OFFER_CODE_PATTERN, OfferStore, type OfferSnapshot } from './inventory-offers.ts';
 import { normalizeUser, type InventoryErrorCode, type InventoryService, type PurchaseResult } from './inventory-service.ts';
 import type { CommunityStore, Counter, ProfileRow } from './store.ts';
 
@@ -70,6 +71,22 @@ export interface BuyInput {
   idemKey?: string | null;
   platform?: string;
 }
+/** Offerta di un premio `items` presentata in chat: identifica il contenuto esatto e porta il codice di conferma. */
+export interface InventoryOffer {
+  itemId: string;
+  name: string;
+  cost: number;
+  currency: string;
+  grants: { itemId: string; name: string; quantity: number }[];
+  /** Codice casuale (16 caratteri base64url) da riscrivere nella conferma. */
+  code: string;
+  createdAt: number;
+  expiresAt: number;
+}
+export type ChatInventoryBuy =
+  | { kind: 'offer'; offer: InventoryOffer; changed: boolean }
+  | { kind: 'purchased'; result: BuyResult }
+  | { kind: 'rejected'; reason: 'invalid' | 'expired' | 'unavailable' };
 export interface BuyResult {
   ok: true;
   redemption: RedemptionDto;
@@ -201,6 +218,8 @@ export class CommunityService {
   private pending: EventInput[] = [];
   private depth = 0;
   private seenSincePrune = 0;
+  /** Offerte di acquisto dalla chat (modello A): solo in memoria, orologio del servizio. */
+  readonly offers = new OfferStore(() => this.p.now());
 
   constructor(store: CommunityStore, ports: CommunityPorts) {
     this.store = store;
@@ -602,6 +621,90 @@ export class CommunityService {
    */
   buyInventoryReward(o: BuyInput): BuyResult {
     return this.purchase(o, true);
+  }
+
+  /**
+   * Acquisto di un premio `items` dalla chat con conferma esplicita (Step 4.5.7b, D-67, modello A). Chiamato SOLO dalla
+   * sotto-azione `community.buy` quando la run è un comando di chat con l'identità autentica dello spettatore e con il
+   * testo autentico del comando (`input`).
+   * - `!buy <premio>`: presenta un'offerta con codice CASUALE (in memoria, 120 s, una per spettatore e premio): nessun
+   *   addebito, riscatto, consegna, scorta o riserva;
+   * - `!buy <premio> conferma <codice>`: stessa identità, stesso premio, offerta non scaduta e condizioni invariate →
+   *   `buyInventoryReward()` con la chiave idempotente esatta `invc:<codice>`. Un acquisto già completato con quel codice
+   *   restituisce l'esito originale anche dopo scadenza, riavvio o modifica del premio (dopo identità e blocco);
+   * - un codice sconosciuto, di un altro spettatore o premio, scaduto o non più disponibile è rifiutato senza effetti;
+   *   se le condizioni sono cambiate l'offerta è invalidata e se ne presenta una nuova.
+   * Un errore di dominio o `busy` non consuma l'offerta. Ritorna `null` se il testo non indica un premio `items`.
+   */
+  chatInventoryBuy(o: { user: string; displayName: string; item: string; input: string; roles?: string[]; present?: (offer: InventoryOffer, changed: boolean) => boolean }): ChatInventoryBuy | null {
+    // `item` è il premio come lo configura la sotto-azione (di norma `%rawInput%`); `input` è il testo autentico del comando.
+    const text = o.input.trim();
+    const confirm = new RegExp(`^(?:(.*\\S)\\p{White_Space}+)?conferma\\p{White_Space}+(${OFFER_CODE_PATTERN})$`, 'iu');
+    const find = (ref: string) => {
+      const r = ref.trim().toLowerCase();
+      return r ? this.store.items().find((i) => i.id.toLowerCase() === r || i.name.toLowerCase() === r) : undefined;
+    };
+    const ref = o.item.trim();
+    let item = find(ref);
+    if (!item) {
+      const m = confirm.exec(ref);
+      if (m?.[1]) item = find(m[1]);
+    }
+    const typed = confirm.exec(text);
+    const code: string | null = typed ? typed[2]! : null;
+    if (!item || item.fulfil.kind !== 'items') return null;
+    const inv = this.p.inventory;
+    if (!inv) throw new CommunityError(503, 'inventory_unavailable', 'Inventario non disponibile');
+    if (!normalizeUser(o.user)) throw new CommunityError(400, 'invalid_user', 'Serve l’identità completa piattaforma:login');
+    const [platform, login] = [o.user.split(':')[0]!, o.user.split(':').slice(1).join(':')];
+    if (this.p.blocked(platform, login)) throw new CommunityError(403, 'blocked', 'Utente bloccato');
+    const present = (changed: boolean): ChatInventoryBuy => {
+      if (!item.enabled) throw new CommunityError(404, 'not_found', 'Premio non trovato');
+      const roles = o.roles ?? [];
+      if (item.roles.length && !item.roles.some((r) => roles.includes(r)) && !roles.includes('broadcaster')) throw new CommunityError(403, 'permission', 'Premio riservato');
+      const snap = this.offerSnapshot(item, o.user);
+      const draft = this.offers.draft(snap);
+      if (o.present && !o.present(draft, changed)) throw new CommunityError(409, 'offer_too_long', 'Offerta troppo lunga per la chat: nessun addebito, nessuna conferma possibile');
+      return { kind: 'offer', offer: this.offers.add(draft), changed };
+    };
+    if (code === null) return present(false);
+    // Il premio scritto dallo spettatore deve essere quello configurato: nessuna conferma «per un altro premio».
+    const typedItem = typed![1] ? find(typed![1]) : undefined;
+    if (typedItem && typedItem.id !== item.id) return { kind: 'rejected', reason: 'invalid' };
+    // Acquisto già completato con questo codice: esito originale, senza rivalidare lo stato attuale (D-73: dopo identità e blocco).
+    const prior = this.store.redemptionByKey(`invc:${code}`);
+    if (prior) {
+      if (prior.user !== o.user || prior.itemId !== item.id) return { kind: 'rejected', reason: 'invalid' };
+      this.offers.remove(code);
+      const delivered = inv.deliveredFor(prior.id);
+      return { kind: 'purchased', result: { ok: true, redemption: prior, duplicate: true, ...(delivered.length ? { delivered } : {}) } };
+    }
+    const found = this.offers.lookup(code);
+    if (found.state === 'expired') return { kind: 'rejected', reason: 'expired' };
+    if (found.state === 'unknown') return { kind: 'rejected', reason: 'invalid' };
+    const offer = found.offer;
+    if (offer.user !== o.user || offer.itemId !== item.id) return { kind: 'rejected', reason: 'invalid' };
+    if (!item.enabled) {
+      this.offers.remove(code);
+      return { kind: 'rejected', reason: 'unavailable' };
+    }
+    if (this.offerSnapshot(item, o.user).conditions !== offer.conditions) {
+      this.offers.remove(code);
+      return present(true);
+    }
+    // L'offerta resta valida se l'acquisto fallisce (errore di dominio, `busy`): si consuma solo dopo il commit.
+    const result = this.buyInventoryReward({ user: o.user, displayName: o.displayName, item: item.id, roles: o.roles ?? [], input: text, idemKey: `invc:${code}` });
+    this.offers.remove(code);
+    return { kind: 'purchased', result };
+  }
+
+  /** Istantanea canonica dell'offerta attuale di un premio `items` per uno spettatore. */
+  private offerSnapshot(item: ShopItem, user: string): Omit<OfferSnapshot, 'code' | 'createdAt' | 'expiresAt'> {
+    const inv = this.p.inventory;
+    const grants = [...(item.fulfil.grants ?? [])].sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0));
+    const named = grants.map((g) => ({ itemId: g.itemId, name: inv?.availability(user, g.itemId)?.name ?? g.itemId, quantity: g.quantity }));
+    const conditions = JSON.stringify(['sf-inv-offer', 1, item.id, item.cost, named.map((g) => [g.itemId, g.name, g.quantity]), item.minLevel, item.perUserLimit, item.perUserWindow, item.cooldownSec, [...item.roles].sort(), item.stock]);
+    return { user, itemId: item.id, name: item.name, cost: item.cost, currency: this.settings().currencyName, grants: named, conditions };
   }
 
   /**

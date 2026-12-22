@@ -242,8 +242,26 @@ export interface PurchaseResult extends ResultBase {
   expiresAt: number;
   balance: number;
 }
+/**
+ * Provenienza Automation del consumo (Step 4.5.7b): chi lo ha avviato e in quale catena. Serve solo a ripubblicare
+ * `community_item_used` con la stessa autorità e le stesse protezioni anti-ciclo in caso di replay. Non fa parte del
+ * fingerprint, non è esposta dalle API né dagli argomenti Automation; assente nei risultati storici e negli usi HTTP.
+ */
+export interface UseProvenance {
+  chain: number;
+  root: string;
+  /** `@admin`, `piattaforma:login` oppure `system:unverified`. */
+  actor: string;
+}
+const cleanProv = (p: unknown): UseProvenance | undefined => {
+  if (!p || typeof p !== 'object') return undefined;
+  const { chain, root, actor } = p as Record<string, unknown>;
+  const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200 && !/[\p{Cc}]/u.test(v);
+  return Number.isInteger(chain) && (chain as number) >= 0 && (chain as number) <= 1000 && text(root) && text(actor) ? { chain: chain as number, root, actor } : undefined;
+};
 export interface UseResult extends ResultBase {
   kind: 'use';
+  prov?: UseProvenance;
   user: string;
   platform: string;
   login: string;
@@ -282,6 +300,8 @@ export interface UseInput {
   item: string;
   quantity: number;
   reason?: string;
+  /** Provenienza Automation (solo per `community.chat_use` e `community.use_item`). */
+  prov?: UseProvenance;
 }
 export interface RevokeInput {
   idemKey: string;
@@ -540,6 +560,7 @@ export class InventoryService {
     if (!key || !user || !item || !quantity || reason === undefined) return { ok: false, error: 'invalid' };
     const fingerprint = fingerprintOf({ op: 'use', ctx: ctx.kind, user: user.key, item: itemNameKey(item), quantity, reason: ctx.kind === 'admin' ? reason : undefined });
     const actor = actorOf(ctx);
+    const prov = cleanProv(i.prov);
     return this.mutate({
       kind: 'use',
       key,
@@ -553,7 +574,7 @@ export class InventoryService {
         const source = this.source(ctx);
         let result!: UseResult;
         this.store.record(
-          { id, idemKey: key, fingerprint, createdAt: now, kind: 'use', ref: ctx.kind === 'automation' ? ctx.runId : null, actor, reason: reason ?? '', result: () => (result = { v: 1, kind: 'use', opId: id, itemId: it.id, itemName: it.name, user: user.key, platform: user.platform, login: user.login, quantity, lots: taken, remaining: this.available(user.key, it.id, now), source, createdAt: now }) },
+          { id, idemKey: key, fingerprint, createdAt: now, kind: 'use', ref: ctx.kind === 'automation' ? ctx.runId : null, actor, reason: reason ?? '', result: () => (result = { v: 1, kind: 'use', opId: id, itemId: it.id, itemName: it.name, user: user.key, platform: user.platform, login: user.login, quantity, lots: taken, remaining: this.available(user.key, it.id, now), source, createdAt: now, ...(prov ? { prov } : {}) }) },
           taken.map((t): InventoryChange => ({ user: user.key, itemId: it.id, itemName: it.name, expiresAt: t.expiresAt, delta: -t.quantity })),
         );
         if (ctx.kind === 'admin') this.p.audit?.('community.inventory_use', user.key, { item: it.name, itemId: it.id, quantity, reason, opId: id }, actor);

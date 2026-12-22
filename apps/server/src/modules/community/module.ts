@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import { Type } from 'typebox';
 import {
   BADGE_METRICS,
@@ -30,12 +30,13 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
-import { ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../automation/engine.ts';
+import { ACTOR_ADMIN, ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../automation/engine.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
 import { InventoryExpirySweeper } from './inventory-expiry.ts';
-import { InventoryService, adminContext, automationContext, normalizeUser, type GrantResult, type HeldItem, type RevokeResult, type UseResult } from './inventory-service.ts';
+import { InventoryService, adminContext, automationContext, viewerContext, normalizeUser, type GrantResult, type HeldItem, type RevokeResult, type UseProvenance, type UseResult } from './inventory-service.ts';
 import { InventoryStore, InventoryStoreError } from './inventory-store.ts';
+import { chatUseError, confirmRejectReply, errorReply, inventoryReply, itemUsedEvent, offerReply, parseUseInput, safeAlias, useReply, ITEM_USED_EVENT } from './inventory-chat.ts';
 import { OP_KINDS, cleanAdjustBody, cleanItemBody, inventoryHttpError, storeHttpError } from './inventory-api.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, sameEffect, type LedgerQuery } from '../automation/ledger.ts';
 import { ifFlag, installCommands, node, reply } from '../automation/install.ts';
@@ -388,6 +389,34 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       });
       auto.register('community.buy', (c, p, node) => {
         const u = userOf(c, p.user);
+        // Premi `items` (D-67): solo da un comando di chat con l'identità autentica del mittente, con offerta e conferma
+        // esplicita del codice. Ogni altra chiamata (altre azioni, altro utente, prove) li rifiuta senza addebito.
+        const sender = chatSender(c);
+        if (sender && sender.key === u.key) {
+          try {
+            const o = service.chatInventoryBuy({ user: u.key, displayName: u.name, item: c.sub(p.item), input: sender.rawInput, roles: u.roles, present: (offer, changed) => offerReply(sender.login, offer, changed, sender.alias) !== null });
+            if (o) {
+              c.args.set('buyDuplicate', o.kind === 'purchased' && o.result.duplicate);
+              c.args.set('buyOk', o.kind === 'purchased');
+              if (o.kind === 'purchased') {
+                c.args.set('redemptionId', o.result.redemption.id);
+                c.args.set('itemName', o.result.redemption.itemName);
+                c.args.set('itemCost', o.result.redemption.cost);
+              } else if (o.kind === 'offer') {
+                c.args.set('buyError', (offerReply(sender.login, o.offer, o.changed, sender.alias) ?? '').slice(`@${sender.login} `.length));
+              } else {
+                c.args.set('buyError', confirmRejectReply(sender.login, o.reason, sender.alias).slice(`@${sender.login} `.length));
+              }
+              return;
+            }
+          } catch (e) {
+            if (!(e instanceof CommunityError)) throw e;
+            c.args.set('buyOk', false);
+            c.args.set('buyDuplicate', false);
+            c.args.set('buyError', e.message);
+            return;
+          }
+        }
         try {
           const r = service.buy({ user: u.key, displayName: u.name, item: c.sub(p.item), roles: u.roles, input: String(c.args.get('rawInput') ?? ''), idemKey: nodeKey(c, node, 'buy') });
           c.args.set('buyOk', true);
@@ -419,6 +448,98 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
         const t = c.sub(v ?? '').replace(/[\p{Cc}]/gu, ' ').trim();
         return (t || `Azione ${c.action.name}`).slice(0, 300);
       };
+      /**
+       * `community_item_used` (D-70): solo dopo un consumo effettivo, costruito dal risultato PERSISTITO (nome di allora,
+       * quantità, saldo residuo di allora). Si chiama dopo che `inventory.use()` è tornata: la sua transazione è già
+       * conclusa. Un nuovo tentativo ripubblica lo stesso evento (`sourceId = use:<opId>`) e il bus lo deduplica.
+       * Un errore di pubblicazione non cambia l'esito del consumo: resta una traccia di audit (nessun outbox).
+       */
+      /** Provenienza Automation da salvare con un consumo (catena, radice, autorità della run): mai dagli argomenti. */
+      const withProv = (c: RunCtx): { prov?: UseProvenance } => {
+        const o = auto.activeOrigin();
+        return o?.source === 'action' ? { prov: { chain: o.chain, root: o.root, actor: c.idem.actor ?? ACTOR_ADMIN } } : {};
+      };
+      const publishItemUsed = (r: UseResult): void => {
+        try {
+          const e = itemUsedEvent(r);
+          const o = auto.activeOrigin();
+          // Provenienza ORIGINALE salvata con l'operazione (anche in un replay: catena, radice e autorità di chi l'aveva avviata).
+          // Un risultato storico senza provenienza, ripubblicato da una run, non acquisisce autorità: «non verificata».
+          if (r.prov) auto.publishAs(e, r.prov);
+          else if (o?.source === 'action') auto.publishAs(e, { chain: o.chain, root: o.root, actor: ACTOR_UNVERIFIED });
+          else ports.publish(e);
+        } catch (err) {
+          try {
+            ports.audit('community.event_publish_failed', `use:${r.opId}`, { type: ITEM_USED_EVENT, error: err instanceof Error ? err.message : 'errore' }, 'system');
+          } catch {
+            // La traccia è best effort: il consumo è già registrato.
+          }
+        }
+      };
+      /**
+       * Mittente e testo AUTENTICI di un comando di chat (Step 4.5.7b). Gli argomenti `rawInput`, `sourceEventId`, `platform`,
+       * `userLogin` ed `eventType` sono riscrivibili da `core.set_argument`: non si usano. Si parte dall'id dell'evento di avvio
+       * fissato dal motore (`c.idem.eventId`, non riscrivibile) e si rilegge l'evento di comando dal bus: tipo `command`,
+       * testo originale, piattaforma e id del messaggio di chat. L'identità autorevole (`c.idem.actor`) deve essere uno
+       * spettatore `piattaforma:login` e coincidere con l'utente di quell'evento. Altrimenti `null` (run amministrative,
+       * non verificate, prove, eventi che non sono comandi).
+       */
+      const chatSender = (c: RunCtx): { key: string; login: string; eventId: string; rawInput: string; alias: string } | null => {
+        const actor = c.idem.actor;
+        const startId = c.idem.eventId;
+        if (typeof actor !== 'string' || actor === ACTOR_UNVERIFIED || startId === null) return null;
+        const ev = ctx.bus.getEvent(startId);
+        if (!ev || ev.platform !== 'system' || ev.type !== 'command') return null;
+        const sender = normalizeUser(actor);
+        if (!sender || !['twitch', 'youtube', 'kick'].includes(sender.platform)) return null;
+        const d = ev.data;
+        if (d.sourcePlatform !== sender.platform || (ev.user?.login ?? '').toLowerCase() !== sender.login) return null;
+        const eventId = d.sourceEventId;
+        if (typeof eventId !== 'string' || eventId === '') return null;
+        return { key: sender.key, login: sender.login, eventId, rawInput: ev.message ?? '', alias: safeAlias(d.alias) };
+      };
+      /** Rappresentazione deterministica (documentata) della chiave di `!use`: `invchat:` + SHA-256 esadecimale di piattaforma, id dell'evento di chat, azione, nodo e occorrenza. Mai troncata (72 caratteri). */
+      const chatUseKey = (c: RunCtx, node: SubActionNode, eventId: string, platform: string): string => {
+        const id = `${c.action.id}:${node.id}`;
+        const n = (c.idem.counts.get(id) ?? 0) + 1;
+        c.idem.counts.set(id, n);
+        return `invchat:${createHash('sha256').update(JSON.stringify([platform, eventId, c.action.id, node.id, n])).digest('hex')}`;
+      };
+      auto.register('community.chat_inv', (c) => {
+        c.args.set('chatReply', '');
+        const who = chatSender(c);
+        if (!who) return void c.args.set('chatReply', errorReply(String(c.args.get('userLogin') ?? ''), chatUseError('forbidden')));
+        const rows: { name: string; usable: number }[] = [];
+        let after: string | undefined;
+        for (let scanned = 0; scanned < 2000; ) {
+          const page = inventory.inventoryOf(who.key, { limit: 50, ...(after ? { after } : {}) });
+          if (!page) break;
+          for (const it of page.items) {
+            scanned++;
+            if (it.usable > 0) rows.push({ name: it.name, usable: it.usable });
+          }
+          if (!page.nextAfter) break;
+          after = page.nextAfter;
+        }
+        c.args.set('chatReply', inventoryReply(who.login, rows));
+      });
+      auto.register('community.chat_use', (c, _p, node) => {
+        c.args.set('chatUseOk', false);
+        c.args.set('chatUseDuplicate', false);
+        c.args.set('chatReply', '');
+        const who = chatSender(c);
+        if (!who) return void c.args.set('chatReply', errorReply(String(c.args.get('userLogin') ?? ''), chatUseError('forbidden')));
+        const parsed = parseUseInput(who.rawInput);
+        if (!parsed.ok) return void c.args.set('chatReply', errorReply(who.login, chatUseError(parsed.error)));
+        const platform = who.key.split(':')[0]!;
+        const idemKey = chatUseKey(c, node, who.eventId, platform);
+        const r = inventory.use(viewerContext(who.key), { idemKey, user: who.key, item: parsed.item, quantity: parsed.quantity, reason: 'Comando !use', ...withProv(c) });
+        if (!r.ok) return void c.args.set('chatReply', errorReply(who.login, chatUseError(r.error)));
+        c.args.set('chatUseOk', true);
+        c.args.set('chatUseDuplicate', r.duplicate);
+        c.args.set('chatReply', useReply(who.login, r.result.itemName, r.result.quantity, r.result.remaining));
+        publishItemUsed(r.result);
+      });
       auto.register('community.give_item', (c, p, node) => {
         c.args.set('itemOk', false);
         c.args.set('itemDuplicate', false);
@@ -444,11 +565,14 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
         c.args.set('itemQuantity', 0);
         const key = nodeKey(c, node, 'invuse');
         const u = userOf(c, p.user);
-        const r = inventory.use(invCtx(c), { idemKey: key, user: u.key, item: c.sub(p.item), quantity: invNum(c, p.quantity, 1), reason: invReason(c, '') });
+        const r = inventory.use(invCtx(c), { idemKey: key, user: u.key, item: c.sub(p.item), quantity: invNum(c, p.quantity, 1), reason: invReason(c, ''), ...withProv(c) });
         c.args.set('useOk', r.ok);
         c.args.set('useDuplicate', r.ok && r.duplicate);
         c.args.set('useError', r.ok ? '' : r.error);
-        if (r.ok) c.args.set('itemQuantity', r.result.quantity);
+        if (r.ok) {
+          c.args.set('itemQuantity', r.result.quantity);
+          publishItemUsed(r.result);
+        }
       });
       auto.register('community.transfer_item', (c, p, node) => {
         c.args.set('itemTransferOk', false);
@@ -665,6 +789,8 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           createdAt: x.createdAt,
         };
         if (!r.duplicate) ports.notify('profile', user);
+        // Consumo per conto dell'utente (D-69/D-70): l'evento esce solo dopo il commit; un nuovo tentativo ripubblica lo stesso evento (dedup del bus).
+        if (x.kind === 'use') publishItemUsed(x);
         return { ok: true, duplicate: r.duplicate, result };
       });
       // Cronologia dei movimenti, dal più recente, a cursore `seq` (stabile: le nuove righe non spostano le pagine).
@@ -834,6 +960,8 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           { name: 'level', alias: '!level', description: 'Livello e XP mancanti', nodes: [prof, reply('@%user% livello %profileLevel%: mancano %profileXpToNext% XP al prossimo %profileBadges%')] },
           { name: 'top', alias: '!top', description: 'Classifica dei punti', globalCooldownSec: 30, nodes: [node('community.leaderboard', { by: 'points', limit: 5, into: 'top' }), reply('🏆 %topText%')] },
           { name: 'buy', alias: '!buy', description: 'Riscatta un premio: !buy <nome>', nodes: [node('community.buy', { user: '%userLogin%', item: '%rawInput%' }), ifFlag('buyOk', [reply('@%user% ha riscattato «%itemName%» (%itemCost%)')], [reply('@%user% %buyError%')])] },
+          { name: 'inv', alias: '!inv', description: 'Il tuo inventario', nodes: [node('community.chat_inv', {}), reply('%chatReply%')] },
+          { name: 'use', alias: '!use', description: 'Usa un oggetto: !use <nome> [quantità]', userCooldownSec: 5, nodes: [node('community.chat_use', {}), reply('%chatReply%')] },
           { name: 'join', alias: '!join', description: 'Partecipa al giveaway aperto', userCooldownSec: 5, nodes: [node('community.giveaway_enter', { user: '%userLogin%' }), ifFlag('giveawayOk', [], [reply('@%user% %giveawayError%')])] },
           { name: 'vote', alias: '!vote', description: 'Vota nel sondaggio aperto: !vote <numero>', userCooldownSec: 2, nodes: [node('community.poll_vote', { user: '%userLogin%', option: '%input0%' }), ifFlag('voteOk', [], [reply('@%user% %voteError%')])] },
           { name: 'dice', alias: '!dice', description: 'Dadi con punti virtuali: !dice <puntata> <1-6>', nodes: [node('community.game', { user: '%userLogin%', game: 'dice', bet: '%input0%', choice: '%input1%' }), ifFlag('gameOk', [ifFlag('gameWin', [reply('🎲 @%user% esce %gameOutcome%: vinci %gamePayout% (saldo %points%)')], [reply('🎲 @%user% esce %gameOutcome%: niente da fare (saldo %points%)')])], [reply('@%user% %gameError%')])] },

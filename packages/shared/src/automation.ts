@@ -281,6 +281,7 @@ export const TRIGGER_CATALOG: TriggerDescriptor[] = [
   { type: 'community_badge', category: 'Community', label: 'Badge ottenuto', match: { platform: 'system', type: 'community_badge' }, params: [{ key: 'badgeId', label: 'Id badge (vuoto = qualsiasi)', kind: 'text' }], source: 'core' },
   { type: 'community_quest_completed', category: 'Community', label: 'Quest completata', match: { platform: 'system', type: 'community_quest_completed' }, params: [{ key: 'questId', label: 'Id quest (vuoto = qualsiasi)', kind: 'text' }], source: 'core' },
   { type: 'community_redemption', category: 'Community', label: 'Premio dello shop riscattato', match: { platform: 'system', type: 'community_redemption' }, params: [{ key: 'itemId', label: 'Id premio (vuoto = qualsiasi)', kind: 'text' }], source: 'core' },
+  { type: 'community_item_used', category: 'Community', label: 'Oggetto dell’inventario usato', match: { platform: 'system', type: 'community_item_used' }, params: [{ key: 'itemId', label: 'Id oggetto (vuoto = qualsiasi)', kind: 'text' }], source: 'core' },
   { type: 'community_giveaway_winner', category: 'Community', label: 'Vincitore del giveaway estratto', match: { platform: 'system', type: 'community_giveaway_winner' }, params: [], source: 'core' },
   { type: 'community_poll_closed', category: 'Community', label: 'Sondaggio chiuso', match: { platform: 'system', type: 'community_poll_closed' }, params: [], source: 'core' },
   { type: 'soundboard_played', category: 'Soundboard', label: 'Suono della soundboard riprodotto', match: { platform: 'system', type: 'soundboard_played' }, params: [{ key: 'soundId', label: 'Suono', kind: 'sound' }], source: 'core' },
@@ -422,6 +423,9 @@ export const SUBACTION_CATALOG: SubActionDescriptor[] = [
   { type: 'community.transfer_item', category: 'Community', label: 'Trasferisci oggetto tra utenti', requires: 'community', params: [{ key: 'from', label: 'Da (login)', kind: 'text', default: '%userLogin%' }, { key: 'to', label: 'A (login)', kind: 'text', required: true }, { key: 'item', label: 'Oggetto (nome o id)', kind: 'text', required: true }, { key: 'quantity', label: 'Quantità (1–100)', kind: 'text', default: '1' }] },
   { type: 'community.get_inventory', category: 'Community', label: 'Leggi inventario', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'into', label: 'Prefisso argomenti', kind: 'text', default: 'inventory' }, { key: 'limit', label: 'Quanti (1–25)', kind: 'number', default: 10 }] },
   { type: 'community.has_item', category: 'Community', label: 'Controlla possesso di un oggetto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'item', label: 'Oggetto (nome o id)', kind: 'text', required: true }, { key: 'quantity', label: 'Quantità', kind: 'text', default: '1' }] },
+  // Comandi di chat dell'inventario (Step 4.5.7): usano l'identità autentica del mittente, mai un parametro. Argomenti: chatReply (testo ≤200 caratteri); chat_use → chatUseOk/chatUseDuplicate.
+  { type: 'community.chat_inv', category: 'Community', label: 'Comando !inv: inventario del mittente', requires: 'community', params: [] },
+  { type: 'community.chat_use', category: 'Community', label: 'Comando !use: consuma un oggetto del mittente', requires: 'community', params: [] },
   { type: 'community.giveaway_enter', category: 'Community', label: 'Partecipa al giveaway aperto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }] },
   { type: 'community.poll_vote', category: 'Community', label: 'Vota nel sondaggio aperto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'option', label: 'Opzione (numero)', kind: 'text', default: '%input0%' }] },
   { type: 'community.game', category: 'Community', label: 'Gioco con punti virtuali (dadi, roulette)', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'game', label: 'Gioco', kind: 'select', options: [{ value: 'dice', label: 'Dadi' }, { value: 'roulette', label: 'Roulette' }], default: 'dice' }, { key: 'bet', label: 'Puntata', kind: 'text', default: '%input0%' }, { key: 'choice', label: 'Scelta', kind: 'text', default: '%input1%' }] },
@@ -537,7 +541,7 @@ export function subActionDescriptor(type: string): SubActionDescriptor | undefin
 const EFFECT_NONE = new Set([
   'logic.if', 'logic.while', 'logic.repeat', 'logic.group', 'logic.switch', 'logic.case', 'logic.try', 'logic.break', 'logic.loop_break', 'logic.loop_continue',
   'core.delay', 'core.fail', 'core.set_argument', 'core.random_number', 'core.random_choice', 'core.global_get', 'core.user_var_get', 'core.call_macro',
-  'queue.pending_count', 'counter.get', 'quote.get', 'quote.count', 'points.get', 'points.leaderboard', 'community.get_profile', 'community.leaderboard', 'community.get_inventory', 'community.has_item', 'creator.goal_get', 'creator.top_supporters', 'file.read_lines', 'file.exists', 'core.log', 'core.comment',
+  'queue.pending_count', 'counter.get', 'quote.get', 'quote.count', 'points.get', 'points.leaderboard', 'community.get_profile', 'community.leaderboard', 'community.get_inventory', 'community.has_item', 'community.chat_inv', 'creator.goal_get', 'creator.top_supporters', 'file.read_lines', 'file.exists', 'core.log', 'core.comment',
 ]);
 const EFFECT_STATE = new Set([
   'core.global_set', 'core.global_delete', 'core.user_var_set', 'core.clear_temp_globals',
@@ -545,7 +549,7 @@ const EFFECT_STATE = new Set([
   'queue.pause', 'queue.blocking', 'queue.clear', 'counter.update', 'quote.add', 'quote.delete', 'group.add_user', 'group.remove_user', 'group.clear',
   'points.add', 'points.transfer', 'points.award_active', 'file.write',
   'moderation.set_trust', 'moderation.permit_link', 'moderation.reset_strikes',
-  'community.add_points', 'community.add_xp', 'community.buy', 'community.give_item', 'community.use_item', 'community.transfer_item', 'community.giveaway_enter', 'community.poll_vote', 'community.game',
+  'community.add_points', 'community.add_xp', 'community.buy', 'community.give_item', 'community.use_item', 'community.chat_use', 'community.transfer_item', 'community.giveaway_enter', 'community.poll_vote', 'community.game',
   'soundboard.kill', 'soundboard.mute_user',
   'creator.goal_adjust', 'creator.goal_reset', 'creator.now_playing_set', 'creator.now_playing_clear',
 ]);
