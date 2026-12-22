@@ -11,6 +11,7 @@ import {
 } from '@streamforge/shared';
 import type { Database } from '../../core/db/database.ts';
 import type { Migration } from '../../core/db/migrate.ts';
+import { CHANNEL_REWARDS_MIGRATION } from './channel-rewards-store.ts';
 import { INVENTORY_MIGRATION } from './inventory-store.ts';
 
 /** Schema del modulo Community (M4). Solo aggiunte: nessuna tabella esistente cambia. */
@@ -160,6 +161,8 @@ export const COMMUNITY_MIGRATIONS: Migration[] = [
   },
   // Step 4.5.2: inventario (D-64). Solo tabelle nuove, lette e scritte da inventory-store.ts.
   INVENTORY_MIGRATION,
+  // Step 4.6.1: Channel Points (D-82). Solo tabelle nuove, lette e scritte da channel-rewards-store.ts.
+  CHANNEL_REWARDS_MIGRATION,
 ];
 
 export interface LiveRow {

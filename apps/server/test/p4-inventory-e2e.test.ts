@@ -210,7 +210,7 @@ describe('percorso completo: catalogo → premio → offerta → acquisto → co
 describe('aggiornamento da uno schema 0.3.0 (fixture rappresentativa, non un’installazione reale)', () => {
   // Migrazioni aggiunte dalla 0.4.0. Le 18 restanti sono quelle della 0.3.0: l'impronta di id e checksum è stata
   // letta da un database creato dal codice del tag v0.3.0.
-  const NEW = ['automation/0006_ledger_history_index', 'bridge/0001_desktop_bridge', 'community/0002_presence', 'community/0003_inventory', 'extapi/0002_key_revocation'];
+  const NEW = ['automation/0006_ledger_history_index', 'bridge/0001_desktop_bridge', 'community/0002_presence', 'community/0003_inventory', 'community/0004_channel_rewards', 'extapi/0002_key_revocation'];
   const V030_FINGERPRINT = 'a000e147991c832249a30c5fdef85bb12d5aa05315ce05b946fafce01c571aea';
   const V030 = [
     ...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...MODULE_REGISTRY_MIGRATIONS, ...AUTH_MIGRATIONS, ...INTEGRATION_MIGRATIONS, ...OVERLAY_MIGRATIONS, ...STUDIO_MIGRATIONS,

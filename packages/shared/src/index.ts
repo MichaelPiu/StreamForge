@@ -14,6 +14,7 @@ export * from './effects.ts';
 export * from './modules.ts';
 export * from './moderation.ts';
 export * from './community.ts';
+export * from './channel-rewards.ts';
 export * from './soundboard.ts';
 export * from './creator.ts';
 export * from './bridge.ts';

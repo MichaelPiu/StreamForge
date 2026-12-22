@@ -31,10 +31,14 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
 import { ulid } from '../../core/ids.ts';
+import type { TwitchConnector } from '../../integrations/twitch/connector.ts';
 import type { AutomationModule } from '../automation/module.ts';
 import { ACTOR_ADMIN, ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../automation/engine.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
+import { registerChannelRewardRoutes } from './channel-rewards-api.ts';
+import { ChannelRewardsStore } from './channel-rewards-store.ts';
+import { ChannelRewardsService, type TwitchReward } from './channel-rewards.ts';
 import { InventoryExpirySweeper } from './inventory-expiry.ts';
 import { InventoryService, adminContext, automationContext, viewerContext, normalizeUser, type GrantResult, type HeldItem, type RevokeResult, type UseProvenance, type UseResult } from './inventory-service.ts';
 import { InventoryStore, InventoryStoreError } from './inventory-store.ts';
@@ -285,6 +289,14 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
   ports.inventory = inventory;
   const service = new CommunityService(store, ports);
   const inventorySweeper = new InventoryExpirySweeper(inventory, { report: (r) => ctx.log.warn({ state: r.state, reason: r.reason, orphans: r.orphans, blocks: r.blocks }, 'Pulizia delle scadenze dell\'inventario interrotta: nessuna riparazione automatica') });
+  // Collegamenti dei Channel Points (Step 4.6.1): solo configurazione, nessuna consegna e nessuna attivazione.
+  const channelRewards = new ChannelRewardsService(new ChannelRewardsStore(ctx.db), deps.automation.store, inventory, {
+    now: ports.now,
+    // Solo l'id dell'account, che non è un segreto: i token restano nel connettore.
+    broadcasterId: () => (ctx.integrations.get('twitch') as TwitchConnector | null)?.config().userId || null,
+    rewards: async () => (await ctx.integrations.invoke('twitch', 'twitch.rewards', {})) as TwitchReward[],
+    warn: (e) => ctx.log.warn({ err: e }, 'Channel Points: ricompense di Twitch non leggibili'),
+  });
   const OWNER = 'community';
 
   const who = (req: FastifyRequest) => req.session!.user.username;
@@ -708,6 +720,8 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           throw e;
         }
       }, (id) => store.deleteItem(id), COMMUNITY_LIMITS.maxItems, 'premi');
+
+      registerChannelRewardRoutes({ app, guards, service: channelRewards, audit });
 
       // --- Inventario (Step 4.5.6, D-66, D-69, D-73) -------------------------------------------------
       // Il permesso di ogni rotta lo decide core/permissions.ts (prefisso + metodo): lettura = community:read,
