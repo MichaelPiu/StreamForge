@@ -6,6 +6,7 @@ import type { StreamEvent } from '@streamforge/shared';
 import { Database } from '../src/core/db/database.ts';
 import { mapNotification, type TwitchConnector } from '../src/integrations/twitch/connector.ts';
 import type { EventProvenance } from '../src/modules/automation/provenance.ts';
+import { cleanNodes } from '../src/modules/automation/validate.ts';
 import { redemptionTarget } from '../src/modules/integrations/module.ts';
 import { ChannelRewardsStore } from '../src/modules/community/channel-rewards-store.ts';
 import { InventoryStore } from '../src/modules/community/inventory-store.ts';
@@ -31,6 +32,8 @@ const tw = {
   validations: 0,
   refreshes: 0,
   patches: [] as Patch[],
+  /** Ogni richiesta HTTP ricevuta, di qualunque tipo. */
+  requests: [] as string[],
   /** Token usati, nell'ordine, per le verifiche e per gli aggiornamenti. */
   validated: [] as string[],
   used: [] as string[],
@@ -55,6 +58,7 @@ async function startTwitch(): Promise<void> {
       for await (const c of req) chunks.push(c as Buffer);
       const raw = Buffer.concat(chunks).toString();
       const url = new URL(req.url!, 'http://x');
+      tw.requests.push(url.pathname);
       const json = (code: number, o: unknown) => {
         res.writeHead(code, { 'content-type': 'application/json' });
         res.end(JSON.stringify(o));
@@ -199,7 +203,7 @@ beforeEach(async () => {
   Object.assign(tw, { onValidate: null, onUsers: null, onRefresh: null, validateReply: null, patchReply: null, scopes: ['channel:manage:redemptions'] });
   if (connector().config().userId !== '1001') await connect('1001');
   await online();
-  Object.assign(tw, { patches: [], validated: [], used: [], validations: 0, refreshes: 0 });
+  Object.assign(tw, { patches: [], requests: [], validated: [], used: [], validations: 0, refreshes: 0 });
 });
 
 describe('Riscatto autentico: identificativi dell’evento, mai degli argomenti', () => {
@@ -672,14 +676,188 @@ describe('Operazioni amministrative dirette (D-91)', () => {
   });
 });
 
-describe('Compatibilità', () => {
-  it('parametro status: solo CANCELED annulla; omesso e valori non validi valgono FULFILLED, come dalla 0.2.0', async () => {
-    const a = await action([node('twitch.redemption_status'), complete('FULFILLED'), complete('CANCELED'), complete('canceled'), complete('%stato%'), complete('')], REDEEM);
-    redeem();
+describe('Parametro status', () => {
+  const withStatus = (status?: unknown) => node('twitch.redemption_status', status === undefined ? {} : { status });
+  const INVALID: unknown[] = ['canceled', 'fulfilled', 'Canceled', 'CANCELLED', 'UNFULFILLED', '', ' ', ' CANCELED', 'CANCELED ', 'FULFILLED\n', '%stato%', 'null', null, 0, 1, true, false];
+  const session = () => [connector().config(), srv.sf.modules.integrations.config.secret('twitch', 'access'), srv.sf.modules.integrations.config.secret('twitch', 'refresh')];
+  const trace = async (run: string) => (await api<{ trace: { type: string; outcome: string; error?: string }[] }>('GET', `/api/v1/automation/runs/${run}`)).body.trace;
+
+  it('omesso o FULFILLED completa, CANCELED annulla', async () => {
+    const a = await action([withStatus(), withStatus('FULFILLED'), withStatus('CANCELED')], REDEEM);
+    const e = redeem();
     expect((await settled(a))[0]!.status).toBe('done');
-    expect(tw.patches.map((p) => p.status)).toEqual(['FULFILLED', 'FULFILLED', 'CANCELED', 'FULFILLED', 'FULFILLED', 'FULFILLED']);
+    expect(tw.patches).toEqual([sent(e), sent(e), sent(e, 'CANCELED')]);
   });
 
+  it.each(INVALID.map((v) => [JSON.stringify(v), v]))('%s: errore con riscatto autentico, nessuna richiesta a Twitch, collegamento invariato', async (text, value) => {
+    const before = session();
+    const a = await action([withStatus(value)], REDEEM);
+    redeem();
+    const [r] = await settled(a);
+    expect(r).toMatchObject({ status: 'failed', error: expect.stringContaining(`stato non valido ${text}.`) });
+    expect(await trace(r!.id)).toEqual([expect.objectContaining({ type: 'twitch.redemption_status', outcome: 'error', error: expect.stringContaining('FULFILLED (completa) o CANCELED (annulla') })]);
+    expect(tw.requests).toEqual([]);
+    expect(session()).toEqual(before);
+  });
+
+  it('variabili: non si sostituiscono in questo parametro, neanche se valgono uno stato valido', async () => {
+    for (const value of ['FULFILLED', 'CANCELED', 'altro']) {
+      const a = await action([set('stato', value), withStatus('%stato%')], REDEEM);
+      redeem();
+      expect((await settled(a))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('stato non valido "%stato%"') });
+      db().run('UPDATE automation_actions SET enabled = 0');
+    }
+    expect(tw.requests).toEqual([]);
+    // per scegliere lo stato durante l'esecuzione si usa una condizione, come fanno Effects e Soundboard
+    const branch = await action([set('stato', 'no'), node('logic.if', { left: '%stato%', op: 'eq', right: 'ok' }, { children: [complete()], elseChildren: [complete('CANCELED')] })], REDEEM);
+    const e = redeem();
+    expect((await settled(branch))[0]!.status).toBe('done');
+    expect(tw.patches).toEqual([sent(e, 'CANCELED')]);
+  });
+
+  const COMPOSITE: unknown[] = [{}, { value: 'CANCELED' }, [], ['CANCELED']];
+  const REFUSED = { status: 400, body: { message: expect.stringContaining('Stato non valido in «Completa/rimborsa riscatto»') } };
+  /** Contenuto di tutte le tabelle che un salvataggio o un import può toccare. */
+  const tables = () => ['automation_actions', 'automation_triggers', 'automation_action_versions', 'automation_queues', 'automation_commands', 'automation_timers', 'automation_schedules', 'automation_action_drafts', 'automation_templates'].map((t) => db().all(`SELECT * FROM ${t} ORDER BY rowid`));
+  /** Definizione come la può contenere un database storico, senza passare dalla validazione. */
+  const historical = (id: string, value: unknown) => {
+    const def = JSON.parse(db().get<{ def: string }>('SELECT def FROM automation_actions WHERE id = ?', [id])!.def) as { subActions: { params: Record<string, unknown> }[] };
+    def.subActions[0]!.params.status = value;
+    db().run('UPDATE automation_actions SET def = ? WHERE id = ?', [JSON.stringify(def), id]);
+  };
+  /** Il nodo da solo e in ogni posizione annidata. */
+  const places = (n: unknown): unknown[][] => [
+    [n],
+    [node('logic.if', { left: 'a', op: 'eq', right: 'a' }, { children: [n] })],
+    [node('logic.if', { left: 'a', op: 'eq', right: 'a' }, { children: [], elseChildren: [node('logic.while', { left: 'a', op: 'eq', right: 'b' }, { children: [n] })] })],
+  ];
+
+  it('oggetti e liste, vuoti o no: creazione e modifica rifiutate a ogni livello, anche nelle macro; nulla viene scritto', async () => {
+    const existing = await action([complete('CANCELED')], REDEEM);
+    const before = tables();
+    for (const value of COMPOSITE) {
+      for (const subActions of places(withStatus(value))) {
+        for (const kind of [undefined, 'macro']) {
+          const body = { name: 'non valida', queueId: 'default', kind, subActions: [complete(), ...subActions], triggers: [] };
+          expect(await api('POST', '/api/v1/automation/actions', body), JSON.stringify(value)).toMatchObject(REFUSED);
+          expect(await api('PUT', `/api/v1/automation/actions/${existing}`, body), JSON.stringify(value)).toMatchObject(REFUSED);
+        }
+      }
+    }
+    expect(tables()).toEqual(before);
+    const e = redeem();
+    expect((await settled(existing))[0]!.status).toBe('done');
+    expect(tw.patches).toEqual([sent(e, 'CANCELED')]);
+  });
+
+  it('import, copia e unione: un solo nodo non valido annulla tutto il file, comprese le parti valide', async () => {
+    const existing = await action([complete('CANCELED')]);
+    const before = tables();
+    const good = { id: existing, name: 'sovrascritta', queueId: 'nuova-coda', subActions: [complete()] };
+    for (const mode of ['copy', 'merge']) {
+      for (const [i, subActions] of COMPOSITE.flatMap((v) => places(withStatus(v))).entries()) {
+        const bundle = { format: 'streamforge.automation', version: 1, queues: [{ id: 'nuova-coda', name: 'Nuova' }], commands: [{ id: 'cmd-x', name: 'x', aliases: ['!x'] }], actions: [good, { id: `bad-${i}`, name: 'non valida', subActions }] };
+        expect(await api('POST', '/api/v1/automation/import', { bundle, mode }), mode).toMatchObject(REFUSED);
+      }
+    }
+    expect(tables()).toEqual(before);
+  });
+
+  it('configurazioni storiche: in esecuzione danno errore senza contattare Twitch; duplicare, ripristinare e applicare un template non le ripuliscono in silenzio', async () => {
+    for (const value of COMPOSITE) {
+      const a = await action([withStatus('CANCELED')], REDEEM);
+      historical(a, value);
+      redeem();
+      expect((await settled(a))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining(`stato non valido ${JSON.stringify(value)}`) });
+      const template = await api<{ id: string }>('POST', '/api/v1/automation/templates', { name: 'storico', actionIds: [a] });
+      expect(template.status, JSON.stringify(template.body)).toBeLessThan(300);
+      const n = db().get<{ n: number }>('SELECT MAX(n) AS n FROM automation_action_versions WHERE action_id = ?', [a])!.n;
+      const v = JSON.parse(db().get<{ def: string }>('SELECT def FROM automation_action_versions WHERE action_id = ? AND n = ?', [a, n])!.def) as { subActions: { params: Record<string, unknown> }[] };
+      v.subActions[0]!.params.status = value;
+      db().run('UPDATE automation_action_versions SET def = ? WHERE action_id = ? AND n = ?', [JSON.stringify(v), a, n]);
+      const before = tables();
+      for (const path of [`actions/${a}/duplicate`, `actions/${a}/versions/${n}/restore`, `templates/${template.body.id}/apply`]) expect(await api('POST', `/api/v1/automation/${path}`), path).toMatchObject(REFUSED);
+      expect(tables()).toEqual(before);
+      // si corregge salvando un valore valido
+      expect((await api('PUT', `/api/v1/automation/actions/${a}`, { name: 'corretta', queueId: 'default', subActions: [complete('CANCELED')] })).status).toBe(200);
+      db().run('UPDATE automation_actions SET enabled = 0');
+    }
+    expect(tw.requests).toEqual([]);
+  });
+
+  it('pulizia dei parametri: per questa sotto-azione nessuno stato scritto diventa «omesso»; per le altre non cambia nulla', () => {
+    const type = 'twitch.redemption_status';
+    const clean = (t: string, params: unknown) => cleanNodes([{ id: 'n', type: t, params }])[0]!.params;
+    for (const value of [...COMPOSITE, Infinity, NaN]) expect(() => clean(type, { status: value })).toThrow('Stato non valido');
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`p${i}`, i]));
+    expect(() => clean(type, { ...many, status: 'CANCELED' })).toThrow('Stato non valido');
+    // omesso, e valori semplici anche errati: come prima, li giudica la sotto-azione quando parte
+    for (const params of [{}, undefined, null, 'x', { altro: {} }]) expect(clean(type, params)).toEqual({});
+    for (const value of ['FULFILLED', 'CANCELED', ...INVALID]) expect(clean(type, { status: value })).toEqual({ status: value });
+    for (const t of ['twitch.reward_state', 'core.log', 'chat.send']) expect(clean(t, { status: { a: 1 }, lista: [1], infinito: Infinity, testo: 'x', n: 1, vero: true, nullo: null }), t).toEqual({ testo: 'x', n: 1, vero: true, nullo: null });
+  });
+
+  it('connettore chiamato direttamente: solo i due valori esatti; ogni altro, anche mancante, è un errore prima di ogni richiesta', async () => {
+    const direct = (params: Record<string, unknown>) => connector().invoke('twitch.redemption_status', { broadcasterId: '1001', rewardId: 'r', redemptionId: 'x', ...params });
+    const before = session();
+    for (const status of [undefined, ...INVALID, ...COMPOSITE]) await expect(direct({ status }), JSON.stringify(status)).rejects.toThrow('Stato del riscatto non valido');
+    await expect(direct({})).rejects.toThrow('Stato del riscatto non valido');
+    expect(tw.requests).toEqual([]);
+    expect(session()).toEqual(before);
+    for (const status of ['FULFILLED', 'CANCELED']) await direct({ status });
+    expect(tw.patches.map((p) => p.status)).toEqual(['FULFILLED', 'CANCELED']);
+  });
+
+  it('uno stato valido non dà autorità; uno non valido fallisce anche in un avvio amministrativo', async () => {
+    const a = await action([withStatus('CANCELED')], event('event.follow'));
+    bus().publish({ platform: 'twitch', type: 'follow', data: { rewardId: 'rw-1', redemptionId: 'red-1', status: 'CANCELED' } });
+    expect((await settled(a))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('non è partita da un riscatto né da un amministratore') });
+    const m = await action([withStatus('canceled')]);
+    await manual(m, { rewardId: 'rw-1', redemptionId: 'red-1', status: 'CANCELED' });
+    expect((await settled(m))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('stato non valido "canceled"') });
+    expect(tw.requests).toEqual([]);
+  });
+
+  it('nodi falliti come sempre: tentativi, Riesegui, azione figlia, macro, «continua» e debugger', async () => {
+    const ids = { rewardId: 'rw-1', redemptionId: 'red-1' };
+    const retried = await action([withStatus('canceled')], { ...REDEEM, maxAttempts: 2 });
+    redeem();
+    const failed = await settled(retried, 2);
+    expect((await api('POST', `/api/v1/automation/runs/${failed[1]!.id}/requeue`)).status).toBe(200);
+    // Riesegui parte con gli stessi tentativi dell'azione
+    expect((await settled(retried, 4)).every((r) => r.status === 'failed' && r.error!.includes('stato non valido'))).toBe(true);
+    const child = await action([withStatus('canceled')]);
+    const macro = await action([withStatus('canceled')], { kind: 'macro' });
+    for (const n of [node('core.run_action', { actionId: child, wait: true }), node('core.call_macro', { macroId: macro })]) {
+      const parent = await action([n]);
+      await manual(parent, ids);
+      expect((await settled(parent))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('stato non valido') });
+    }
+    const debug = await action([withStatus('canceled')]);
+    for (const [i, [simulate, status]] of ([[true, 'done'], [false, 'failed']] as const).entries()) {
+      expect((await api('POST', `/api/v1/automation/actions/${debug}/debug`, { args: ids, simulate })).status).toBeLessThan(300);
+      expect((await settled(debug, i + 1))[i]!.status, String(simulate)).toBe(status);
+    }
+    expect(tw.requests).toEqual([]);
+    const go = await action([withStatus('canceled'), withStatus('CANCELED')], { onError: 'continue' });
+    await manual(go, ids);
+    const [r] = await settled(go);
+    expect((await trace(r!.id)).map((t) => t.outcome)).toEqual(['error', 'ok']);
+    expect(tw.patches.map((p) => p.status)).toEqual(['CANCELED']);
+  });
+
+  it('export e import conservano omesso, valido e non valido: nessuna correzione automatica', async () => {
+    const a = await action([withStatus(), withStatus('CANCELED'), withStatus('canceled'), withStatus(null)]);
+    const out = await api<{ actions: unknown[] }>('POST', '/api/v1/automation/export', { actionIds: [a] });
+    expect(out.status, JSON.stringify(out.body)).toBe(200);
+    const res = await api('POST', '/api/v1/automation/import', { bundle: out.body, mode: 'copy' });
+    expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+    const copy = db().get<{ def: string }>('SELECT def FROM automation_actions WHERE id <> ? ORDER BY rowid DESC LIMIT 1', [a])!;
+    expect((JSON.parse(copy.def) as { subActions: { params: unknown }[] }).subActions.map((n) => n.params)).toEqual([{}, { status: 'CANCELED' }, { status: 'canceled' }, { status: null }]);
+  });
+});
+
+describe('Compatibilità', () => {
   it('Effects e Soundboard con «gestisci riscatto»: azioni generate invariate, riscatto originale aggiornato', async () => {
     const effect = (await api<{ effects: { id: string }[] }>('GET', '/api/v1/effects')).body.effects[0]!;
     expect((await api('POST', '/api/v1/effects/bindings', { kind: 'reward', name: 'CP9', rewardId: 'rw-fx', effectId: effect.id, manageRedemption: true })).status).toBeLessThan(300);

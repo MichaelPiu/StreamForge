@@ -170,6 +170,16 @@ export function redemptionTarget(prov: EventProvenance, actor: string | null, ar
   }
 }
 
+/**
+ * Stato chiesto da `twitch.redemption_status`: `FULFILLED` solo se il parametro manca, altrimenti il valore esatto. Ogni altro valore è
+ * un errore: fino alla 0.3.0 completava il riscatto, anche quando si voleva annullarlo. Qui le variabili `%…%` non si sostituiscono.
+ */
+function redemptionStatus(value: unknown): 'FULFILLED' | 'CANCELED' {
+  if (value === undefined) return 'FULFILLED';
+  if (value === 'FULFILLED' || value === 'CANCELED') return value;
+  throw new Error(`Riscatto non aggiornato su Twitch: stato non valido ${JSON.stringify(value).slice(0, 60)}. Valori ammessi: FULFILLED (completa) o CANCELED (annulla e restituisce i punti)`);
+}
+
 /** Sub-action che usano le integrazioni: errore chiaro se l'integrazione non è collegata. */
 export function registerIntegrationSubActions(engine: AutomationEngine, ctx: AppContext): void {
   const inv = (id: string, action: string, p: Record<string, unknown>) => ctx.integrations.invoke(id, action, p);
@@ -217,7 +227,7 @@ export function registerIntegrationSubActions(engine: AutomationEngine, ctx: App
   tw('twitch.set_game', (c, p) => ({ game: c.sub(p.game) }));
   tw('twitch.marker', (c, p) => ({ description: c.sub(p.description) }));
   tw('twitch.clip', () => ({}));
-  tw('twitch.redemption_status', (c, p) => ({ status: p.status, ...redemptionTarget(engine.provenance(c), c.idem.actor, c.args) }));
+  tw('twitch.redemption_status', (c, p) => ({ status: redemptionStatus(p.status), ...redemptionTarget(engine.provenance(c), c.idem.actor, c.args) }));
   tw('twitch.reward_state', (c, p) => ({ rewardId: c.sub(p.rewardId), enabled: p.enabled !== false, paused: p.paused === true }));
 
   const obs = (type: string, run: (c: RunCtx, p: Record<string, unknown>, req: (t: string, d?: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<void>) =>

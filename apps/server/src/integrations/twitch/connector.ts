@@ -690,7 +690,9 @@ export class TwitchConnector implements Connector {
       case 'twitch.clip':
         return this.helix(session, 'POST', `/clips?${q({ broadcaster_id: uid })}`);
       case 'twitch.redemption_status': {
-        const status = p.status === 'CANCELED' ? 'CANCELED' : 'FULFILLED';
+        // Nessun predefinito: quello per il parametro omesso appartiene alla sotto-azione. Un valore errato non deve completare il riscatto.
+        const { status } = p;
+        if (status !== 'FULFILLED' && status !== 'CANCELED') throw new TwitchError(400, 'Stato del riscatto non valido: valori ammessi FULFILLED e CANCELED');
         if (!p.rewardId || !p.redemptionId) throw new TwitchError(400, 'Riscatto non identificato (l’azione deve partire da un riscatto di punti canale)');
         // Il canale lo decide sempre chi chiama: `null` = account collegato, assente = errore (mai un ripiego silenzioso).
         if (p.broadcasterId !== null && (typeof p.broadcasterId !== 'string' || !p.broadcasterId)) throw new TwitchError(400, 'Canale del riscatto non indicato');

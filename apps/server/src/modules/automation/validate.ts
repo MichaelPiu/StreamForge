@@ -61,6 +61,16 @@ function cleanParams(p: unknown, type = ''): Record<string, unknown> {
   return out;
 }
 
+/**
+ * `twitch.redemption_status`: uno `status` scritto ma scartato dalla pulizia (oggetto, lista, numero non finito, oltre 40 parametri)
+ * diventerebbe «omesso», cioè «completa il riscatto». Si rifiuta. I valori semplici restano: li controlla la sotto-azione quando parte.
+ */
+function checkRedemptionStatus(raw: unknown, clean: Record<string, unknown>): void {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && Object.hasOwn(raw, 'status') && !Object.hasOwn(clean, 'status')) {
+    bad('Stato non valido in «Completa/rimborsa riscatto»: usa FULFILLED (completa) o CANCELED (annulla e restituisce i punti)');
+  }
+}
+
 /** Tipi registrati dai moduli oltre ai cataloghi condivisi (impostati dal modulo Automation). */
 let extraKnown: { sub: (t: string) => boolean; trigger: (t: string) => boolean } = { sub: () => false, trigger: () => false };
 export function setKnownTypes(k: typeof extraKnown): void {
@@ -80,6 +90,7 @@ export function cleanNodes(list: unknown, depth = 0, counter = { n: 0 }, keep: R
     const type = str(n.type, '', 80);
     if (!knownSub(type) && !keep.has(type)) bad(`Tipo di sub-action sconosciuto: ${type}`);
     const node: SubActionNode = { id: id(n.id), type, enabled: bool(n.enabled, true), params: cleanParams(n.params, type) };
+    if (type === 'twitch.redemption_status') checkRedemptionStatus(n.params, node.params);
     if (n.weight !== undefined) node.weight = num(n.weight, 1, 0, 1000);
     if (n.children !== undefined) node.children = cleanNodes(n.children, depth + 1, counter, keep);
     if (n.elseChildren !== undefined) node.elseChildren = cleanNodes(n.elseChildren, depth + 1, counter, keep);

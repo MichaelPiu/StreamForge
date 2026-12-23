@@ -525,7 +525,7 @@ describe('Richieste legate alla sessione', () => {
       ['twitch.set_game', { game: 'x' }, ['GET games', 'PATCH channels']],
       ['twitch.marker', {}, ['POST streams/markers']],
       ['twitch.clip', {}, ['POST clips']],
-      ['twitch.redemption_status', { broadcasterId: '1001', rewardId: 'r', redemptionId: 'x' }, ['PATCH channel_points/custom_rewards/redemptions']],
+      ['twitch.redemption_status', { status: 'FULFILLED', broadcasterId: '1001', rewardId: 'r', redemptionId: 'x' }, ['PATCH channel_points/custom_rewards/redemptions']],
       ['twitch.reward_state', { rewardId: 'r' }, ['PATCH channel_points/custom_rewards']],
       ['twitch.rewards', {}, ['GET channel_points/custom_rewards', 'GET channel_points/custom_rewards']],
       ['twitch.create_reward', { title: 'x' }, ['POST channel_points/custom_rewards']],

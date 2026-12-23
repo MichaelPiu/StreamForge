@@ -261,17 +261,43 @@ Twitch a questo indirizzo non sono stati verificati.
 
 ### Parametro `status`
 
-| Valore | Effetto, invariato dalla 0.2.0 |
-|---|---|
-| omesso | `FULFILLED` (predefinito) |
-| `FULFILLED` | completa |
-| `CANCELED` | annulla e restituisce i punti |
-| altro (`canceled`, `%variabile%`, testo vuoto) | **trattato come `FULFILLED`** |
+| Valore salvato nell'azione | Dalla 0.2.0 alla 0.3.0 | Ora |
+|---|---|---|
+| omesso | completa | completa (predefinito `FULFILLED`) |
+| `FULFILLED` | completa | completa |
+| `CANCELED` | annulla e restituisce i punti | annulla e restituisce i punti |
+| ogni altro valore: `canceled`, `CANCELLED`, spazi in più, testo vuoto, `null`, numeri, booleani, oggetti, liste, `%variabile%` | **completa** | **errore, nessuna richiesta a Twitch** |
 
-L'interfaccia propone solo i due valori validi, ma import e API accettano qualunque testo e le variabili non si
-sostituiscono. Un errore di battitura in un annullamento completa quindi il riscatto. Proposta, non realizzata:
-rifiutare i valori espliciti non validi durante l'esecuzione, lasciando il predefinito se il parametro manca.
-Romperebbe solo le azioni con valori non validi, che oggi completano il riscatto.
+**Perché.** Un errore di battitura in un annullamento completava il riscatto: lo spettatore perdeva i punti proprio
+quando si voleva restituirli. Il confronto è esatto: nessuna conversione di maiuscole o spazi, nessuna opzione per
+tornare al comportamento precedente. Il predefinito vale solo se il parametro manca.
+
+- **Errore**: il nodo fallisce prima di ogni richiesta, anche di verifica del token; il motivo, con il valore
+  trovato, è nella cronologia. Tentativi, «continua in caso di errore» e Riesegui funzionano come per ogni altro
+  nodo: ripetere non serve finché non si corregge il valore.
+- **Variabili**: in questo parametro non si sono mai sostituite e non si sostituiscono. `%stato%` è un errore anche se
+  la variabile vale `CANCELED`. Per scegliere durante l'esecuzione: una condizione con le due sotto-azioni nei rami,
+  come nelle azioni generate da Effetti e Soundboard, che usano solo valori validi.
+- **Autorizzazioni**: uno stato valido non ne aggiunge. Valgono le regole CP9 qui sopra.
+- **Al salvataggio**: un oggetto o una lista come `status` fa rifiutare tutta l'operazione con un errore, a ogni
+  livello di annidamento: creazione, modifica, duplicazione, ripristino di una versione, template e import (l'intero
+  file). Prima questi valori venivano scartati e il parametro risultava omesso, cioè «completa». Per le altre
+  sotto-azioni la pulizia dei parametri non cambia. I valori semplici errati si salvano, e danno errore in esecuzione.
+  Le bozze dell'editor non si controllano: non si eseguono, e il controllo avviene quando si salva l'azione.
+- **Nel connettore**: un secondo controllo accetta solo i due valori esatti, prima di ogni richiesta. Lì un valore
+  mancante è un errore: il predefinito appartiene alla sotto-azione.
+- **Azioni già salvate**: non vengono modificate. Quelle con un valore non valido, oggetti e liste compresi,
+  smettono di completare il riscatto e danno errore. Le configurazioni con `status` omesso o valido non cambiano.
+- **Valori già persi**: se una versione precedente ha scartato un oggetto o una lista durante un salvataggio, nel
+  database resta un parametro omesso. Non si può distinguere da uno mai scritto: l'azione completa il riscatto. Va
+  controllata a mano, se era stata creata da API o da un file.
+- **Limite, simulazione**: il debugger in simulazione non esegue la sotto-azione, quindi non segnala il valore errato.
+- **Limite, editor** (dedotto dal codice, non verificato nel browser): un testo non valido può apparire come
+  «Completato». Per correggerlo, scegliere l'altra voce, poi quella voluta, e salvare. Requisito per lo Step 4.6.4:
+  distinguere a vista un valore non valido da `FULFILLED`, spiegare il problema con un avviso, permettere una
+  correzione esplicita e non presentare mai un valore non valido come configurazione valida.
+
+Il controllo dello stato non cambia le regole CP9 né la gestione del collegamento Twitch descritta più avanti.
 
 ### Differenze dalla 0.3.0
 
@@ -279,6 +305,7 @@ Romperebbe solo le azioni con valori non validi, che oggi completano il riscatto
 - Non si aggiorna più da: comandi, timer, webhook, eventi personalizzati e ogni evento che non sia il riscatto; eventi derivati (es. «effetto riprodotto»), premi dello Shop, eventi di prova, riscatti
   ricevuti prima della 0.4.0 (senza canale) ed esecuzioni storiche non verificabili, anche se rieseguite.
 - Non si aggiorna più un riscatto di un canale diverso da quello collegato.
+- Uno `status` esplicito diverso da `FULFILLED` e `CANCELED` è un errore; prima completava il riscatto.
 - **Automazioni da rivedere:** chi salva gli id di un riscatto e lo completa in seguito con un comando di chat, un
   timer, un webhook o un pulsante che pubblica un evento riceverà un errore nella cronologia. Alternative: aggiornare
   nell'azione avviata dal riscatto, oppure avviare l'azione direttamente dalla dashboard o dall'API. La
@@ -356,8 +383,9 @@ nello store. YouTube e OBS non la usano e salvano come prima.
 
 ### Token arrivati tardi e revoca
 
-I token di sessioni o tentativi superati si scartano: non si salvano e non si revocano, perché non è dimostrato che
-revocarli lasci intatte le altre autorizzazioni dello stesso account. Restano validi su Twitch fino alla scadenza.
+I risultati di sessioni o tentativi superati si scartano: i relativi token non si salvano e StreamForge non li revoca,
+perché non è dimostrato che revocarli lasci intatte le altre autorizzazioni dello stesso account. La loro validità
+residua presso Twitch non è stata verificata, e non si garantisce che i token di rinnovo scadano da soli.
 La disconnessione revoca, come prima, il solo token attivo, ora dopo il salvataggio e senza attendere l'esito. Il
 cambio di Client ID non revoca nulla. L'utente può togliere l'accesso all'applicazione dalle impostazioni di Twitch.
 
