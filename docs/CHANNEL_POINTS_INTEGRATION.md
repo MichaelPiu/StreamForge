@@ -250,8 +250,8 @@ Prima di ogni aggiornamento il connettore:
 2. chiede a Twitch (`/oauth2/validate`, già in uso) a chi appartiene il token e se può gestire i riscatti;
 3. ricontrolla che account e token non siano cambiati nell'attesa e invia subito, con quello stesso token.
 
-Il passo 2 serve perché durante un collegamento il token nuovo viene salvato prima del nome dell'account.
-Un token scaduto si rinnova una volta e si verifica di nuovo. Se la verifica non riesce, l'aggiornamento non
+Il passo 2 resta necessario anche ora che account e token si salvano insieme: un'installazione precedente può averli
+già incoerenti nel database. Un token scaduto si rinnova una volta e si verifica di nuovo. Se la verifica non riesce, l'aggiornamento non
 parte. Nessun secondo invio usa credenziali non verificate di nuovo.
 
 Costo: una richiesta in più per ogni aggiornamento, senza memoria tra una e l'altra. `/oauth2/validate` sta su un
@@ -290,11 +290,6 @@ Romperebbe solo le azioni con valori non validi, che oggi completano il riscatto
   stesso riscatto. Dopo un timeout l'esito su Twitch resta ignoto e non viene registrato.
 - La gestione persistente delle richieste incerte e gli aggiornamenti automatici di Community non esistono
   (Step 4.6.2c.2).
-- **Rinnovo concorrente dei token: difetto confermato e non corretto**, preesistente. Con Twitch simulato, un
-  rinnovo iniziato prima di disconnettere o cambiare account può rimettere i token vecchi; un collegamento fallito
-  a metà lascia il token nuovo con l'account vecchio. Le altre azioni Twitch possono allora usare un account
-  sbagliato. L'aggiornamento dei riscatti non parte con credenziali incoerenti, ma resta bloccato finché non si
-  ricollega Twitch.
 - L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti: non vede le azioni senza trigger
   avviabili da un amministratore né le esecuzioni già in coda.
 - Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** (Step 4.6.2c.2)
@@ -303,11 +298,93 @@ Romperebbe solo le azioni con valori non validi, che oggi completano il riscatto
   provenienza autentica: può ripetere l'aggiornamento del proprio riscatto. CP9 garantisce *quale* riscatto e
   *quale* account, non *se* sia ancora opportuno aggiornarlo.
 
+## Collegamento Twitch: sessioni, rinnovi e disconnessione (in sviluppo per la 0.4.0)
+
+Vale per tutte le funzioni Twitch, non solo per i punti canale. Nessun nuovo permesso, nessuna migrazione, nessun
+nuovo accesso richiesto.
+
+### Il difetto corretto
+
+Fino alla 0.3.0 token e nome dell'account si salvavano in momenti diversi, e un rinnovo non controllava se nel
+frattempo il collegamento fosse cambiato. Con Twitch simulato sono stati riprodotti: token del vecchio account
+rimessi dopo un cambio o una disconnessione, nuova autorizzazione sovrascritta, account vecchio con token nuovo dopo
+un collegamento fallito, disconnessione annullata da un collegamento in corso, rinnovi simultanei che si
+invalidavano a vicenda, richieste per un canale ripetute con le credenziali di un altro.
+
+### Tre cicli di vita distinti
+
+- **Sessione OAuth**: l'autorizzazione attiva. Esiste solo in memoria; ogni richiesta conserva quella da cui è partita.
+- **Tentativo di collegamento**: un codice in attesa di autorizzazione. Non tocca la sessione finché non riesce.
+- **Connessione EventSub**: WebSocket, sottoscrizioni e timer. Una riconnessione tecnica non cambia la sessione.
+
+| Situazione | Sessione OAuth | Tentativo | EventSub |
+|---|---|---|---|
+| collegamento riuscito | nuova, dopo il salvataggio | concluso | riparte |
+| collegamento fallito, negato, scaduto | invariata | concluso | invariato |
+| nuovo codice richiesto | invariata | il precedente è superato, anche se la nuova richiesta fallisce | invariato |
+| disconnessione riuscita | chiusa | annullato | chiuso |
+| Client ID diverso | chiusa: account e token tolti | annullato | chiuso |
+| stesso Client ID salvato di nuovo | invariata | invariato | invariato |
+| disconnessione o cambio di Client ID non salvati | invariata | invariato | invariato, errore a chi l'ha chiesto |
+| riconnessione EventSub | invariata | invariato | nuova connessione |
+| arresto | conservata nel database | annullato | chiuso |
+| riavvio | riparte dai dati salvati | nessuno | riparte |
+
+### Salvataggio in un'unica transazione
+
+`IntegrationConfigStore.transaction(fn)` rende atomiche più scritture su impostazioni e segreti: tutte o nessuna.
+La funzione passata è **sincrona**: niente attese né richieste di rete. Una funzione `async` è rifiutata senza
+eseguirla; se restituisce una Promise la transazione è annullata, e il codice rimasto in corso non può più scrivere
+nello store. YouTube e OBS non la usano e salvano come prima.
+
+- **Collegamento**: il profilo si legge con il token nuovo, prima di salvare; si ricontrolla il tentativo e si
+  salvano insieme account e token. Se qualcosa fallisce resta la sessione precedente, compresi i token che ha
+  rinnovato nel frattempo. Il codice però è consumato: serve un nuovo collegamento.
+- **Disconnessione e Client ID**: se il salvataggio fallisce non risultano riusciti, e nulla viene revocato.
+- **Limite**: la transazione è locale. Se Twitch ha già rinnovato i token e il salvataggio fallisce, o la risposta si
+  perde, i token rimasti nel database possono non valere più: le azioni danno errore e occorre ricollegare Twitch.
+
+### Rinnovo e richieste
+
+- Un solo rinnovo alla volta per sessione, condiviso da chi ne ha bisogno: stesso risultato o stesso errore per
+  tutti. Dopo un errore se ne può tentare un altro. Nessuna ripetizione automatica in più.
+- Dopo un 401 la richiesta si ripete al massimo una volta e solo con un token della **stessa** sessione. Se il
+  collegamento è cambiato, anche tra due passaggi della stessa azione, termina con un errore.
+- Una richiesta già ricevuta da Twitch non si può annullare: il suo esito viene comunque riportato.
+- Dopo l'arresto non si avviano rinnovi. Uno già inviato si salva se la sessione è ancora valida, perché il token di
+  rinnovo precedente può essere già consumato; se il database è ormai chiuso, va perso.
+
+### Token arrivati tardi e revoca
+
+I token di sessioni o tentativi superati si scartano: non si salvano e non si revocano, perché non è dimostrato che
+revocarli lasci intatte le altre autorizzazioni dello stesso account. Restano validi su Twitch fino alla scadenza.
+La disconnessione revoca, come prima, il solo token attivo, ora dopo il salvataggio e senza attendere l'esito. Il
+cambio di Client ID non revoca nulla. L'utente può togliere l'accesso all'applicazione dalle impostazioni di Twitch.
+
+### EventSub
+
+- Dopo arresto, disconnessione o cambio account, la connessione precedente non può più pubblicare eventi, cambiare
+  lo stato, riconnettersi, creare sottoscrizioni o segnalare un'autorizzazione scaduta.
+- Durante un `session_reconnect` gli eventi si accettano da entrambe le connessioni, come prima: le sottoscrizioni
+  non si ricreano e la deduplicazione per id del messaggio non cambia.
+- Gli eventi già pubblicati prima di un cambio account restano, con canale e data originali; CP9 impedisce di
+  aggiornarne il riscatto con l'account nuovo.
+
+### Installazioni esistenti
+
+Le credenziali salvate dalla 0.3.0 si usano così come sono. Se account e token erano già incoerenti, StreamForge non
+prova a indovinare l'abbinamento e non lo segnala all'avvio: l'aggiornamento dei riscatti è bloccato da CP9, le altre
+azioni possono ricevere errori da Twitch. **Rimedio:** Integrazioni → Twitch → Scollega, poi collega di nuovo.
+
+Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova applicazione non poteva usare.
+
 ## Verificato e non verificato
 
 - Test automatici con un **server Twitch simulato** (Device Code Flow, sottoscrizioni EventSub,
   notifiche duplicate, chat, aggiornamento dello stato del riscatto): `integrations.test.ts`,
   `effects.test.ts`; provenienza e canale: `p4-event-provenance.test.ts`;
   consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`;
-  aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`.
+  aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`;
+  sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
+  transazioni dello store: `integration-config-store.test.ts`.
 - **Non verificato con un account Twitch reale.**

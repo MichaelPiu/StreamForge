@@ -313,7 +313,7 @@ describe('Account autorizzato e coerenza del token', () => {
     expect(tw.patches).toEqual([]);
   });
 
-  it('collegamento a metà (token nuovo, account ancora vecchio): decide il proprietario del token, non la configurazione', async () => {
+  it('collegamento di un altro account in corso: si aggiorna ancora con il token e il canale della sessione attiva', async () => {
     const a = await action([complete()], REDEEM);
     const manualAction = await action([complete()]);
     let resume = () => {};
@@ -329,13 +329,33 @@ describe('Account autorizzato e coerenza del token', () => {
     await reached;
     tw.onUsers = null;
     expect(connector().config().userId).toBe('1001');
-    redeem();
-    expect((await settled(a))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('appartiene a un altro account') });
+    const e = redeem();
+    expect((await settled(a))[0]!.status).toBe('done');
     await manual(manualAction, { rewardId: 'rw-m', redemptionId: 'red-m' });
-    expect((await settled(manualAction))[0]!.status).toBe('failed');
+    expect((await settled(manualAction))[0]!.status).toBe('done');
+    expect(tw.patches).toEqual([sent(e), { broadcaster: '1001', reward: 'rw-m', id: 'red-m', status: 'FULFILLED', owner: '1001' }]);
     resume();
-    await poll;
+    expect((await poll).status).toBe('authorized');
+    redeem();
+    expect((await settled(a, 2))[1]!.status).toBe('failed');
+    expect(tw.patches).toHaveLength(2);
+  });
+
+  it('account e token incoerenti già salvati da una versione precedente: nessuna richiesta né correzione dedotta, finché non si ricollega', async () => {
+    const a = await action([complete()], REDEEM);
+    const cfg = srv.sf.modules.integrations.config;
+    const other = issue('2002');
+    cfg.setSecret('twitch', 'access', other.access_token);
+    cfg.setSecret('twitch', 'refresh', other.refresh_token);
+    redeem();
+    redeem({ broadcaster: '2002' });
+    expect((await settled(a, 2)).map((r) => r.error)).toEqual([expect.stringContaining('appartiene a un altro account'), expect.stringContaining('non è quello del canale')]);
     expect(tw.patches).toEqual([]);
+    expect([connector().config().userId, cfg.secret('twitch', 'access')]).toEqual(['1001', other.access_token]);
+    await connect('1001');
+    const e = redeem();
+    expect((await settled(a, 3))[2]!.status).toBe('done');
+    expect(tw.patches).toEqual([sent(e)]);
   });
 
   it('token scaduto: un rinnovo, nuova verifica e una sola richiesta', async () => {
@@ -382,29 +402,28 @@ describe('Account autorizzato e coerenza del token', () => {
     const e = redeem();
     expect((await settled(a))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('non è quello del canale') });
     expect(tw.patches).toEqual([sent(e)]);
-    // Il rinnovo del vecchio account è arrivato dopo il collegamento del nuovo. Qualunque token sia rimasto salvato, chi non è
-    // il proprietario verificato non aggiorna nulla.
+    // Il rinnovo del vecchio account è arrivato dopo il collegamento del nuovo: scartato, il nuovo account funziona.
     tw.patchReply = null;
     tw.patches = [];
-    redeem({ broadcaster: '2002' });
+    await srv.sf.ctx.integrations.restart('twitch'); // come fa la rotta dopo un collegamento
+    await online();
+    const b = redeem({ broadcaster: '2002' });
     redeem();
-    await settled(a, 3);
-    for (const p of tw.patches) expect(p.owner).toBe(p.broadcaster);
-    expect(tw.patches.filter((p) => p.broadcaster === '1001')).toEqual([]);
+    expect((await settled(a, 3)).map((r) => r.status)).toEqual(['failed', 'done', 'failed']);
+    expect(tw.patches).toEqual([sent(b, 'FULFILLED', '2002')]);
   });
 
-  it('collegamento interrotto (token nuovo salvato, profilo non letto): nessun aggiornamento finché non si ricollega', async () => {
+  it('collegamento interrotto (profilo non letto): resta valido l’account precedente, nessun aggiornamento per l’altro', async () => {
     const a = await action([complete()], REDEEM);
     tw.account = '2002';
     tw.onUsers = () => Promise.reject(new Error('x'));
     await connector().startDeviceFlow();
     await expect(connector().pollDeviceFlow()).rejects.toThrow();
     tw.onUsers = null;
-    redeem();
+    const e = redeem();
     redeem({ broadcaster: '2002' });
-    expect((await settled(a, 2)).map((r) => r.status)).toEqual(['failed', 'failed']);
-    expect(tw.patches).toEqual([]);
-    await connect('1001');
+    expect((await settled(a, 2)).map((r) => r.status)).toEqual(['done', 'failed']);
+    expect(tw.patches).toEqual([sent(e)]);
   });
 
   it('autorizzazione non rinnovabile, risposta incompleta, errore di Twitch o permesso mancante: nessun aggiornamento', async () => {

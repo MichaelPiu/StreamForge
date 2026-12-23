@@ -160,6 +160,37 @@ export class TwitchError extends Error {
   }
 }
 
+/**
+ * Autorizzazione OAuth attiva. L'identità dell'oggetto fa da generazione: collegamento, disconnessione e cambio di Client ID lo
+ * sostituiscono, e chi ha in mano quello vecchio non può più leggere né scrivere credenziali. Un rinnovo non lo cambia.
+ */
+interface OAuthSession {
+  /** Rinnovo in corso, condiviso da tutte le richieste della sessione. */
+  refresh: Promise<boolean> | null;
+}
+
+/** Tentativo di autorizzazione (Device Code), indipendente dalla sessione attiva finché non riesce. */
+interface LinkAttempt {
+  clientId: string;
+  deviceCode: string | null;
+  expiresAt: number;
+  polling: boolean;
+}
+
+/** Ciclo di vita EventSub: da `start` ad arresto o cambio di sessione. Le riconnessioni tecniche restano nello stesso ciclo. */
+interface EventSubRun {
+  ctx: ConnectorContext;
+  session: OAuthSession;
+  /** Connessione corrente; durante un `session_reconnect` in `sockets` c'è anche la precedente. */
+  ws: WebSocket | null;
+  sockets: Set<WebSocket>;
+  /** Sessione EventSub a cui appartengono le sottoscrizioni in creazione; `null` se la connessione è caduta. */
+  subscribing: object | null;
+  keepaliveTimer: NodeJS.Timeout | null;
+  retryTimer: NodeJS.Timeout | null;
+  validateTimer: NodeJS.Timeout | null;
+}
+
 export class TwitchConnector implements Connector {
   manifest = {
     id: 'twitch',
@@ -179,10 +210,9 @@ export class TwitchConnector implements Connector {
   private readonly cfg: IntegrationConfigStore;
   private readonly ep: TwitchEndpoints;
   private ctx: ConnectorContext | null = null;
-  private ws: WebSocket | null = null;
-  private keepaliveTimer: NodeJS.Timeout | null = null;
-  private retryTimer: NodeJS.Timeout | null = null;
-  private validateTimer: NodeJS.Timeout | null = null;
+  private session: OAuthSession = { refresh: null };
+  private link: LinkAttempt | null = null;
+  private run: EventSubRun | null = null;
   private attempt = 0;
   private stopped = true;
   private keepaliveMs = 15_000;
@@ -192,7 +222,6 @@ export class TwitchConnector implements Connector {
    * eco in chat riceve `isBot` e l'origine (`__origin`) per la protezione dai cicli.
    */
   private readonly sent = new SentRegistry();
-  private device: { deviceCode: string; userCode: string; uri: string; expiresAt: number; interval: number } | null = null;
 
   private readonly outbound: OutboundHttp;
 
@@ -222,79 +251,169 @@ export class TwitchConnector implements Connector {
   }
 
   // --- Autorizzazione (Device Code Flow) ------------------------------------------
+  /** Un Client ID diverso rende inutilizzabile l'autorizzazione precedente: si toglie nella stessa transazione. */
   setClientId(clientId: string): void {
-    this.cfg.set('twitch', { ...this.config(), clientId });
+    if (this.config().clientId === clientId) return;
+    this.saveUnlinked(clientId);
+    this.ctx?.setStatus('needs_auth', 'Autorizza StreamForge su Twitch');
   }
 
+  /** Un nuovo codice supera subito il tentativo precedente; la sessione attiva non cambia. */
   async startDeviceFlow(): Promise<{ userCode: string; verificationUri: string; expiresIn: number }> {
-    const c = this.config();
-    if (!c.clientId) throw new TwitchError(400, 'Imposta prima il Client ID dell’applicazione Twitch');
-    const res = await this.fx(`${this.ep.id}/oauth2/device`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, scopes: TWITCH_SCOPES.join(' ') }), signal: AbortSignal.timeout(10_000) });
-    const j = (await res.json().catch(() => ({}))) as { device_code?: string; user_code?: string; verification_uri?: string; expires_in?: number; interval?: number; message?: string };
-    if (!res.ok || !j.device_code) throw new TwitchError(res.status, `Twitch ha rifiutato la richiesta: ${j.message ?? res.status}. Il Client ID deve essere di un'app di tipo "Public".`);
-    this.device = { deviceCode: j.device_code, userCode: j.user_code ?? '', uri: j.verification_uri ?? 'https://www.twitch.tv/activate', expiresAt: Date.now() + (j.expires_in ?? 1800) * 1000, interval: Math.max(1, j.interval ?? 5) };
-    return { userCode: this.device.userCode, verificationUri: this.device.uri, expiresIn: j.expires_in ?? 1800 };
+    const { clientId } = this.config();
+    if (!clientId) throw new TwitchError(400, 'Imposta prima il Client ID dell’applicazione Twitch');
+    const link: LinkAttempt = { clientId, deviceCode: null, expiresAt: 0, polling: false };
+    this.link = link;
+    try {
+      const res = await this.fx(`${this.ep.id}/oauth2/device`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, scopes: TWITCH_SCOPES.join(' ') }), signal: AbortSignal.timeout(10_000) });
+      const j = (await res.json().catch(() => ({}))) as { device_code?: string; user_code?: string; verification_uri?: string; expires_in?: number; message?: string };
+      if (!res.ok || !j.device_code) throw new TwitchError(res.status, `Twitch ha rifiutato la richiesta: ${j.message ?? res.status}. Il Client ID deve essere di un'app di tipo "Public".`);
+      if (this.link !== link) throw new TwitchError(409, 'Richiesta di collegamento superata: riprova');
+      link.deviceCode = j.device_code;
+      link.expiresAt = Date.now() + (j.expires_in ?? 1800) * 1000;
+      return { userCode: j.user_code ?? '', verificationUri: j.verification_uri ?? 'https://www.twitch.tv/activate', expiresIn: j.expires_in ?? 1800 };
+    } catch (e) {
+      this.endLink(link);
+      throw e;
+    }
+  }
+
+  private endLink(link: LinkAttempt): void {
+    if (this.link === link) this.link = null;
   }
 
   /** Controlla se l'utente ha completato l'autorizzazione. */
   async pollDeviceFlow(): Promise<{ status: 'pending' | 'authorized' | 'expired' | 'denied' | 'none'; account?: string }> {
-    if (!this.device) return { status: 'none' };
-    if (Date.now() > this.device.expiresAt) {
-      this.device = null;
+    const link = this.link;
+    if (!link?.deviceCode) return { status: 'none' };
+    if (link.polling) return { status: 'pending' }; // un controllo è già in corso: il codice vale una volta sola
+    if (Date.now() > link.expiresAt) {
+      this.endLink(link);
       return { status: 'expired' };
     }
-    const c = this.config();
-    const res = await this.fx(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, scopes: TWITCH_SCOPES.join(' '), device_code: this.device.deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }), signal: AbortSignal.timeout(10_000) });
-    const j = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; scope?: string[]; message?: string };
-    if (!res.ok) {
-      if (/pending/i.test(j.message ?? '')) return { status: 'pending' };
-      this.device = null;
-      return { status: /denied/i.test(j.message ?? '') ? 'denied' : 'expired' };
+    link.polling = true;
+    try {
+      const res = await this.fx(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: link.clientId, scopes: TWITCH_SCOPES.join(' '), device_code: link.deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }), signal: AbortSignal.timeout(10_000) });
+      const j = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; scope?: string[]; message?: string };
+      if (this.link !== link) return this.superseded();
+      if (!res.ok) {
+        if (/pending/i.test(j.message ?? '')) return { status: 'pending' };
+        this.endLink(link);
+        return { status: /denied/i.test(j.message ?? '') ? 'denied' : 'expired' };
+      }
+      return await this.completeLink(link, j);
+    } finally {
+      link.polling = false;
     }
-    this.device = null;
-    this.cfg.setSecret('twitch', 'access', j.access_token ?? null);
-    this.cfg.setSecret('twitch', 'refresh', j.refresh_token ?? null);
-    const me = await this.helix<{ data: { id: string; login: string; display_name: string }[] }>('GET', '/users');
-    const u = me.data[0];
-    if (!u) throw new TwitchError(500, 'Utente Twitch non trovato');
-    this.cfg.set('twitch', { ...this.config(), userId: u.id, login: u.login, displayName: u.display_name, scopes: j.scope ?? TWITCH_SCOPES });
-    return { status: 'authorized', account: u.display_name };
   }
 
+  /** Tentativo sostituito o annullato mentre Twitch rispondeva: il risultato si scarta, senza salvarlo né revocarlo. */
+  private superseded(): { status: 'pending' | 'none' } {
+    return { status: this.link ? 'pending' : 'none' };
+  }
+
+  /** Prima il profilo, letto con il token nuovo; poi account e token insieme. Fino al salvataggio vale la sessione precedente. */
+  private async completeLink(link: LinkAttempt, j: { access_token?: string; refresh_token?: string; scope?: string[] }): Promise<{ status: 'pending' | 'authorized' | 'none'; account?: string }> {
+    try {
+      const access = j.access_token;
+      if (!access) throw new TwitchError(502, 'Risposta di Twitch senza autorizzazione: riprova il collegamento');
+      const me = await this.result<{ data?: { id: string; login: string; display_name: string }[] }>(await this.send(access, link.clientId, 'GET', '/users'));
+      const u = me.data?.[0];
+      if (!u?.id) throw new TwitchError(500, 'Utente Twitch non trovato');
+      if (this.link !== link) return this.superseded();
+      this.cfg.transaction(() => {
+        this.cfg.setSecret('twitch', 'access', access);
+        this.cfg.setSecret('twitch', 'refresh', j.refresh_token ?? null);
+        this.cfg.set('twitch', { ...this.config(), userId: u.id, login: u.login, displayName: u.display_name, scopes: j.scope ?? TWITCH_SCOPES });
+      });
+      this.replaceSession();
+      return { status: 'authorized', account: u.display_name };
+    } finally {
+      this.endLink(link); // il codice è stato consumato: dopo un errore serve un nuovo collegamento
+    }
+  }
+
+  /** Se il salvataggio fallisce l'errore arriva a chi ha chiesto di scollegare, e la sessione resta quella di prima. */
   disconnect(): void {
-    void this.revoke();
-    this.cfg.setSecret('twitch', 'access', null);
-    this.cfg.setSecret('twitch', 'refresh', null);
-    this.cfg.set('twitch', { ...this.config(), userId: '', login: '', displayName: '', scopes: [] });
+    const { clientId } = this.config();
+    let token: string | null = null;
+    try {
+      token = this.cfg.secret('twitch', 'access');
+    } catch {
+      /* token illeggibile: non si può revocare, ma si deve poter scollegare */
+    }
+    this.saveUnlinked(clientId);
+    this.ctx?.setStatus(clientId ? 'needs_auth' : 'disabled', clientId ? 'Autorizza StreamForge su Twitch' : 'Non configurato');
+    if (token && clientId) void this.revoke(token, clientId);
   }
 
-  private async revoke(): Promise<void> {
-    const t = this.cfg.secret('twitch', 'access');
-    const c = this.config();
-    if (!t || !c.clientId) return;
-    await this.fx(`${this.ep.id}/oauth2/revoke`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, token: t }), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+  /** Toglie account e token in un'unica transazione; solo dopo supera sessione e tentativi in corso. */
+  private saveUnlinked(clientId: string): void {
+    this.cfg.transaction(() => {
+      this.cfg.setSecret('twitch', 'access', null);
+      this.cfg.setSecret('twitch', 'refresh', null);
+      this.cfg.set('twitch', { ...DEFAULT_CONFIG, clientId });
+    });
+    this.link = null;
+    this.replaceSession();
   }
 
-  private async refresh(): Promise<boolean> {
-    const c = this.config();
+  private replaceSession(): void {
+    this.session = { refresh: null };
+    this.closeRun();
+  }
+
+  private async revoke(token: string, clientId: string): Promise<void> {
+    await this.fx(`${this.ep.id}/oauth2/revoke`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, token }), signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+  }
+
+  /**
+   * Dopo un 401 ricevuto con `used`: `true` se la stessa sessione ha ora un token diverso. Un solo rinnovo alla volta, condiviso;
+   * se il token è già cambiato non se ne chiede un altro. Dopo l'arresto non se ne avviano: il token di rinnovo vale una volta sola.
+   */
+  private async renew(session: OAuthSession, used: string): Promise<boolean> {
+    if (session !== this.session) return false;
+    const token = this.cfg.secret('twitch', 'access');
+    if (!token) return false;
+    if (token !== used) return true;
+    if (!session.refresh) {
+      if (this.stopped) return false;
+      session.refresh = this.refresh(session).finally(() => {
+        session.refresh = null;
+      });
+    }
+    return session.refresh;
+  }
+
+  private async refresh(session: OAuthSession): Promise<boolean> {
+    const { clientId } = this.config();
     const rt = this.cfg.secret('twitch', 'refresh');
-    if (!rt || !c.clientId) return false;
+    if (!rt || !clientId) return false;
     // Client "Public": il refresh non usa il client secret.
-    const res = await this.fx(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: c.clientId, grant_type: 'refresh_token', refresh_token: rt }), signal: AbortSignal.timeout(10_000) }).catch(() => null);
-    if (!res || !res.ok) return false;
-    const j = (await res.json()) as { access_token?: string; refresh_token?: string };
-    if (!j.access_token) return false;
-    this.cfg.setSecret('twitch', 'access', j.access_token);
-    if (j.refresh_token) this.cfg.setSecret('twitch', 'refresh', j.refresh_token);
+    const res = await this.fx(`${this.ep.id}/oauth2/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId, grant_type: 'refresh_token', refresh_token: rt }), signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if (!res?.ok) return false;
+    const j = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string };
+    const access = j.access_token;
+    if (!access) return false;
+    // Sessione superata, o segreti cambiati altrove (es. azzeramento delle chiavi): il risultato si scarta.
+    if (session !== this.session || this.cfg.secret('twitch', 'refresh') !== rt) return false;
+    try {
+      this.cfg.transaction(() => {
+        this.cfg.setSecret('twitch', 'access', access);
+        if (j.refresh_token) this.cfg.setSecret('twitch', 'refresh', j.refresh_token);
+      });
+    } catch (e) {
+      // Twitch ha già sostituito il token di rinnovo: annullare il salvataggio locale non lo riporta indietro.
+      throw new TwitchError(500, `Autorizzazione Twitch rinnovata ma non salvata (${e instanceof Error ? e.message : String(e)}): se gli errori continuano, ricollega Twitch in Integrazioni`);
+    }
     return true;
   }
 
-  async helix<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
-    const c = this.config();
-    const token = this.cfg.secret('twitch', 'access');
-    if (!token) throw new TwitchError(401, 'Twitch non autorizzato');
-    const res = await this.fx(`${this.ep.api}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'client-id': c.clientId, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
-    if (res.status === 401 && !retried && (await this.refresh())) return this.helix<T>(method, path, body, true);
+  private send(token: string, clientId: string, method: string, path: string, body?: unknown) {
+    return this.fx(`${this.ep.api}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'client-id': clientId, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+  }
+
+  private async result<T>(res: Awaited<ReturnType<TwitchConnector['fx']>>): Promise<T> {
     if (res.status === 429) throw new TwitchError(429, 'Limite di richieste Twitch raggiunto');
     const text = await res.text();
     const j = text ? (JSON.parse(text) as T & { message?: string }) : ({} as T & { message?: string });
@@ -302,13 +421,31 @@ export class TwitchConnector implements Connector {
     return j;
   }
 
-  /** Token salvato, solo se l'account collegato in questo momento è `userId`. */
-  private tokenFor(userId: string): string {
-    const linked = this.config().userId;
+  /** Token della sessione indicata; mai quello di una sessione che l'ha sostituita. */
+  private tokenOf(session: OAuthSession): string {
+    if (session !== this.session) throw new TwitchError(409, 'Il collegamento Twitch è cambiato durante l’operazione: richiesta non inviata');
     const token = this.cfg.secret('twitch', 'access');
-    if (!linked || !token) throw new TwitchError(401, 'Twitch non autorizzato: nessun account collegato');
-    if (linked !== userId) throw new TwitchError(403, 'L’account Twitch collegato non è quello del canale richiesto');
+    if (!token) throw new TwitchError(401, 'Twitch non autorizzato');
     return token;
+  }
+
+  /** Richiesta Helix legata alla sessione di chi la chiede: dopo un 401 un solo secondo invio, con un token della stessa sessione. */
+  private async helix<T>(session: OAuthSession, method: string, path: string, body?: unknown): Promise<T> {
+    const token = this.tokenOf(session);
+    let res = await this.send(token, this.config().clientId, method, path, body);
+    if (res.status === 401) {
+      const renewed = await this.renew(session, token);
+      if (renewed || session !== this.session) res = await this.send(this.tokenOf(session), this.config().clientId, method, path, body);
+    }
+    return this.result<T>(res);
+  }
+
+  /** Token della sessione, solo se l'account collegato in questo momento è `userId`. */
+  private tokenFor(session: OAuthSession, userId: string): string {
+    const linked = this.config().userId;
+    if (!linked || !this.cfg.secret('twitch', 'access')) throw new TwitchError(401, 'Twitch non autorizzato: nessun account collegato');
+    if (linked !== userId) throw new TwitchError(403, 'L’account Twitch collegato non è quello del canale richiesto');
+    return this.tokenOf(session);
   }
 
   /** A chi appartiene un token secondo Twitch; `null` se non è più valido. */
@@ -322,35 +459,35 @@ export class TwitchConnector implements Connector {
   }
 
   /**
-   * Richiesta Helix inviata solo con un token che Twitch attribuisce a `userId` (D-89). Account salvato e token si scrivono in momenti
-   * diversi (durante un collegamento il token nuovo arriva prima del nome): confrontare la sola configurazione non basta.
-   * Tra l'ultimo controllo e la partenza della richiesta non ci sono attese: `helix` legge lo stesso token appena verificato.
-   * Come in `helix`, dopo un 401 (richiesta non eseguita) un solo rinnovo; ogni altro errore, timeout compreso, non si ripete.
+   * Richiesta Helix inviata solo con un token che Twitch attribuisce a `userId` (D-89). Le installazioni precedenti possono avere
+   * account e token incoerenti già salvati: confrontare la sola configurazione non basta. Parte esattamente il token appena
+   * verificato, senza attese dopo l'ultimo controllo. Come in `helix`, dopo un 401 (richiesta non eseguita) un solo rinnovo e mai
+   * un token di un'altra sessione; ogni altro errore, timeout compreso, non si ripete.
    */
-  private async helixAs<T>(userId: string, method: string, path: string, body?: unknown): Promise<T> {
+  private async helixAs<T>(session: OAuthSession, userId: string, method: string, path: string, body?: unknown): Promise<T> {
     let renewed = false;
     for (let i = 0; i < 4; i++) {
-      const token = this.tokenFor(userId);
+      const token = this.tokenFor(session, userId);
       const owner = await this.tokenOwner(token);
-      if (this.tokenFor(userId) !== token) continue; // sostituito nel frattempo: si verifica quello nuovo
+      if (this.tokenFor(session, userId) !== token) continue; // rinnovato nel frattempo: si verifica quello nuovo
       if (owner !== null && owner !== userId) throw new TwitchError(403, 'L’autorizzazione Twitch appartiene a un altro account: nessuna richiesta inviata');
       if (owner !== null) {
         try {
-          return await this.helix<T>(method, path, body, true);
+          return await this.result<T>(await this.send(token, this.config().clientId, method, path, body));
         } catch (e) {
           if (!(e instanceof TwitchError && e.status === 401) || renewed) throw e;
         }
       }
       if (renewed) break;
       renewed = true;
-      // Se il token è già cambiato (rinnovo di un'altra richiesta) si verifica quello, senza rinnovare di nuovo.
-      if (this.tokenFor(userId) === token && !(await this.refresh()) && this.tokenFor(userId) === token) break;
+      if (!(await this.renew(session, token)) && this.tokenFor(session, userId) === token) break;
     }
     throw new TwitchError(401, 'Autorizzazione Twitch non valida: ricollega Twitch in Integrazioni');
   }
 
   // --- Connettore ---------------------------------------------------------------------
   async start(ctx: ConnectorContext): Promise<void> {
+    this.closeRun();
     this.ctx = ctx;
     this.stopped = false;
     const c = this.config();
@@ -358,41 +495,63 @@ export class TwitchConnector implements Connector {
       ctx.setStatus(c.clientId ? 'needs_auth' : 'disabled', c.clientId ? 'Autorizza StreamForge su Twitch' : 'Non configurato');
       return;
     }
-    this.connect(this.ep.eventsub);
-    this.validateTimer = setInterval(() => void this.validate(), 3600_000);
-    this.validateTimer.unref();
+    const run: EventSubRun = { ctx, session: this.session, ws: null, sockets: new Set(), subscribing: null, keepaliveTimer: null, retryTimer: null, validateTimer: null };
+    this.run = run;
+    this.connect(run, this.ep.eventsub);
+    run.validateTimer = setInterval(() => void this.validate(run), 3600_000);
+    run.validateTimer.unref();
   }
 
+  /** Ferma EventSub e annulla il tentativo di collegamento in corso; l'autorizzazione resta valida per il prossimo avvio. */
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.keepaliveTimer) clearTimeout(this.keepaliveTimer);
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    if (this.validateTimer) clearInterval(this.validateTimer);
-    this.ws?.close();
-    this.ws = null;
+    this.link = null;
+    this.ctx = null;
+    this.closeRun();
   }
 
-  private async validate(): Promise<void> {
-    const t = this.cfg.secret('twitch', 'access');
-    if (!t) return;
-    const res = await this.fx(`${this.ep.id}/oauth2/validate`, { headers: { authorization: `OAuth ${t}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
-    if (res?.status === 401 && !(await this.refresh())) this.ctx?.setStatus('needs_auth', 'Autorizzazione scaduta o revocata: ricollega Twitch');
+  /** Da qui in poi nessuna callback del ciclo chiuso ha effetto: timer, messaggi, sottoscrizioni, controllo orario. */
+  private closeRun(): void {
+    const run = this.run;
+    if (!run) return;
+    this.run = null;
+    if (run.keepaliveTimer) clearTimeout(run.keepaliveTimer);
+    if (run.retryTimer) clearTimeout(run.retryTimer);
+    if (run.validateTimer) clearInterval(run.validateTimer);
+    for (const ws of run.sockets) ws.close();
   }
 
-  private armKeepalive() {
-    if (this.keepaliveTimer) clearTimeout(this.keepaliveTimer);
-    this.keepaliveTimer = setTimeout(() => this.ws?.close(4000, 'keepalive'), this.keepaliveMs + 5000);
-    this.keepaliveTimer.unref();
+  private async validate(run: EventSubRun): Promise<void> {
+    try {
+      const t = this.tokenOf(run.session);
+      const res = await this.fx(`${this.ep.id}/oauth2/validate`, { headers: { authorization: `OAuth ${t}` }, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      if (res?.status !== 401 || this.run !== run) return;
+      if ((await this.renew(run.session, t)) || this.run !== run) return;
+      run.ctx.setStatus('needs_auth', 'Autorizzazione scaduta o revocata: ricollega Twitch');
+    } catch (e) {
+      if (this.run === run) run.ctx.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'Controllo dell’autorizzazione Twitch non riuscito');
+    }
   }
 
-  private connect(url: string, reconnecting = false) {
-    if (this.stopped) return;
-    this.ctx?.setStatus('connecting');
+  private armKeepalive(run: EventSubRun, ws: WebSocket) {
+    if (run.keepaliveTimer) clearTimeout(run.keepaliveTimer);
+    run.keepaliveTimer = setTimeout(() => ws.close(4000, 'keepalive'), this.keepaliveMs + 5000);
+    run.keepaliveTimer.unref();
+  }
+
+  private connect(run: EventSubRun, url: string, reconnecting = false) {
+    if (this.run !== run) return;
+    run.ctx.setStatus('connecting');
     const ws = new WebSocket(url);
-    const old = reconnecting ? this.ws : null;
-    this.ws = ws;
+    run.ws = ws;
+    run.sockets.add(ws);
+    // Il controllo di vita segue la connessione corrente; quello di una precedente non deve chiudere la nuova.
+    if (reconnecting) this.armKeepalive(run, ws);
+    else if (run.keepaliveTimer) clearTimeout(run.keepaliveTimer);
     ws.onmessage = (m) => {
-      this.armKeepalive();
+      if (this.run !== run) return; // connettore fermato o sessione sostituita
+      const current = run.ws === ws;
+      if (current) this.armKeepalive(run, ws);
       let msg: { metadata?: { message_id?: string; message_type?: string; subscription_type?: string }; payload?: { session?: { id: string; keepalive_timeout_seconds?: number; reconnect_url?: string }; event?: Ev; subscription?: { type: string; status?: string } } };
       try {
         msg = JSON.parse(String(m.data));
@@ -401,17 +560,19 @@ export class TwitchConnector implements Connector {
       }
       const t = msg.metadata?.message_type;
       if (t === 'session_welcome') {
+        if (!current) return;
         const s = msg.payload!.session!;
         this.keepaliveMs = (s.keepalive_timeout_seconds ?? 10) * 1000;
         this.attempt = 0;
-        if (old) old.close(1000, 'reconnected');
+        for (const old of run.sockets) if (old !== ws) old.close(1000, 'reconnected');
         // Dopo un session_reconnect le sottoscrizioni restano valide: non si ricreano.
-        if (!reconnecting) void this.subscribeAll(s.id);
-        else this.ctx?.setStatus('connected');
+        if (!reconnecting) void this.subscribeAll(run, s.id);
+        else run.ctx.setStatus('connected');
       } else if (t === 'session_reconnect') {
         const u = msg.payload?.session?.reconnect_url;
-        if (u && /^wss:\/\/|^ws:\/\//.test(u)) this.connect(u, true);
+        if (current && u && /^wss:\/\/|^ws:\/\//.test(u)) this.connect(run, u, true);
       } else if (t === 'notification') {
+        // Durante un session_reconnect gli eventi arrivano ancora dalla connessione precedente: si accettano da entrambe.
         const id = msg.metadata!.message_id!;
         // Twitch può consegnare due volte lo stesso messaggio: deduplica qui e sull'Event Bus.
         if (this.seen.has(id)) return;
@@ -422,52 +583,61 @@ export class TwitchConnector implements Connector {
           const own = this.sent.match(typeof ev.data?.messageId === 'string' ? ev.data.messageId : null, ev.message, !!ev.user?.id && ev.user.id === this.config().userId);
           if (own) ev.data = { ...ev.data, isBot: true, __origin: own };
         }
-        if (ev) this.ctx?.emit(ev);
+        if (ev) run.ctx.emit(ev);
       } else if (t === 'revocation') {
-        this.ctx?.log.warn({ type: msg.payload?.subscription?.type, status: msg.payload?.subscription?.status }, 'Sottoscrizione EventSub revocata');
-        if (msg.payload?.subscription?.status === 'authorization_revoked') this.ctx?.setStatus('needs_auth', 'Autorizzazione revocata su Twitch');
+        run.ctx.log.warn({ type: msg.payload?.subscription?.type, status: msg.payload?.subscription?.status }, 'Sottoscrizione EventSub revocata');
+        if (msg.payload?.subscription?.status === 'authorization_revoked') run.ctx.setStatus('needs_auth', 'Autorizzazione revocata su Twitch');
       }
     };
     ws.onclose = (ev) => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      if (this.stopped) return;
-      if (ev.code === 4003 || ev.code === 4004) this.ctx?.log.warn({ code: ev.code }, 'EventSub: sessione chiusa');
+      run.sockets.delete(ws);
+      if (this.run !== run || run.ws !== ws) return;
+      run.ws = null;
+      run.subscribing = null;
+      if (ev.code === 4003 || ev.code === 4004) run.ctx.log.warn({ code: ev.code }, 'EventSub: sessione chiusa');
       const delay = Math.min(60_000, 1000 * 2 ** this.attempt++) * (0.8 + Math.random() * 0.4);
-      this.ctx?.setStatus('connecting', `Riconnessione tra ${Math.round(delay / 1000)} s`);
-      this.retryTimer = setTimeout(() => this.connect(this.ep.eventsub), delay);
-      this.retryTimer.unref();
+      run.ctx.setStatus('connecting', `Riconnessione tra ${Math.round(delay / 1000)} s`);
+      run.retryTimer = setTimeout(() => this.connect(run, this.ep.eventsub), delay);
+      run.retryTimer.unref();
     };
     ws.onerror = () => undefined;
   }
 
-  private async subscribeAll(sessionId: string) {
+  /** Si interrompe se la connessione per cui crea le sottoscrizioni cade o il ciclo finisce; un session_reconnect non la ferma. */
+  private async subscribeAll(run: EventSubRun, sessionId: string) {
+    const mine = {};
+    run.subscribing = mine;
+    const current = () => this.run === run && run.subscribing === mine;
     const uid = this.config().userId;
     const failed: string[] = [];
     for (const s of subscriptions(uid)) {
       try {
-        await this.helix('POST', '/eventsub/subscriptions', { type: s.type, version: s.version, condition: s.condition, transport: { method: 'websocket', session_id: sessionId } });
+        await this.helix(run.session, 'POST', '/eventsub/subscriptions', { type: s.type, version: s.version, condition: s.condition, transport: { method: 'websocket', session_id: sessionId } });
+        if (!current()) return;
       } catch (e) {
+        if (!current()) return;
         if (e instanceof TwitchError && e.status === 409) continue;
         failed.push(s.type);
-        this.ctx?.log.warn({ type: s.type, err: e instanceof Error ? e.message : String(e) }, 'Sottoscrizione EventSub non riuscita');
+        run.ctx.log.warn({ type: s.type, err: e instanceof Error ? e.message : String(e) }, 'Sottoscrizione EventSub non riuscita');
         if (e instanceof TwitchError && e.status === 401) {
-          this.ctx?.setStatus('needs_auth', 'Autorizzazione Twitch non valida');
+          run.ctx.setStatus('needs_auth', 'Autorizzazione Twitch non valida');
           return;
         }
       }
     }
-    this.ctx?.setStatus(failed.length ? 'degraded' : 'connected', failed.length ? `Eventi non disponibili: ${failed.join(', ')}` : null);
+    run.ctx.setStatus(failed.length ? 'degraded' : 'connected', failed.length ? `Eventi non disponibili: ${failed.join(', ')}` : null);
   }
 
   // --- Azioni (Helix) ----------------------------------------------------------------
   async invoke(action: string, p: Record<string, unknown>): Promise<unknown> {
+    // Account e sessione si leggono insieme: ogni richiesta dell'azione resta legata a entrambi, anche dopo un'attesa.
     const uid = this.config().userId;
+    const session = this.session;
     const q = (o: Record<string, string>) => new URLSearchParams(o).toString();
     const userId = async (login: string) => {
       const l = login.replace(/^@/, '').toLowerCase();
       if (!/^\w{1,25}$/.test(l)) throw new TwitchError(400, `Utente non valido: ${login}`);
-      const r = await this.helix<{ data: { id: string }[] }>('GET', `/users?${q({ login: l })}`);
+      const r = await this.helix<{ data: { id: string }[] }>(session, 'GET', `/users?${q({ login: l })}`);
       if (!r.data[0]) throw new TwitchError(404, `Utente Twitch non trovato: ${l}`);
       return r.data[0].id;
     };
@@ -479,7 +649,7 @@ export class TwitchConnector implements Connector {
         const ref = this.sent.begin(message, currentOrigin() ?? freshOrigin('other'));
         let r: { data: { is_sent: boolean; message_id?: string; drop_reason?: { message: string } }[] };
         try {
-          r = await this.helix('POST', '/chat/messages', { broadcaster_id: uid, sender_id: uid, message, ...(p.replyTo ? { reply_parent_message_id: String(p.replyTo) } : {}) });
+          r = await this.helix(session, 'POST', '/chat/messages', { broadcaster_id: uid, sender_id: uid, message, ...(p.replyTo ? { reply_parent_message_id: String(p.replyTo) } : {}) });
         } catch (e) {
           this.sent.cancel(ref);
           throw e;
@@ -492,52 +662,55 @@ export class TwitchConnector implements Connector {
         return r.data[0] ?? null;
       }
       case 'chat.announce':
-        return this.helix('POST', `/chat/announcements?${q({ broadcaster_id: uid, moderator_id: uid })}`, { message: String(p.message ?? '').slice(0, 500), color: String(p.color ?? 'primary') });
+        return this.helix(session, 'POST', `/chat/announcements?${q({ broadcaster_id: uid, moderator_id: uid })}`, { message: String(p.message ?? '').slice(0, 500), color: String(p.color ?? 'primary') });
       case 'chat.shoutout':
-        return this.helix('POST', `/chat/shoutouts?${q({ from_broadcaster_id: uid, to_broadcaster_id: await userId(String(p.user)), moderator_id: uid })}`);
+        return this.helix(session, 'POST', `/chat/shoutouts?${q({ from_broadcaster_id: uid, to_broadcaster_id: await userId(String(p.user)), moderator_id: uid })}`);
       case 'chat.timeout':
       case 'chat.ban':
-        return this.helix('POST', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: await userId(String(p.user)), ...(action === 'chat.timeout' ? { duration: Math.min(Math.max(Number(p.seconds ?? 60), 1), 1_209_600) } : {}), ...(p.reason ? { reason: String(p.reason).slice(0, 500) } : {}) } });
+        return this.helix(session, 'POST', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: await userId(String(p.user)), ...(action === 'chat.timeout' ? { duration: Math.min(Math.max(Number(p.seconds ?? 60), 1), 1_209_600) } : {}), ...(p.reason ? { reason: String(p.reason).slice(0, 500) } : {}) } });
       case 'chat.unban':
-        return this.helix('DELETE', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid, user_id: await userId(String(p.user)) })}`);
+        return this.helix(session, 'DELETE', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid, user_id: await userId(String(p.user)) })}`);
       case 'chat.warn': {
         const reason = String(p.reason ?? '').trim().slice(0, 500);
         if (!reason) throw new TwitchError(400, 'L’avviso richiede un motivo');
         if (!this.config().scopes.includes('moderator:manage:warnings')) throw new TwitchError(403, 'Per gli avvisi serve una nuova autorizzazione: ricollega Twitch in Integrazioni');
-        return this.helix('POST', `/moderation/warnings?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: await userId(String(p.user)), reason } });
+        return this.helix(session, 'POST', `/moderation/warnings?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: await userId(String(p.user)), reason } });
       }
       case 'chat.delete_message':
-        return this.helix('DELETE', `/moderation/chat?${q({ broadcaster_id: uid, moderator_id: uid, message_id: String(p.messageId) })}`);
+        return this.helix(session, 'DELETE', `/moderation/chat?${q({ broadcaster_id: uid, moderator_id: uid, message_id: String(p.messageId) })}`);
       case 'twitch.set_title':
-        return this.helix('PATCH', `/channels?${q({ broadcaster_id: uid })}`, { title: String(p.title).slice(0, 140) });
+        return this.helix(session, 'PATCH', `/channels?${q({ broadcaster_id: uid })}`, { title: String(p.title).slice(0, 140) });
       case 'twitch.set_game': {
-        const g = await this.helix<{ data: { id: string }[] }>('GET', `/games?${q({ name: String(p.game) })}`);
+        const g = await this.helix<{ data: { id: string }[] }>(session, 'GET', `/games?${q({ name: String(p.game) })}`);
         if (!g.data[0]) throw new TwitchError(404, `Categoria non trovata: ${String(p.game)}`);
-        return this.helix('PATCH', `/channels?${q({ broadcaster_id: uid })}`, { game_id: g.data[0].id });
+        return this.helix(session, 'PATCH', `/channels?${q({ broadcaster_id: uid })}`, { game_id: g.data[0].id });
       }
       case 'twitch.marker':
-        return this.helix('POST', '/streams/markers', { user_id: uid, ...(p.description ? { description: String(p.description).slice(0, 140) } : {}) });
+        return this.helix(session, 'POST', '/streams/markers', { user_id: uid, ...(p.description ? { description: String(p.description).slice(0, 140) } : {}) });
       case 'twitch.clip':
-        return this.helix('POST', `/clips?${q({ broadcaster_id: uid })}`);
+        return this.helix(session, 'POST', `/clips?${q({ broadcaster_id: uid })}`);
       case 'twitch.redemption_status': {
         const status = p.status === 'CANCELED' ? 'CANCELED' : 'FULFILLED';
         if (!p.rewardId || !p.redemptionId) throw new TwitchError(400, 'Riscatto non identificato (l’azione deve partire da un riscatto di punti canale)');
         // Il canale lo decide sempre chi chiama: `null` = account collegato, assente = errore (mai un ripiego silenzioso).
         if (p.broadcasterId !== null && (typeof p.broadcasterId !== 'string' || !p.broadcasterId)) throw new TwitchError(400, 'Canale del riscatto non indicato');
         const channel = p.broadcasterId ?? uid;
-        return this.helixAs(channel, 'PATCH', `/channel_points/custom_rewards/redemptions?${q({ broadcaster_id: channel, reward_id: String(p.rewardId), id: String(p.redemptionId) })}`, { status });
+        return this.helixAs(session, channel, 'PATCH', `/channel_points/custom_rewards/redemptions?${q({ broadcaster_id: channel, reward_id: String(p.rewardId), id: String(p.redemptionId) })}`, { status });
       }
       case 'twitch.reward_state':
-        return this.helix('PATCH', `/channel_points/custom_rewards?${q({ broadcaster_id: uid, id: String(p.rewardId) })}`, { is_enabled: p.enabled !== false, is_paused: p.paused === true });
+        return this.helix(session, 'PATCH', `/channel_points/custom_rewards?${q({ broadcaster_id: uid, id: String(p.rewardId) })}`, { is_enabled: p.enabled !== false, is_paused: p.paused === true });
       case 'twitch.rewards': {
-        const all = await this.helix<{ data: { id: string; title: string; cost: number; is_enabled: boolean; is_paused: boolean; is_user_input_required: boolean }[] }>('GET', `/channel_points/custom_rewards?${q({ broadcaster_id: uid })}`);
+        const all = await this.helix<{ data: { id: string; title: string; cost: number; is_enabled: boolean; is_paused: boolean; is_user_input_required: boolean }[] }>(session, 'GET', `/channel_points/custom_rewards?${q({ broadcaster_id: uid })}`);
         // Le ricompense modificabili da StreamForge sono solo quelle create con il suo Client ID.
-        const own = await this.helix<{ data: { id: string }[] }>('GET', `/channel_points/custom_rewards?${q({ broadcaster_id: uid, only_manageable_rewards: 'true' })}`).catch(() => ({ data: [] }));
+        const own = await this.helix<{ data: { id: string }[] }>(session, 'GET', `/channel_points/custom_rewards?${q({ broadcaster_id: uid, only_manageable_rewards: 'true' })}`).catch((e: unknown) => {
+          if (session !== this.session) throw e;
+          return { data: [] };
+        });
         const manageable = new Set(own.data.map((r) => r.id));
         return all.data.map((r) => ({ id: r.id, title: r.title, cost: r.cost, enabled: r.is_enabled, paused: r.is_paused, userInput: r.is_user_input_required, manageable: manageable.has(r.id) }));
       }
       case 'twitch.create_reward':
-        return this.helix('POST', `/channel_points/custom_rewards?${q({ broadcaster_id: uid })}`, { title: String(p.title).slice(0, 45), cost: Math.max(1, Math.trunc(Number(p.cost ?? 100))), prompt: String(p.prompt ?? '').slice(0, 200), is_user_input_required: p.userInput === true, is_global_cooldown_enabled: Number(p.cooldownSec ?? 0) > 0, global_cooldown_seconds: Math.trunc(Number(p.cooldownSec ?? 0)), should_redemptions_skip_request_queue: false });
+        return this.helix(session, 'POST', `/channel_points/custom_rewards?${q({ broadcaster_id: uid })}`, { title: String(p.title).slice(0, 45), cost: Math.max(1, Math.trunc(Number(p.cost ?? 100))), prompt: String(p.prompt ?? '').slice(0, 200), is_user_input_required: p.userInput === true, is_global_cooldown_enabled: Number(p.cooldownSec ?? 0) > 0, global_cooldown_seconds: Math.trunc(Number(p.cooldownSec ?? 0)), should_redemptions_skip_request_queue: false });
     }
     throw new TwitchError(400, `Azione non supportata: ${action}`);
   }
