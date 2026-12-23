@@ -32,13 +32,15 @@ Integrazioni).
 ## Identità e provenienza dei riscatti (in sviluppo per la 0.4.0)
 
 > Basi interne, non presenti nelle versioni pubblicate. I collegamenti tra ricompense e Community si
-> possono solo configurare con le API interne: **non sono operativi**, non si possono attivare, non
-> consegnano oggetti e non aggiornano Twitch. Decisioni: D-80…D-91 in `DECISIONS.md`.
+> possono solo configurare con le API interne: **non sono operativi**, non si possono attivare e quindi non
+> consegnano oggetti; non aggiornano Twitch. Decisioni: D-80…D-91 in `DECISIONS.md`.
 
 - **Identità canonica**: `(platform, broadcaster_id, redemption_id)` (D-81).
 - **Canale**: alla ricezione, `broadcaster_user_id` della notifica viene salvato nell'evento come
   `broadcasterId`. Se manca o non è un id Twitch valido (solo cifre) il campo si omette; non si usa mai
   al suo posto l'account collegato.
+- **Istante del riscatto**: `redeemed_at` della notifica viene salvato com'è in `redeemedAt`, solo se è un
+  istante UTC RFC 3339. Se manca si omette; l'ora di ricezione (`occurredAt`) non lo sostituisce mai.
 - **Dati autorevoli**: il motore conserva un riferimento all'evento di avvio e
   `engine.provenance(ctx)` rilegge i dati dall'Event Bus.
 
@@ -51,22 +53,165 @@ Integrazioni).
   | `none` | avvio diretto: manuale, API, debugger, premio dello Shop |
   | `unverified` | provenienza non dimostrabile |
 
-  Solo il primo caso potrà autorizzare una consegna.
+  Solo il primo caso può autorizzare una consegna, e solo se l'evento contiene anche l'istante del riscatto.
 - **Argomenti informativi**: `%broadcasterId%`, `%rewardId%`, `%redemptionId%` e gli altri servono alle
   automazioni, si possono riscrivere e non provano nulla.
 - **Azioni figlie, macro, tentativi, Riesegui e riavvio** conservano l'evento originale. Riesegui di un
-  riscatto autentico resta autentico: chi consegnerà dovrà deduplicare per identità canonica.
+  riscatto autentico resta autentico: chi consegnerà dovrà deduplicare per identità canonica (vedi sotto).
 - **Cambio account**: un evento ricevuto per un canale resta di quel canale anche se poi se ne collega
   un altro.
 - **Eventi precedenti**: senza canale salvato, `broadcasterId` resta `null`. Nessuna ricostruzione.
 
-Ancora da realizzare: la consegna con registro e deduplicazione, il confronto con il canale del
-collegamento e, prima di ogni aggiornamento remoto, con l'account autorizzato. «Completa/rimborsa
-riscatto» usa ancora gli argomenti dell'automazione.
+## Consegna all'inventario e registro (in sviluppo per la 0.4.0)
+
+> Il meccanismo esiste ma **resta inerte**: consegna solo per un collegamento attivo, e nessuna API permette
+> di attivarne uno (`enabled: true` è rifiutato). I wrapper generati restano provvisori: spenti, e se accesi
+> a mano falliscono senza consegnare.
+
+### Acquisizione
+
+Tutti i percorsi passano da `ChannelRewardDelivery`. Quello operativo è la sotto-azione
+`community.channel_reward`, con `engine.provenance(ctx)`; esiste anche un ingresso da un evento del bus
+(`fromEvent`), oggi usato solo dai test: nessun ascoltatore è collegato.
+
+Un riscatto nuovo si registra solo se: la provenienza è autentica e completa, l'evento non è di prova, esiste
+un collegamento all'inventario non archiviato per **quello stesso canale e quella stessa ricompensa**, il
+collegamento è attivo e il riscatto non è precedente ad `active_since` (l'istante esatto è compreso).
+`active_since` è l'orologio di StreamForge, `redeemedAt` quello di Twitch: uno scarto tra i due orologi
+sposta il confine di altrettanto.
+
+### Una sola consegna
+
+- Il registro ha una riga per identità canonica. La chiave dell'inventario è
+  `cprw:<piattaforma>:<canale>:<riscatto>` (al massimo 113 caratteri su 200, mai troncata): non dipende da
+  collegamento, azione, nodo o esecuzione. La deduplicazione del bus per `sourceId` non cambia.
+- Notifiche doppie, nodi o azioni diversi, nuovi tentativi, Riesegui, riavvio, modifica, archiviazione e
+  ricreazione del collegamento portano quindi alla stessa consegna.
+- Trovare la chiave non basta: si confrontano tipo, autore, riferimento, spettatore, oggetto, quantità,
+  durata e movimenti. Se coincidono la consegna è riconosciuta; altrimenti è un conflitto, senza altre
+  consegne e senza correzioni.
+
+### Configurazione applicata
+
+All'acquisizione la riga fissa collegamento, ricompensa e, in `applied`, tipo, oggetto, quantità, durata e
+opzioni. Non cambia più. Non contiene testo dello spettatore, token o risposte di Twitch.
+
+**Durata (D-92).** All'acquisizione si fissa la durata **effettiva**: quella del collegamento se indicata,
+altrimenti quella del catalogo in quel momento. Attenzione a `expiresInSec: null`:
+
+- nel **collegamento** significa «durata del catalogo»;
+- in **`applied`** significa solo «senza scadenza».
+
+La scadenza parte dalla **consegna riuscita**: un tentativo fallito non consuma la durata. Si calcola una
+volta e resta nell'operazione. Le modifiche successive a catalogo o collegamento non cambiano nulla.
+
+Per questo `InventoryService.grant()` distingue tre richieste: durata omessa (TTL attuale del catalogo, come
+sempre), numero di secondi, `null` (senza scadenza qualunque sia il catalogo). `null` è ammesso solo per i
+servizi interni: `community.give_item`, chat e API non lo possono chiedere. Ha un'impronta propria; quelle
+delle richieste già esistenti non cambiano, quindi le operazioni storiche restano riconoscibili.
+
+### Atomicità
+
+Riga del registro, operazione, movimento, saldo e passaggio a `delivered` stanno in una sola transazione
+SQLite; l'assegnazione dell'inventario vi partecipa con un savepoint. Un errore imprevisto annulla tutto,
+acquisizione compresa.
+
+### Stati locali
+
+| Stato | Significato | Passaggi |
+|---|---|---|
+| `received` | registrato, non consegnato (`errorCode`: `busy`, `configuration_error` o un'incoerenza) | a `delivered` o `rejected` |
+| `delivered` | consegnato, con `op_id` | definitivo |
+| `rejected` | rifiuto certo: `disabled`, `not_found`, `limit`, `blocked` | definitivo; il recupero manuale non esiste ancora |
+| `started` | riservato ai collegamenti a un'azione | non usato |
+
+Se il collegamento viene spento o archiviato, un riscatto `received` resta fermo: nessuna ripresa automatica.
+
+Gli errori restano separati (D-92):
+
+- **rifiuto definitivo**: l'inventario dice no allo spettatore; la riga diventa `rejected`;
+- **condizione temporanea**: si può ripetere;
+- **errore di configurazione**: la richiesta non è valida (es. scadenza oltre il massimo). Non è un rifiuto
+  dello spettatore: la riga resta `received`;
+- **conflitto di integrità**: registro e inventario non coincidono. Nessuna correzione e nessuna revoca;
+- **errore inatteso**: annulla tutto e fa fallire il nodo.
+
+Stato salvato e risposta al chiamante sono distinti: se lo spettatore viene bloccato dopo la consegna, la riga
+resta `delivered`, ma al chiamante l'esito non si mostra.
+
+I campi remoti restano `unknown` e senza intenzioni: StreamForge non ha chiesto né visto nulla.
+
+### Sotto-azione `community.channel_reward`
+
+Nessun parametro. Un esito negativo si legge dagli argomenti e non fa fallire il nodo; un errore imprevisto
+lo fa fallire e nulla è stato scritto. Richiede la 0.4.0 anche nei file esportati.
+
+| `%channelRewardStatus%` | Significato | `%channelRewardError%` |
+|---|---|---|
+| `delivered` | consegna eseguita ora | vuoto |
+| `already_delivered` | consegna già registrata, nessun movimento | vuoto |
+| `not_applicable` | nessun collegamento attivo per questo riscatto, o esito non mostrabile | `no_link`, `action_link`, `link_disabled`, `link_archived`, `before_activation`, `blocked` |
+| `rejected` | rifiuto definitivo | motivo del rifiuto |
+| `temporary` | da ripetere | `busy` (riscatto registrato), `database_busy` (nessuna scrittura) |
+| `configuration_error` | richiesta non valida: riscatto in attesa, da riconciliare | `invalid` |
+| `conflict` | dati incoerenti, da riconciliare | `redemption_mismatch`, `snapshot_invalid`, `operation_mismatch`, `operation_missing`, `operation_unexpected`, `unexpected_state` |
+| `unverified` | provenienza insufficiente | `no_event`, `derived`, `unverified`, `not_redemption`, `test_event`, `missing_broadcaster`, `missing_timestamp`, `invalid_identity` |
+
+`%channelRewardItem%` e `%channelRewardQuantity%` hanno un valore solo con i primi due esiti. `not_applicable`
+con `blocked` è uno spettatore bloccato **dopo** la consegna: l'esito salvato non si mostra (D-73).
+
+**Nuovi tentativi: non ancora realizzati.** Oggi con `temporary` l'esecuzione termina senza consegna e nessuno
+la ripete. Indirizzo approvato per i wrapper (Step 4.6.2d): solo con `temporary` il wrapper fallirà di proposito
+e userà i tentativi già esistenti delle automazioni, 5 in tutto, con attese di 5, 10, 20 e 40 secondi. Mai per
+`configuration_error`, `conflict`, `rejected` o `unverified`. Esauriti i tentativi, nessun aggiornamento su Twitch.
+
+### Consultare il registro
+
+`GET /api/v1/community/channel-rewards/redemptions` — permesso `community:read`, sola lettura, nessuna
+chiamata a Twitch.
+
+| Parametro | Valore |
+|---|---|
+| `linkId` | solo i riscatti di quel collegamento, anche archiviato |
+| `status` | `received`, `delivered`, `rejected`, `started` |
+| `limit` | da 1 a 200, predefinito 50 |
+| `before` | `nextBefore` della pagina precedente |
+
+```json
+{
+  "redemptions": [{
+    "platform": "twitch", "broadcasterId": "1001", "redemptionId": "…", "rewardId": "…", "linkId": "…",
+    "user": "twitch:ada", "redeemedAt": 1797760800123,
+    "applied": { "kind": "inventory", "itemId": "…", "quantity": 1, "expiresInSec": null, "targetActionId": null },
+    "status": "delivered", "operationId": "…", "errorCode": null, "createdAt": 1797760801000, "updatedAt": 1797760801000
+  }],
+  "nextBefore": null
+}
+```
+
+Ordine: dal più recente, poi per canale e riscatto (totale, senza doppioni tra le pagine). Istanti in
+millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
+
+### Limiti attuali
+
+- Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, aggiornamenti su Twitch,
+  recupero manuale, interfaccia nella dashboard.
+- **Ripristino di un backup: protezione non ancora realizzata.** Il registro può essere più vecchio delle
+  consegne già fatte, e code ed eventi sospesi ripartono. Requisiti approvati (D-93), da realizzare **prima** di
+  permettere l'attivazione: collegamenti spenti prima che le code ripartano; riscatti sospesi fermi fino a una
+  riconciliazione amministrativa, senza affidarsi solo ad `active_since`; registro conservato; nessuna revoca e
+  nessuna chiamata a Twitch automatiche; riattivazione esplicita con un nuovo `active_since`. L'assenza di una
+  riga non prova nulla sullo stato in Twitch. Il protocollo tecnico è da definire e verificare.
+- **Sostituzione manuale di `streamforge.db`: StreamForge non può accorgersene** e nessuna protezione automatica
+  scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
+  `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
+  esecuzioni e le consegne rimaste in coda.
+- «Completa/rimborsa riscatto» usa ancora gli argomenti dell'automazione.
 
 ## Verificato e non verificato
 
 - Test automatici con un **server Twitch simulato** (Device Code Flow, sottoscrizioni EventSub,
   notifiche duplicate, chat, aggiornamento dello stato del riscatto): `integrations.test.ts`,
-  `effects.test.ts`; provenienza e canale: `p4-event-provenance.test.ts`.
+  `effects.test.ts`; provenienza e canale: `p4-event-provenance.test.ts`;
+  consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`.
 - **Non verificato con un account Twitch reale.**

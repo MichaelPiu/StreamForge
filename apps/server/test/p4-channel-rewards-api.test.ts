@@ -124,18 +124,19 @@ beforeEach(async () => {
 describe('F — API e permessi', () => {
   const routes = (id: string): [string, string, () => unknown, string][] => [
     ['GET', CR, () => undefined, 'community:read'],
+    ['GET', `${CR}/redemptions`, () => undefined, 'community:read'],
     ['POST', CR, () => inv({ rewardId: 'rw-3' }), 'community:write'],
     ['PATCH', `${CR}/${id}`, () => ({ quantity: 2 }), 'community:write'],
     ['DELETE', `${CR}/${id}`, () => undefined, 'community:write'],
   ];
 
-  it('esistono solo le quattro rotte di configurazione, con i permessi previsti', async () => {
+  it('esistono solo le quattro rotte di configurazione e la lettura del registro, con i permessi previsti', async () => {
     const reg = registeredRoutes(srv.sf.app).filter((r) => r.url.includes('channel-rewards') && r.method !== 'HEAD');
     expect(reg.map((r) => `${r.method} ${r.url} ${capabilityFor(r.method, r.url)}`).sort()).toEqual([
-      `DELETE ${CR}/:id community:write`, `GET ${CR} community:read`, `PATCH ${CR}/:id community:write`, `POST ${CR} community:write`,
+      `DELETE ${CR}/:id community:write`, `GET ${CR} community:read`, `GET ${CR}/redemptions community:read`, `PATCH ${CR}/:id community:write`, `POST ${CR} community:write`,
     ]);
     const { link } = await create();
-    for (const [m, p] of [['GET', '/redemptions'], ['GET', `/${link.id}/pending`], ['POST', `/${link.id}/redemptions/r/process`], ['POST', `/${link.id}/redemptions/r/status`]] as const) {
+    for (const [m, p] of [['POST', '/redemptions'], ['GET', `/${link.id}/pending`], ['POST', `/${link.id}/redemptions/r/process`], ['POST', `/${link.id}/redemptions/r/status`]] as const) {
       expect((await api(owner, m, `${CR}${p}`, m === 'POST' ? {} : undefined)).status, p).toBe(404);
     }
   });
@@ -273,6 +274,31 @@ describe('G — compatibilità e assenza di effetti', () => {
     expect(['community_inventory', 'community_inventory_ops', 'community_inventory_moves', 'community_redemptions'].map(rows).join()).toBe(inventory);
     expect(tw.requests.filter((r) => r.path.includes('/redemptions') || r.method !== 'GET')).toEqual([]);
     expect(a.link.enabled || b.body.link.enabled).toBe(false);
+  });
+
+  it('collegamento attivato solo nel database di prova: consegna dalla notifica reale, accanto a bonus, Effetti e Soundboard, senza chiamate a Twitch', async () => {
+    const sound = (await api(owner, 'GET', '/api/v1/soundboard')).body.sounds[0].soundId as string;
+    const effect = (await api(owner, 'GET', '/api/v1/effects')).body.effects[0].id as string;
+    const sb = (await api(owner, 'POST', '/api/v1/soundboard/rewards', { soundId: sound, rewardId: 'rw-1' })).body.actionId as string;
+    const fx = (await api(owner, 'POST', '/api/v1/effects/bindings', { kind: 'reward', name: 'Boom', rewardTitle: 'Pozione gratis', effectId: effect })).body.actionId as string;
+    const { link } = await create({ rewardId: 'rw-1', quantity: 2, autoFulfill: false, confirmCoexistence: true });
+    const mine = await mkAction('Consegna', [{ id: 'd', type: 'community.channel_reward', enabled: true, params: {} }], [{ type: 'event.channel_points', criteria: { rewardId: 'rw-1' } }]);
+    const settings = (await api(owner, 'GET', '/api/v1/community')).body.settings;
+    await api(owner, 'PUT', '/api/v1/community/settings', { ...settings, earning: { ...settings.earning, enabled: true, bonuses: { ...settings.earning.bonuses, channelPoints: 7 } } });
+    db().run('UPDATE community_reward_links SET enabled = 1, active_since = ? WHERE id = ?', [Date.UTC(2026, 0, 1), link.id]);
+    tw.requests.length = 0;
+    // Due messaggi diversi per lo stesso riscatto.
+    for (const m of ['a', 'b'])
+      for (const ws of tw.sockets) ws.send(JSON.stringify({ metadata: { message_id: `ev-consegna-${m}`, message_type: 'notification', subscription_type: 'channel.channel_points_custom_reward_redemption.add' }, payload: { subscription: { type: 'channel.channel_points_custom_reward_redemption.add' }, event: { id: 'red-consegna', broadcaster_user_id: '1001', user_id: '12', user_login: 'eva', user_name: 'Eva', user_input: '', status: 'unfulfilled', redeemed_at: '2026-12-20T10:00:00.5Z', reward: { id: 'rw-1', title: 'Pozione gratis', cost: 100 } } } }));
+    const done = (a: string) => db().all<{ args: string }>("SELECT args FROM automation_runs WHERE action_id = ? AND status NOT IN ('queued', 'running') ORDER BY rowid", [a]);
+    const points = () => db().get<{ points: number }>("SELECT points FROM automation_points WHERE user = 'twitch:eva'")?.points ?? 0;
+    await waitUntil(() => [mine, sb, fx].every((a) => done(a).length === 2) && points() === 14, 8000);
+    expect(done(mine).map((r) => (JSON.parse(r.args) as Record<string, unknown>).channelRewardStatus)).toEqual(['delivered', 'already_delivered']);
+    const r = await api(mod, 'GET', `${CR}/redemptions?linkId=${link.id}`);
+    expect(r.body).toMatchObject({ redemptions: [{ redemptionId: 'red-consegna', user: 'twitch:eva', status: 'delivered', redeemedAt: Date.UTC(2026, 11, 20, 10, 0, 0, 500), applied: { itemId: item.id, quantity: 2 } }], nextBefore: null });
+    expect(db().get("SELECT SUM(quantity) AS q FROM community_inventory WHERE user = 'twitch:eva'")).toEqual({ q: 2 });
+    expect(db().all('SELECT 1 FROM automation_runs WHERE action_id = ?', [link.actionId])).toEqual([]);
+    expect(tw.requests).toEqual([]);
   });
 
   it('wrapper acceso e avviato a mano: l’esecuzione fallisce, senza consegne né avvio dell’azione scelta', async () => {

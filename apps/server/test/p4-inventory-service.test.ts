@@ -1745,3 +1745,102 @@ describe('J — drain mirato delle scadenze', { timeout: 60_000 }, () => {
     verified(w);
   });
 });
+
+// ------------------------------------------------------------------------------------------
+describe('assegnazione esplicitamente senza scadenza (Step 4.6.2b.2, D-92)', () => {
+  const base = { user: 'twitch:a', item: 'pozione', quantity: 2, reason: 'prova' };
+  // Impronte prodotte eseguendo il servizio precedente a questo step (sha256 f6be98ed…) sulle stesse richieste: valori letterali, non ricalcolati.
+  const HISTORY = [
+    ['automazione, durata omessa', auto, {}, '91c99d5deefb4846b29008bdcb41e96a514af3a2b4d1f28e28b8fa9619c3cafe', HOUR],
+    ['automazione, durata esplicita', auto, { expiresInSec: 60 }, '58e146a8ad658b48b39c442ae0e3a02845965105802463bd8b86b9b9aed84a84', 60_000],
+    ['amministratore, durata omessa', adm, {}, '6abfeaf763fe0e2ca523bed20e01e560693e05aa6573c12d6ed0686c0ededb5f', HOUR],
+    ['amministratore, durata esplicita', adm, { expiresInSec: 60 }, '13357aee500162f5ec54309d3441d94762b6dc518f8246f1d0d8b6191deee8f5', 60_000],
+    ['amministratore, scadenza assoluta', adm, { expiresAt: T + 5000 }, 'df826faca42b969786d0dd2de418b8318cdf249fde743dda843547d814011ed0', 5000],
+  ] as const;
+
+  it('omessa = catalogo, numero = durata, null = senza scadenza con qualunque catalogo', async () => {
+    const w = await world();
+    const it = w.store.createItem(def('Pozione', { ttlSec: 3600 }));
+    const exp = (extra: Partial<GrantInput>) => ok(grant(w, 'twitch:a', 'pozione', 1, extra, auto)).expiresAt;
+    expect([exp({}), exp({ expiresInSec: 60 }), exp({ expiresInSec: null })]).toEqual([T + HOUR, T + 60_000, 0]);
+    w.store.updateItem(it.id, def('Pozione'));
+    expect([exp({}), exp({ expiresInSec: 60 }), exp({ expiresInSec: null })]).toEqual([0, T + 60_000, 0]);
+    // Un lotto permanente resta uno solo, quello già usato dall'inventario, e si consuma per ultimo.
+    expect(lotsOf(w, 'twitch:a', it.id).sort((a, b) => a[0]! - b[0]!)).toEqual([[0, 3], [T + 60_000, 2], [T + HOUR, 1]]);
+    ok(use(w, 'twitch:a', it.id, 3));
+    expect(lotsOf(w, 'twitch:a', it.id)).toEqual([[0, 3]]);
+    verified(w);
+  });
+
+  it('valori non validi: invalid, senza scritture; per un amministratore anche null, come prima', async () => {
+    const w = await world();
+    w.store.createItem(def('Pozione'));
+    const before = snapshot(w.db);
+    for (const v of [0, -1, 1.5, Number.NaN, Infinity, 8_640_000_000_001, '60', '', true, {}, []]) expect(err(grant(w, 'twitch:a', 'pozione', 1, { expiresInSec: v as number }, auto)), String(v)).toBe('invalid');
+    expect(err(grant(w, 'twitch:a', 'pozione', 1, { expiresInSec: null }))).toBe('invalid');
+    expect(err(grant(w, 'twitch:a', 'pozione', 1, { expiresInSec: null, expiresAt: T + 1 }))).toBe('invalid');
+    expect(err(grant(w, 'twitch:a', 'pozione', 1, { expiresInSec: null, expiresAt: T + 1 }, auto))).toBe('forbidden');
+    expect(err(grant(w, 'twitch:a', 'pozione', 1, { expiresInSec: null }, viewerContext('twitch:a')))).toBe('forbidden');
+    expect(snapshot(w.db)).toBe(before);
+  });
+
+  it.each(HISTORY)('operazione storica (%s): stessa impronta, riconosciuta dopo riavvio e modifica del catalogo', async (_n, ctx, extra, fingerprint, ttl) => {
+    const w = await world();
+    const it = w.store.createItem(def('Pozione', { ttlSec: 3600 }));
+    // La riga è scritta con l'impronta letterale, come la conserva un database esistente.
+    const actor = ctx === adm ? 'admin' : 'automation:act1';
+    const result = { v: 1, kind: 'grant', opId: 'storica', itemId: it.id, itemName: 'Pozione', user: 'twitch:a', quantity: 2, expiresAt: T + ttl };
+    w.store.record({ id: 'storica', idemKey: 'chiave', fingerprint, kind: 'grant', ref: null, actor, reason: 'prova', result, createdAt: T }, [{ user: 'twitch:a', itemId: it.id, itemName: 'Pozione', expiresAt: T + ttl, delta: 2 }]);
+    w.store.updateItem(it.id, def('Pozione', { ttlSec: null }));
+    const before = snapshot(w.db);
+    w.db.close();
+    const db = new Database(w.file);
+    open.push(db);
+    const s = service(db, { t: T + 1000 }, w.blocked, w.audits);
+    expect(s.inv.grant(ctx, { idemKey: 'chiave', ...base, ...extra })).toEqual({ ok: true, duplicate: true, result });
+    // Con la stessa chiave, chiedere «senza scadenza» è un'altra richiesta.
+    expect(err(s.inv.grant(auto, { idemKey: 'chiave', ...base, expiresInSec: null }))).toBe('conflict');
+    expect(snapshot(db)).toBe(before);
+    // Una richiesta nuova e identica produce ancora la stessa impronta.
+    const again = ok(s.inv.grant(ctx, { idemKey: 'nuova', ...base, ...extra }));
+    expect(s.store.operation(again.opId)!.fingerprint).toBe(fingerprint);
+  });
+
+  it('senza scadenza: impronta propria, ripetizione dopo riavvio, conflitto con le altre durate', async () => {
+    const w = await world();
+    const it = w.store.createItem(def('Pozione'));
+    const g: GrantInput = { idemKey: 'P1', ...base, expiresInSec: null };
+    const first = ok(w.inv.grant(auto, g));
+    const fp = w.store.operation(first.opId)!.fingerprint;
+    expect(HISTORY.map((h) => h[3])).not.toContain(fp);
+    w.store.updateItem(it.id, def('Pozione', { ttlSec: 60 }));
+    const before = snapshot(w.db);
+    w.db.close();
+    const db = new Database(w.file);
+    open.push(db);
+    const s = service(db, { t: T + HOUR }, w.blocked, w.audits);
+    expect(s.inv.grant(auto, g)).toEqual({ ok: true, duplicate: true, result: first });
+    for (const extra of [{}, { expiresInSec: 60 }]) expect(err(s.inv.grant(auto, { idemKey: 'P1', ...base, ...extra }))).toBe('conflict');
+    expect(snapshot(db)).toBe(before);
+    expect(inventoryVerify(db)).toEqual({ ok: true, issues: [], truncated: false });
+  });
+
+  it('controlli invariati: blocco, oggetto spento o archiviato, quantità, limite per utente, profilo e audit', async () => {
+    const w = await world();
+    const it = w.store.createItem(def('Pozione', { ttlSec: 60, maxPerUser: 2 }));
+    const off = w.store.createItem(def('Spento', { enabled: false }));
+    const arch = w.store.createItem(def('Archiviato'));
+    w.store.archiveItem(arch.id, T);
+    const g = (item: string, quantity: number) => err(grant(w, 'twitch:a', item, quantity, { expiresInSec: null }, auto));
+    const before = snapshot(w.db);
+    expect([g(off.id, 1), g(arch.id, 1), g('nessuno', 1), g(it.id, 3), g(it.id, 0), g(it.id, INVENTORY_LIMITS.maxGrant + 1)]).toEqual(['disabled', 'disabled', 'not_found', 'limit', 'invalid', 'invalid']);
+    w.blocked.add('twitch:a');
+    expect(g(it.id, 1)).toBe('blocked');
+    expect(snapshot(w.db)).toBe(before);
+    w.blocked.clear();
+    expect(ok(grant(w, 'twitch:a', it.id, 2, { expiresInSec: null }, auto))).toMatchObject({ kind: 'grant', expiresAt: 0, lots: [{ expiresAt: 0, quantity: 2 }], balance: 2 });
+    expect(g(it.id, 1)).toBe('limit');
+    expect(w.audits).toEqual([]);
+    verified(w);
+  });
+});

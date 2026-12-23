@@ -8,6 +8,9 @@
 export const CHANNEL_REWARD_LIMITS = {
   /** Collegamenti non archiviati. */
   maxLinks: 100,
+  /** Riscatti del registro per pagina. */
+  redemptionsPage: 50,
+  maxRedemptionsPage: 200,
 } as const;
 
 export type ChannelRewardKind = 'inventory' | 'action';
@@ -122,4 +125,40 @@ export interface ChannelRewardArchiveResponse {
   id: string;
   archivedAt: number;
   alreadyArchived: boolean;
+}
+
+/** Stato locale di un riscatto. `started` è riservato ai collegamenti a un'azione, non ancora gestiti. */
+export const CHANNEL_REWARD_REDEMPTION_STATUSES = ['received', 'delivered', 'rejected', 'started'] as const;
+export type ChannelRewardRedemptionStatus = (typeof CHANNEL_REWARD_REDEMPTION_STATUSES)[number];
+
+/** Riscatto nel registro (Step 4.6.2b). Descrive solo StreamForge: lo stato su Twitch non è noto e non compare. */
+export interface ChannelRewardRedemption {
+  platform: 'twitch';
+  broadcasterId: string;
+  redemptionId: string;
+  rewardId: string;
+  linkId: string;
+  /** `piattaforma:login` dello spettatore. */
+  user: string;
+  /** Istante del riscatto dichiarato da Twitch. */
+  redeemedAt: number;
+  /**
+   * Configurazione fissata all'acquisizione: può differire da quella attuale del collegamento. Qui `expiresInSec` è la durata
+   * effettiva: `null` = senza scadenza, non «durata del catalogo».
+   */
+  applied: Pick<ChannelRewardLink, 'kind' | 'itemId' | 'quantity' | 'expiresInSec' | 'targetActionId'>;
+  status: ChannelRewardRedemptionStatus;
+  /** Operazione dell'inventario; presente solo con `delivered`. */
+  operationId: string | null;
+  /** Motivo del rifiuto, dell'attesa (`busy`), dell'errore di configurazione (`configuration_error`) o dell'incoerenza da riconciliare. */
+  errorCode: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChannelRewardRedemptionsResponse {
+  /** Dal più recente. */
+  redemptions: ChannelRewardRedemption[];
+  /** Da passare come `before` per la pagina successiva; null = fine. */
+  nextBefore: string | null;
 }

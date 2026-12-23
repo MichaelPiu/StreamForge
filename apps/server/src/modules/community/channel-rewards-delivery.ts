@@ -1,0 +1,248 @@
+/**
+ * Acquisizione autentica e consegna all'inventario dei riscatti dei Channel Points (Step 4.6.2b, D-81…D-83, D-89).
+ *
+ * Unico servizio per ogni percorso: la sotto-azione `community.channel_reward` (`engine.provenance`) e, se servirà,
+ * un ascoltatore di Community (`fromEvent`). L'identità viene solo dall'evento originale salvato nell'Event Bus, mai
+ * dagli argomenti dell'automazione né dall'account collegato. Nessuna chiamata a Twitch, nessun evento pubblicato,
+ * nessun avvio di azioni: i collegamenti di tipo `action` non sono gestiti qui.
+ *
+ * Atomicità. Riga del registro, operazione, movimenti, saldo e passaggio di stato stanno in UNA transazione esterna;
+ * `InventoryService.grant()` vi partecipa con un savepoint. Un rifiuto dell'inventario annulla solo il savepoint e si
+ * registra; un errore imprevisto si rilancia e annulla tutto, compresa l'acquisizione. Tutto è sincrono.
+ *
+ * Durata degli oggetti (D-92). L'acquisizione fissa in `applied` la durata effettiva: quella del collegamento o quella del
+ * catalogo in quel momento; `null` significa solo «senza scadenza» e si chiede all'inventario in modo esplicito. La scadenza
+ * assoluta parte dalla consegna riuscita, si calcola una volta e resta nell'operazione (D-65, D-73).
+ */
+import { INVENTORY_LIMITS, type InventoryOperation, type StreamEvent } from '@streamforge/shared';
+import { MAX_TIME_MS } from '../automation/ledger.ts';
+import { eventActor } from '../automation/engine.ts';
+import { resolveProvenance, type EventProvenance } from '../automation/provenance.ts';
+import type { AppliedConfig, ChannelRewardsStore, RewardRedemptionKey, RewardRedemptionRow } from './channel-rewards-store.ts';
+import { itemNameKey } from './inventory-names.ts';
+import { automationContext, fingerprintOf, normalizeUser, type InventoryErrorCode, type InventoryService } from './inventory-service.ts';
+
+/** Perché la provenienza non basta: nulla è stato registrato. */
+export type UnverifiedReason = 'no_event' | 'derived' | 'unverified' | 'not_redemption' | 'test_event' | 'missing_broadcaster' | 'missing_timestamp' | 'invalid_identity';
+/** Perché il riscatto non riguarda un collegamento attivo: nulla è cambiato. */
+export type NotApplicableReason = 'no_link' | 'action_link' | 'link_disabled' | 'link_archived' | 'before_activation' | 'blocked';
+/** Rifiuti certi dell'inventario: definitivi per il percorso automatico, li riprende solo un operatore (D-85, D-88). */
+export type RejectionReason = Extract<InventoryErrorCode, 'not_found' | 'disabled' | 'limit' | 'blocked'>;
+/** Dati incoerenti: nessuna consegna e nessuna correzione, serve una riconciliazione. */
+export type ConflictReason = 'redemption_mismatch' | 'snapshot_invalid' | 'operation_mismatch' | 'operation_missing' | 'operation_unexpected' | 'unexpected_state';
+
+export type DeliveryOutcome =
+  | { status: 'delivered' | 'already_delivered'; opId: string; itemId: string; itemName: string; quantity: number }
+  | { status: 'not_applicable'; error: NotApplicableReason }
+  | { status: 'rejected'; error: string }
+  /** `busy`: riscatto registrato, consegna da ripetere. `database_busy`: nessuna scrittura. */
+  | { status: 'temporary'; error: 'busy' | 'database_busy' }
+  /** Richiesta che l'inventario non accetta (es. scadenza oltre il massimo): riscatto in attesa, non è un rifiuto dello spettatore. */
+  | { status: 'configuration_error'; error: 'invalid' }
+  | { status: 'conflict'; error: ConflictReason }
+  | { status: 'unverified'; error: UnverifiedReason };
+
+export interface DeliveryPorts {
+  now(): number;
+  /** Evento salvato nell'Event Bus. */
+  event(id: string): StreamEvent | null;
+  blocked(platform: string, login: string): boolean;
+  /** Incoerenza o errore di configurazione da riconciliare a mano: solo una segnalazione. */
+  report(reason: ConflictReason | 'configuration_error', key: RewardRedemptionKey): void;
+}
+
+/** Riscatto autentico: ogni campo viene dalla notifica originale. */
+interface AuthenticRedemption extends RewardRedemptionKey {
+  rewardId: string;
+  user: string;
+  displayName: string;
+  redeemedAt: number;
+  runId: string;
+}
+
+const ID = /^[0-9A-Za-z_-]{1,80}$/;
+const DEFINITIVE: ReadonlySet<InventoryErrorCode> = new Set(['not_found', 'disabled', 'limit', 'blocked']);
+/** Identificativo stabile con cui l'inventario registra chi ha consegnato: non dipende da azione, nodo o collegamento. */
+const SOURCE_ID = 'channel-rewards';
+
+/** Riferimento canonico `piattaforma:canale:riscatto`: al massimo 108 caratteri, mai troncato. */
+export const redemptionRef = (k: RewardRedemptionKey): string => `${k.platform}:${k.broadcasterId}:${k.redemptionId}`;
+/** Chiave dell'inventario (D-81): dipende solo dall'identità canonica. */
+export const redemptionIdemKey = (k: RewardRedemptionKey): string => `cprw:${redemptionRef(k)}`;
+
+/** Istante UTC della notifica Twitch (RFC 3339, fino ai nanosecondi) in millisecondi; `null` se non è valido. */
+export function parseRedeemedAt(v: unknown): number | null {
+  if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/.test(v)) return null;
+  const ms = Date.parse(v);
+  // Un giorno o un'ora inesistenti verrebbero spostati in avanti: il confronto li scopre.
+  return Number.isSafeInteger(ms) && ms >= 0 && ms <= MAX_TIME_MS && new Date(ms).toISOString().slice(0, 19) === v.slice(0, 19) ? ms : null;
+}
+
+/** SQLITE_BUSY o SQLITE_LOCKED, anche nelle varianti estese. */
+const isBusy = (e: unknown): boolean => {
+  const code = e instanceof Error ? (e as Error & { errcode?: unknown }).errcode : undefined;
+  return typeof code === 'number' && [5, 6].includes(code & 0xff);
+};
+
+export class ChannelRewardDelivery {
+  private readonly store: ChannelRewardsStore;
+  private readonly inventory: InventoryService;
+  private readonly p: DeliveryPorts;
+
+  constructor(store: ChannelRewardsStore, inventory: InventoryService, ports: DeliveryPorts) {
+    this.store = store;
+    this.inventory = inventory;
+    this.p = ports;
+  }
+
+  /** Percorso diretto da un evento del bus. L'evento passato indica solo quale rileggere. */
+  fromEvent(e: Pick<StreamEvent, 'id'>): DeliveryOutcome {
+    const saved = this.p.event(e.id);
+    return this.fromProvenance(resolveProvenance({ eventId: e.id, runId: `event:${e.id}` }, saved ? eventActor(saved) : null, (id) => this.p.event(id), eventActor));
+  }
+
+  /** Percorso Automation: `prov` è il risultato di `engine.provenance(ctx)`. */
+  fromProvenance(prov: EventProvenance): DeliveryOutcome {
+    const r = this.authentic(prov);
+    if (typeof r === 'string') return { status: 'unverified', error: r };
+    let out: DeliveryOutcome;
+    try {
+      out = this.store.db.transaction(() => this.process(r));
+    } catch (e) {
+      if (isBusy(e)) return { status: 'temporary', error: 'database_busy' };
+      throw e;
+    }
+    if (out.status === 'conflict' || out.status === 'configuration_error') this.p.report(out.status === 'conflict' ? out.error : out.status, { platform: r.platform, broadcasterId: r.broadcasterId, redemptionId: r.redemptionId });
+    // D-73: a un utente bloccato non si restituisce l'esito salvato. Registro e inventario non cambiano.
+    if (out.status === 'already_delivered' && this.isBlocked(r.user)) return { status: 'not_applicable', error: 'blocked' };
+    return out;
+  }
+
+  private isBlocked(user: string): boolean {
+    const u = normalizeUser(user)!;
+    return this.p.blocked(u.platform, u.login);
+  }
+
+  private authentic(prov: EventProvenance): AuthenticRedemption | UnverifiedReason {
+    if (prov.status !== 'event') return prov.status === 'none' ? 'no_event' : prov.status;
+    if (prov.event.test) return 'test_event';
+    const d = prov.redemption;
+    if (!d) return 'not_redemption';
+    if (d.broadcasterId === null) return 'missing_broadcaster';
+    const redeemedAt = parseRedeemedAt(this.p.event(prov.event.id)?.data.redeemedAt);
+    if (redeemedAt === null) return 'missing_timestamp';
+    const user = normalizeUser(`twitch:${d.viewer.login}`);
+    if (!user || !ID.test(d.redemptionId) || !ID.test(d.rewardId)) return 'invalid_identity';
+    return { platform: 'twitch', broadcasterId: d.broadcasterId, redemptionId: d.redemptionId, rewardId: d.rewardId, user: user.key, displayName: d.viewer.displayName, redeemedAt, runId: prov.runId };
+  }
+
+  /** Dentro la transazione esterna: un'eccezione annulla ogni scrittura, acquisizione compresa. */
+  private process(r: AuthenticRedemption): DeliveryOutcome {
+    const known = this.store.redemption(r);
+    if (known) {
+      if (known.rewardId !== r.rewardId || known.user.toLowerCase() !== r.user || known.redeemedAt !== r.redeemedAt) return { status: 'conflict', error: 'redemption_mismatch' };
+      return this.advance(known, r);
+    }
+    // Canale e ricompensa del riscatto coincidono con quelli del collegamento perché è così che lo si cerca.
+    const link = this.store.linkOf(r.broadcasterId, r.rewardId);
+    if (!link) return { status: 'not_applicable', error: 'no_link' };
+    if (link.kind !== 'inventory') return { status: 'not_applicable', error: 'action_link' };
+    const closed = this.closed(link.id, r.redeemedAt);
+    if (closed) return { status: 'not_applicable', error: closed };
+    return this.advance(this.store.acquire({ linkId: link.id, redemptionId: r.redemptionId, user: r.user, redeemedAt: r.redeemedAt, at: this.p.now() })!.row, r);
+  }
+
+  /** Motivo per cui il collegamento non può consegnare ora; vale anche per un riscatto già registrato ma non concluso. */
+  private closed(linkId: string, redeemedAt: number): NotApplicableReason | null {
+    const l = this.store.link(linkId);
+    if (!l) return 'no_link';
+    if (l.archivedAt !== null) return 'link_archived';
+    if (!l.enabled || l.activeSince === null) return 'link_disabled';
+    return redeemedAt < l.activeSince ? 'before_activation' : null;
+  }
+
+  private advance(row: RewardRedemptionRow, r: AuthenticRedemption): DeliveryOutcome {
+    if (row.applied.kind === 'action') return { status: 'not_applicable', error: 'action_link' };
+    const a = this.snapshot(row.applied);
+    if (!a) return this.conflict(row, 'snapshot_invalid');
+    const op = this.inventory.store.operationByKey(redemptionIdemKey(row));
+    switch (row.localStatus) {
+      case 'delivered':
+        if (!op) return this.conflict(row, 'operation_missing');
+        return op.id === row.opId && this.matches(op, row, a) ? this.already(op) : this.conflict(row, 'operation_mismatch');
+      case 'rejected':
+        // Il motivo del rifiuto resta nel registro anche se l'inventario lo contraddice.
+        return op ? { status: 'conflict', error: 'operation_unexpected' } : { status: 'rejected', error: row.errorCode ?? 'unknown' };
+      case 'started':
+        return this.conflict(row, 'unexpected_state');
+      case 'received':
+        break;
+    }
+    if (op) {
+      if (!this.matches(op, row, a)) return this.conflict(row, 'operation_mismatch');
+      this.store.settle(row, { status: 'delivered', opId: op.id }, this.p.now());
+      return this.already(op);
+    }
+    const closed = this.closed(row.linkId, row.redeemedAt);
+    if (closed) return { status: 'not_applicable', error: closed };
+
+    const g = this.inventory.grant(automationContext({ actionId: SOURCE_ID, runId: r.runId, actingUser: row.user }), {
+      idemKey: redemptionIdemKey(row),
+      user: row.user,
+      displayName: r.displayName,
+      item: a.itemId,
+      quantity: a.quantity,
+      expiresInSec: a.expiresInSec,
+      reason: 'Riscatto Channel Points',
+      ref: redemptionRef(row),
+    });
+    if (g.ok) {
+      // La chiave è appena stata cercata in questa transazione: un duplicato qui sarebbe un errore.
+      if (g.duplicate) throw new Error('Consegna Channel Points: operazione già presente');
+      this.store.settle(row, { status: 'delivered', opId: g.result.opId }, this.p.now());
+      return { status: 'delivered', opId: g.result.opId, itemId: g.result.itemId, itemName: g.result.itemName, quantity: g.result.quantity };
+    }
+    if (g.error === 'busy') {
+      this.store.note(row, 'busy', this.p.now());
+      return { status: 'temporary', error: 'busy' };
+    }
+    if (g.error === 'invalid') {
+      this.store.note(row, 'configuration_error', this.p.now());
+      return { status: 'configuration_error', error: 'invalid' };
+    }
+    if (!DEFINITIVE.has(g.error)) throw new Error(`Consegna Channel Points: esito inatteso dell'inventario (${g.error})`);
+    this.store.settle(row, { status: 'rejected', errorCode: g.error }, this.p.now());
+    return { status: 'rejected', error: g.error };
+  }
+
+  private snapshot(a: AppliedConfig): { itemId: string; quantity: number; expiresInSec: number | null } | null {
+    const { kind, itemId, quantity, expiresInSec } = a;
+    if (kind !== 'inventory' || typeof itemId !== 'string' || !itemId) return null;
+    if (!Number.isSafeInteger(quantity) || quantity! < 1 || quantity! > INVENTORY_LIMITS.maxGrant) return null;
+    if (expiresInSec !== null && (!Number.isSafeInteger(expiresInSec) || expiresInSec < 1)) return null;
+    return { itemId, quantity: quantity!, expiresInSec };
+  }
+
+  /**
+   * L'operazione è proprio la consegna di questo riscatto? La sola chiave non basta (D-81): si confrontano tipo, autore,
+   * riferimento, richiesta (utente, oggetto, quantità, durata: è il fingerprint di `grant`), risultato e movimenti.
+   */
+  private matches(op: InventoryOperation, row: RewardRedemptionRow, a: { itemId: string; quantity: number; expiresInSec: number | null }): boolean {
+    const user = row.user.toLowerCase();
+    const fingerprint = fingerprintOf({ op: 'grant', ctx: 'automation', user, item: itemNameKey(a.itemId), quantity: a.quantity, expiresInSec: a.expiresInSec, expiresAt: null, permanent: a.expiresInSec === null || undefined });
+    if (op.kind !== 'grant' || op.actor !== `automation:${SOURCE_ID}` || op.ref !== redemptionRef(row) || op.fingerprint !== fingerprint) return false;
+    if (op.result.itemId !== a.itemId || op.result.user !== user || op.result.quantity !== a.quantity) return false;
+    const m = this.store.movesOf(op.id);
+    return m.length === 1 && m[0]!.user.toLowerCase() === user && m[0]!.itemId === a.itemId && m[0]!.delta === a.quantity;
+  }
+
+  private already(op: InventoryOperation): DeliveryOutcome {
+    return { status: 'already_delivered', opId: op.id, itemId: String(op.result.itemId), itemName: String(op.result.itemName), quantity: Number(op.result.quantity) };
+  }
+
+  /** Annota l'incoerenza senza cambiare stato, configurazione o inventario. */
+  private conflict(row: RewardRedemptionRow, error: ConflictReason): DeliveryOutcome {
+    this.store.note(row, error, this.p.now());
+    return { status: 'conflict', error };
+  }
+}

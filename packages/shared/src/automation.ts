@@ -426,6 +426,9 @@ export const SUBACTION_CATALOG: SubActionDescriptor[] = [
   // Comandi di chat dell'inventario (Step 4.5.7): usano l'identità autentica del mittente, mai un parametro. Argomenti: chatReply (testo ≤200 caratteri); chat_use → chatUseOk/chatUseDuplicate.
   { type: 'community.chat_inv', category: 'Community', label: 'Comando !inv: inventario del mittente', requires: 'community', params: [] },
   { type: 'community.chat_use', category: 'Community', label: 'Comando !use: consuma un oggetto del mittente', requires: 'community', params: [] },
+  // Channel Points (Step 4.6.2b): nessun parametro, il riscatto è quello autentico che ha avviato l'esecuzione. Argomenti: channelRewardStatus
+  // (delivered, already_delivered, not_applicable, rejected, temporary, configuration_error, conflict, unverified), channelRewardError, channelRewardItem, channelRewardQuantity.
+  { type: 'community.channel_reward', category: 'Community', label: 'Consegna l’oggetto collegato alla ricompensa Channel Points (collegamenti non ancora attivabili)', requires: 'community', params: [] },
   { type: 'community.giveaway_enter', category: 'Community', label: 'Partecipa al giveaway aperto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }] },
   { type: 'community.poll_vote', category: 'Community', label: 'Vota nel sondaggio aperto', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'option', label: 'Opzione (numero)', kind: 'text', default: '%input0%' }] },
   { type: 'community.game', category: 'Community', label: 'Gioco con punti virtuali (dadi, roulette)', requires: 'community', params: [{ key: 'user', label: 'Utente (login)', kind: 'text', default: '%userLogin%' }, { key: 'game', label: 'Gioco', kind: 'select', options: [{ value: 'dice', label: 'Dadi' }, { value: 'roulette', label: 'Roulette' }], default: 'dice' }, { key: 'bet', label: 'Puntata', kind: 'text', default: '%input0%' }, { key: 'choice', label: 'Scelta', kind: 'text', default: '%input1%' }] },
@@ -549,7 +552,7 @@ const EFFECT_STATE = new Set([
   'queue.pause', 'queue.blocking', 'queue.clear', 'counter.update', 'quote.add', 'quote.delete', 'group.add_user', 'group.remove_user', 'group.clear',
   'points.add', 'points.transfer', 'points.award_active', 'file.write',
   'moderation.set_trust', 'moderation.permit_link', 'moderation.reset_strikes',
-  'community.add_points', 'community.add_xp', 'community.buy', 'community.give_item', 'community.use_item', 'community.chat_use', 'community.transfer_item', 'community.giveaway_enter', 'community.poll_vote', 'community.game',
+  'community.add_points', 'community.add_xp', 'community.buy', 'community.give_item', 'community.use_item', 'community.chat_use', 'community.transfer_item', 'community.channel_reward', 'community.giveaway_enter', 'community.poll_vote', 'community.game',
   'soundboard.kill', 'soundboard.mute_user',
   'creator.goal_adjust', 'creator.goal_reset', 'creator.now_playing_set', 'creator.now_playing_clear',
 ]);

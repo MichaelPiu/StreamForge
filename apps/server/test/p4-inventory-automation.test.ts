@@ -171,6 +171,24 @@ describe('A — registrazione e validazione', () => {
     expect(col(b, 'itemDuplicate')).toEqual([false, true]);
   });
 
+  it('«senza scadenza» esplicito resta interno: né `give_item` né l’API amministrativa lo possono chiedere (Step 4.6.2b.2)', async () => {
+    const it1 = istore().createItem(idef('Solo interno', { ttlSec: 3600 }));
+    known('twitch:q2');
+    const bad = await runOnce([node('g', 'community.give_item', { user: 'twitch:q2', item: it1.id, expiresInSec: 'null' })]);
+    expect(lastArgs(bad)).toMatchObject({ itemOk: false, itemError: 'invalid' });
+    // Vuoto o null nel parametro = durata del catalogo, come prima.
+    for (const v of ['', null]) {
+      const a = await runOnce([node('g', 'community.give_item', { user: 'twitch:q2', item: it1.id, expiresInSec: v })]);
+      expect(lastArgs(a)).toMatchObject({ itemOk: true });
+    }
+    expect(lots('twitch:q2', it1.id).reduce((n, l) => n + l.quantity, 0)).toBe(2);
+    expect(lots('twitch:q2', it1.id).every((l) => l.expires_at > Date.now())).toBe(true);
+    const before = snapshot();
+    const r = await inject('POST', '/api/v1/community/profiles/twitch:q2/inventory/adjust', { op: 'grant', item: it1.id, quantity: 1, reason: 'prova', requestId: 'req-permanente-1', expiresInSec: null });
+    expect(r.status).toBe(400);
+    expect(snapshot()).toBe(before);
+  });
+
   it('quantità non valide (0, negativa, frazionaria, > 10.000, non numerica), TTL non valido, riferimenti mancanti: `invalid`/`not_found`, nessun effetto', async () => {
     const it1 = istore().createItem(idef('Quantita'));
     known('twitch:q1');

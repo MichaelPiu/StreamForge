@@ -2,12 +2,13 @@
  * Persistenza dei collegamenti dei Channel Points e del registro dei riscatti (Step 4.6.1, D-81, D-82).
  *
  * Nessun metodo elimina righe: un collegamento si archivia, un riscatto registrato resta. In questa
- * versione nessun metodo attiva un collegamento (`enabled` resta 0) e nulla scrive nel registro
- * dall'EventSub: `acquire()` è solo la primitiva di acquisizione, senza chiamanti operativi.
+ * versione nessun metodo attiva un collegamento (`enabled` resta 0). Il registro lo scrive solo
+ * `ChannelRewardDelivery` (Step 4.6.2b), per i collegamenti attivi: in pratica mai, finché nessuno si può attivare.
  */
 import type { ChannelRewardKind, ChannelRewardLink } from '@streamforge/shared';
 import type { Database } from '../../core/db/database.ts';
 import type { Migration } from '../../core/db/migrate.ts';
+import { InventoryStore } from './inventory-store.ts';
 
 /**
  * Solo aggiunte. Il testo è congelato una volta applicata (il migratore ne confronta il checksum): i
@@ -123,7 +124,10 @@ export type LinkConfig = Pick<ChannelRewardLink, 'itemId' | 'quantity' | 'expire
 /** Dati di un nuovo collegamento. `enabled`, `activeSince` e `archivedAt` non si possono indicare. */
 export type NewLink = LinkConfig & Pick<ChannelRewardLink, 'id' | 'broadcasterId' | 'rewardId' | 'rewardTitle' | 'kind' | 'actionId' | 'createdAt'>;
 
-/** Configurazione fissata all'acquisizione di un riscatto (D-82). */
+/**
+ * Configurazione fissata all'acquisizione di un riscatto (D-82). Qui `expiresInSec` è la durata effettiva, già risolta con il
+ * catalogo (D-92): `null` significa solo «senza scadenza», mentre nel collegamento significa «durata del catalogo».
+ */
 export type AppliedConfig = { kind: ChannelRewardKind } & LinkConfig;
 
 export interface RewardRedemptionKey {
@@ -149,10 +153,60 @@ export interface RewardRedemptionRow extends RewardRedemptionKey {
   updatedAt: number;
 }
 
+interface RedemptionRow {
+  platform: 'twitch';
+  broadcaster_id: string;
+  redemption_id: string;
+  reward_id: string;
+  link_id: string;
+  user: string;
+  redeemed_at: number;
+  applied: string;
+  local_status: RewardRedemptionRow['localStatus'];
+  op_id: string | null;
+  run_id: string | null;
+  remote_status: RewardRedemptionRow['remoteStatus'];
+  remote_observed_at: number | null;
+  remote_pending: RewardRedemptionRow['remotePending'];
+  error_code: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+const toRedemption = (r: RedemptionRow): RewardRedemptionRow => ({
+  platform: r.platform,
+  broadcasterId: r.broadcaster_id,
+  redemptionId: r.redemption_id,
+  rewardId: r.reward_id,
+  linkId: r.link_id,
+  user: r.user,
+  redeemedAt: r.redeemed_at,
+  applied: JSON.parse(r.applied) as AppliedConfig,
+  localStatus: r.local_status,
+  opId: r.op_id,
+  runId: r.run_id,
+  remoteStatus: r.remote_status,
+  remoteObservedAt: r.remote_observed_at,
+  remotePending: r.remote_pending,
+  errorCode: r.error_code,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+/** Posizione nell'elenco dei riscatti: la terna è unica, quindi l'ordine è totale. */
+export interface RedemptionCursor {
+  createdAt: number;
+  broadcasterId: string;
+  redemptionId: string;
+}
+
 export class ChannelRewardsStore {
   readonly db: Database;
+  /** Solo per leggere la durata del catalogo. */
+  private readonly items: InventoryStore;
   constructor(db: Database) {
     this.db = db;
+    this.items = new InventoryStore(db);
   }
 
   links(o: { includeArchived?: boolean } = {}): ChannelRewardLink[] {
@@ -207,7 +261,7 @@ export class ChannelRewardsStore {
   /**
    * Registra un riscatto con la configurazione attuale del collegamento. Se il riscatto è già registrato
    * restituisce la riga esistente senza toccarla: `applied` non cambia più (D-82). Identità e ricompensa si
-   * ricavano dal collegamento. Non consegna nulla e non decide se il collegamento sia attivo.
+   * ricavano dal collegamento; la durata è quella del collegamento o, se manca, quella attuale del catalogo. Non consegna nulla e non decide se il collegamento sia attivo.
    */
   acquire(r: { linkId: string; redemptionId: string; user: string; redeemedAt: number; at: number }): { created: boolean; row: RewardRedemptionRow } | null {
     return this.db.transaction(() => {
@@ -216,7 +270,9 @@ export class ChannelRewardsStore {
       const key: RewardRedemptionKey = { platform: l.platform, broadcasterId: l.broadcasterId, redemptionId: r.redemptionId };
       const known = this.redemption(key);
       if (known) return { created: false, row: known };
-      const applied: AppliedConfig = { kind: l.kind, itemId: l.itemId, quantity: l.quantity, expiresInSec: l.expiresInSec, targetActionId: l.targetActionId, autoFulfill: l.autoFulfill, autoCancel: l.autoCancel };
+      // Un oggetto inesistente non ha una durata da fissare: l'inventario rifiuta la consegna.
+      const ttlSec = l.kind === 'inventory' ? (this.items.item(l.itemId!)?.ttlSec ?? null) : null;
+      const applied: AppliedConfig = { kind: l.kind, itemId: l.itemId, quantity: l.quantity, expiresInSec: l.expiresInSec ?? ttlSec, targetActionId: l.targetActionId, autoFulfill: l.autoFulfill, autoCancel: l.autoCancel };
       this.db.run(
         `INSERT INTO community_reward_redemptions (platform, broadcaster_id, redemption_id, reward_id, link_id, user, redeemed_at, applied, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -227,27 +283,49 @@ export class ChannelRewardsStore {
   }
 
   redemption(k: RewardRedemptionKey): RewardRedemptionRow | null {
-    const r = this.db.get<{
-      reward_id: string; link_id: string; user: string; redeemed_at: number; applied: string; local_status: RewardRedemptionRow['localStatus']; op_id: string | null; run_id: string | null;
-      remote_status: RewardRedemptionRow['remoteStatus']; remote_observed_at: number | null; remote_pending: RewardRedemptionRow['remotePending']; error_code: string | null; created_at: number; updated_at: number;
-    }>('SELECT * FROM community_reward_redemptions WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ?', [k.platform, k.broadcasterId, k.redemptionId]);
-    if (!r) return null;
-    return {
-      ...k,
-      rewardId: r.reward_id,
-      linkId: r.link_id,
-      user: r.user,
-      redeemedAt: r.redeemed_at,
-      applied: JSON.parse(r.applied) as AppliedConfig,
-      localStatus: r.local_status,
-      opId: r.op_id,
-      runId: r.run_id,
-      remoteStatus: r.remote_status,
-      remoteObservedAt: r.remote_observed_at,
-      remotePending: r.remote_pending,
-      errorCode: r.error_code,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    };
+    const r = this.db.get<RedemptionRow>('SELECT * FROM community_reward_redemptions WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ?', [k.platform, k.broadcasterId, k.redemptionId]);
+    return r ? toRedemption(r) : null;
+  }
+
+  /**
+   * Conclude un riscatto ancora `received`: consegnato con la sua operazione, oppure rifiutato con il motivo. Uno stato
+   * già concluso non cambia mai: l'errore annulla la transazione di chi chiama. `applied` e campi remoti non si toccano.
+   */
+  settle(k: RewardRedemptionKey, to: { status: 'delivered'; opId: string } | { status: 'rejected'; errorCode: string }, at: number): void {
+    const { changes } = this.db.run(
+      `UPDATE community_reward_redemptions SET local_status = ?, op_id = ?, error_code = ?, updated_at = MAX(updated_at, ?)
+       WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND local_status = 'received'`,
+      [to.status, to.status === 'delivered' ? to.opId : null, to.status === 'rejected' ? to.errorCode : null, at, k.platform, k.broadcasterId, k.redemptionId],
+    );
+    if (changes !== 1) throw new Error('Riscatto Channel Points non più in attesa');
+  }
+
+  /** Annota un problema senza cambiare stato; ripeterlo non modifica la riga. */
+  note(k: RewardRedemptionKey, errorCode: string, at: number): void {
+    this.db.run('UPDATE community_reward_redemptions SET error_code = ?, updated_at = MAX(updated_at, ?) WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND error_code IS NOT ?', [errorCode, at, k.platform, k.broadcasterId, k.redemptionId, errorCode]);
+  }
+
+  /** Riscatti dal più recente. Senza filtro sul collegamento SQLite scorre l'intero registro. */
+  redemptions(q: { linkId?: string; status?: RewardRedemptionRow['localStatus']; before?: RedemptionCursor; limit: number }): RewardRedemptionRow[] {
+    const where: string[] = [];
+    const p: (string | number)[] = [];
+    if (q.linkId !== undefined) {
+      where.push('link_id = ?');
+      p.push(q.linkId);
+    }
+    if (q.status !== undefined) {
+      where.push('local_status = ?');
+      p.push(q.status);
+    }
+    if (q.before) {
+      where.push('(created_at, broadcaster_id, redemption_id) < (?, ?, ?)');
+      p.push(q.before.createdAt, q.before.broadcasterId, q.before.redemptionId);
+    }
+    return this.db.all<RedemptionRow>(`SELECT * FROM community_reward_redemptions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, broadcaster_id DESC, redemption_id DESC LIMIT ?`, [...p, q.limit]).map(toRedemption);
+  }
+
+  /** Movimenti di un'operazione dell'inventario, per verificarne la coerenza. Sola lettura. */
+  movesOf(opId: string): { user: string; itemId: string; delta: number }[] {
+    return this.db.all('SELECT user, item_id AS itemId, delta FROM community_inventory_moves WHERE op_id = ? ORDER BY seq', [opId]);
   }
 }

@@ -1,17 +1,18 @@
 /**
- * Rotte interne dei collegamenti dei Channel Points (Step 4.6.1): solo configurazione. Il permesso di ogni
- * rotta lo decide core/permissions.ts (prefisso + metodo): lettura = community:read, scrittura =
- * community:write. Non esistono rotte per elaborare riscatti o aggiornare Twitch.
+ * Rotte interne dei collegamenti dei Channel Points: configurazione (Step 4.6.1) e consultazione del registro dei
+ * riscatti (Step 4.6.2b). Il permesso di ogni rotta lo decide core/permissions.ts (prefisso + metodo): lettura =
+ * community:read, scrittura = community:write. Non esistono rotte per elaborare riscatti o aggiornare Twitch.
  *
  * I corpi si leggono a mano, come per l'inventario: Fastify converte i tipi (`"5"` → 5), qui un tipo
  * sbagliato o una proprietà non prevista è un errore.
  */
 import { Type } from 'typebox';
-import { INVENTORY_LIMITS, type ChannelRewardArchiveResponse, type ChannelRewardCreateBody, type ChannelRewardListResponse, type ChannelRewardPatchBody, type ChannelRewardState, CHANNEL_REWARD_LIMITS } from '@streamforge/shared';
+import { INVENTORY_LIMITS, type ChannelRewardArchiveResponse, type ChannelRewardCreateBody, type ChannelRewardListResponse, type ChannelRewardPatchBody, type ChannelRewardRedemption, type ChannelRewardRedemptionsResponse, type ChannelRewardRedemptionStatus, type ChannelRewardState, CHANNEL_REWARD_LIMITS, CHANNEL_REWARD_REDEMPTION_STATUSES } from '@streamforge/shared';
 import type { FastifyRequest } from 'fastify';
 import { HttpError, type App, type Guards } from '../../api/http.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
 import type { ChannelRewardsService } from './channel-rewards.ts';
+import type { RedemptionCursor, RewardRedemptionRow } from './channel-rewards-store.ts';
 import { CommunityError } from './service.ts';
 
 const invalid = (message: string) => new HttpError(400, 'invalid_input', message);
@@ -65,6 +66,31 @@ export function cleanPatchBody(body: unknown): ChannelRewardPatchBody {
   return config(b);
 }
 
+const CURSOR = /^(\d{1,16})\.([1-9]\d{0,19})\.([0-9A-Za-z_-]{1,80})$/;
+function cursor(v: string): RedemptionCursor {
+  const m = CURSOR.exec(v);
+  const createdAt = Number(m?.[1]);
+  if (!m || createdAt > MAX_TIME_MS) throw invalid('before: cursore non valido');
+  return { createdAt, broadcasterId: m[2]!, redemptionId: m[3]! };
+}
+
+/** Solo i campi utili a chi consulta: restano interni i campi remoti, che oggi non dicono nulla, e l'id di esecuzione. */
+const toRedemptionDto = (r: RewardRedemptionRow): ChannelRewardRedemption => ({
+  platform: r.platform,
+  broadcasterId: r.broadcasterId,
+  redemptionId: r.redemptionId,
+  rewardId: r.rewardId,
+  linkId: r.linkId,
+  user: r.user,
+  redeemedAt: r.redeemedAt,
+  applied: { kind: r.applied.kind, itemId: r.applied.itemId, quantity: r.applied.quantity, expiresInSec: r.applied.expiresInSec, targetActionId: r.applied.targetActionId },
+  status: r.localStatus,
+  operationId: r.opId,
+  errorCode: r.errorCode,
+  createdAt: r.createdAt,
+  updatedAt: r.updatedAt,
+});
+
 export function registerChannelRewardRoutes(o: {
   app: App;
   guards: Guards;
@@ -86,6 +112,24 @@ export function registerChannelRewardRoutes(o: {
   app.get(base, { preHandler: guards.auth, schema: { querystring: Type.Object({ includeArchived: Type.Optional(Type.Boolean()) }, { additionalProperties: false }) } }, async (req): Promise<ChannelRewardListResponse> => {
     const q = req.query as { includeArchived?: boolean };
     return { links: await service.list({ includeArchived: q.includeArchived === true }), max: CHANNEL_REWARD_LIMITS.maxLinks };
+  });
+  // Registro dei riscatti: sola lettura, dal database locale.
+  const Query = Type.Object(
+    {
+      linkId: Type.Optional(Type.String({ pattern: ID.source })),
+      status: Type.Optional(Type.Union(CHANNEL_REWARD_REDEMPTION_STATUSES.map((s) => Type.Literal(s)))),
+      before: Type.Optional(Type.String({ maxLength: 120 })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHANNEL_REWARD_LIMITS.maxRedemptionsPage })),
+    },
+    { additionalProperties: false },
+  );
+  app.get(`${base}/redemptions`, { preHandler: guards.auth, schema: { querystring: Query } }, async (req): Promise<ChannelRewardRedemptionsResponse> => {
+    const q = req.query as { linkId?: string; status?: ChannelRewardRedemptionStatus; before?: string; limit?: number };
+    const limit = q.limit ?? CHANNEL_REWARD_LIMITS.redemptionsPage;
+    const rows = service.store.redemptions({ limit: limit + 1, ...(q.linkId !== undefined ? { linkId: q.linkId } : {}), ...(q.status !== undefined ? { status: q.status } : {}), ...(q.before !== undefined ? { before: cursor(q.before) } : {}) });
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    return { redemptions: page.map(toRedemptionDto), nextBefore: rows.length > limit && last ? `${last.createdAt}.${last.broadcasterId}.${last.redemptionId}` : null };
   });
   app.post(base, { preHandler: guards.mutate, schema: { body: Type.Unknown() } }, async (req, reply) => {
     const b = cleanCreateBody(req.body);

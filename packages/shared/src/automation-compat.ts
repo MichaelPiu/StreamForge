@@ -172,7 +172,9 @@ function actionIssues(a: ActionDef, triggers: TriggerDef[], bundle: { actionIds:
 
 /** Sub-action dell'inventario, nate nella 0.4.0 (Step 4.5.5): un file che le contiene richiede almeno la 0.4.0. */
 export const V040_INVENTORY_SUBACTIONS: readonly string[] = ['community.give_item', 'community.use_item', 'community.transfer_item', 'community.get_inventory', 'community.has_item', 'community.chat_inv', 'community.chat_use'];
-const SUB_V040 = new Set(V040_INVENTORY_SUBACTIONS);
+/** Consegna dei Channel Points (Step 4.6.2b): stessa versione minima. */
+export const V040_CHANNEL_REWARD_SUBACTIONS: readonly string[] = ['community.channel_reward'];
+const SUB_V040 = new Set([...V040_INVENTORY_SUBACTIONS, ...V040_CHANNEL_REWARD_SUBACTIONS]);
 /** Trigger introdotti dalla 0.4.0: la 0.3.0 non li conosce e rifiuterebbe il file intero. */
 export const V040_TRIGGERS: readonly string[] = ['community_item_used'];
 const TRIG_V040 = new Set(V040_TRIGGERS);

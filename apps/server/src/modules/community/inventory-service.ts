@@ -287,8 +287,11 @@ export interface GrantInput {
   displayName?: string;
   item: string;
   quantity: number;
-  /** TTL relativo (automazioni e amministratori). Esclude `expiresAt`. */
-  expiresInSec?: number;
+  /**
+   * TTL relativo (automazioni e amministratori). Esclude `expiresAt`. Omesso = TTL attuale del catalogo; `null` = senza
+   * scadenza qualunque sia il catalogo (D-92): solo per i servizi interni in contesto automazione, nessuna API o sotto-azione lo passa.
+   */
+  expiresInSec?: number | null;
   /** Scadenza assoluta futura (solo amministratori). Esclude `expiresInSec`. */
   expiresAt?: number;
   reason?: string;
@@ -493,15 +496,17 @@ export class InventoryService {
     const quantity = cleanQuantity(i.quantity, INVENTORY_LIMITS.maxGrant);
     const reason = cleanReason(i.reason, ctx.kind === 'admin');
     const ref = cleanRef(i.ref);
-    const hasTtl = i.expiresInSec !== undefined;
+    const permanent = i.expiresInSec === null && ctx.kind === 'automation';
+    const hasTtl = i.expiresInSec !== undefined && !permanent;
     const hasAbs = i.expiresAt !== undefined;
     const ttlOk = !hasTtl || (Number.isSafeInteger(i.expiresInSec) && i.expiresInSec! >= 1 && i.expiresInSec! <= MAX_TIME_MS / 1000);
     const absOk = !hasAbs || (Number.isSafeInteger(i.expiresAt) && i.expiresAt! >= 0 && i.expiresAt! <= MAX_TIME_MS);
     // La scadenza assoluta è riservata agli amministratori (D-69); le automazioni usano `expiresInSec`.
     if (hasAbs && ctx.kind !== 'admin') return { ok: false, error: 'forbidden' };
-    if (!key || !user || !item || !quantity || reason === undefined || ref === undefined || !ttlOk || !absOk || (hasTtl && hasAbs)) return { ok: false, error: 'invalid' };
+    if (!key || !user || !item || !quantity || reason === undefined || ref === undefined || !ttlOk || !absOk || ((hasTtl || permanent) && hasAbs)) return { ok: false, error: 'invalid' };
     const admin = ctx.kind === 'admin';
-    const fingerprint = fingerprintOf({ op: 'grant', ctx: ctx.kind, user: user.key, item: itemNameKey(item), quantity, expiresInSec: hasTtl ? i.expiresInSec : null, expiresAt: hasAbs ? i.expiresAt : null, reason: admin ? reason : undefined, ref: admin ? ref : undefined });
+    // `permanent` compare solo quando è chiesto: le impronte delle altre richieste restano quelle di sempre.
+    const fingerprint = fingerprintOf({ op: 'grant', ctx: ctx.kind, user: user.key, item: itemNameKey(item), quantity, expiresInSec: hasTtl ? i.expiresInSec : null, expiresAt: hasAbs ? i.expiresAt : null, reason: admin ? reason : undefined, ref: admin ? ref : undefined, permanent: permanent || undefined });
     const actor = actorOf(ctx);
     return this.mutate({
       kind: 'grant',
@@ -517,7 +522,7 @@ export class InventoryService {
           if (i.expiresAt! <= now) throw new Domain('invalid');
           expiresAt = i.expiresAt!;
         } else {
-          const ttl = hasTtl ? i.expiresInSec! : it.ttlSec;
+          const ttl = permanent ? null : hasTtl ? i.expiresInSec! : it.ttlSec;
           if (ttl !== null) {
             expiresAt = now + ttl * 1000;
             if (!Number.isSafeInteger(expiresAt) || expiresAt > MAX_TIME_MS) throw new Domain('invalid');

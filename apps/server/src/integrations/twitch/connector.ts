@@ -87,6 +87,12 @@ const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v ==
  */
 const broadcasterOf = (e: Ev): { broadcasterId?: string } => (typeof e.broadcaster_user_id === 'string' && /^[1-9]\d{0,19}$/.test(e.broadcaster_user_id) ? { broadcasterId: e.broadcaster_user_id } : {});
 
+/**
+ * Istante del riscatto dichiarato dalla notifica (RFC 3339 in UTC), conservato com'è. Se manca o non ha questa forma si omette: l'ora di
+ * ricezione non lo sostituisce mai. Chi lo usa verifica anche che la data esista.
+ */
+const redeemedAtOf = (e: Ev): { redeemedAt?: string } => (typeof e.redeemed_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/.test(e.redeemed_at) && !Number.isNaN(Date.parse(e.redeemed_at)) ? { redeemedAt: e.redeemed_at } : {});
+
 /** Traduce una notifica EventSub nell'evento normalizzato dell'Event Bus (null = ignorata). */
 export function mapNotification(type: string, e: Ev, messageId: string, selfId: string): Parameters<ConnectorContext['emit']>[0] | null {
   const user = (p: string) => (e[`${p}_id`] ? { id: str(e[`${p}_id`]), login: str(e[`${p}_login`]), displayName: str(e[`${p}_name`]) || str(e[`${p}_login`]) } : null);
@@ -109,7 +115,7 @@ export function mapNotification(type: string, e: Ev, messageId: string, selfId: 
       return { ...base, type: 'raid', user: user('from_broadcaster_user'), data: { viewers: Number(e.viewers ?? 0) } };
     case 'channel.channel_points_custom_reward_redemption.add': {
       const r = (e.reward ?? {}) as { id?: string; title?: string; cost?: number };
-      return { ...base, type: 'channel_points', user: user('user'), message: str(e.user_input) || null, data: { rewardId: str(r.id), rewardTitle: str(r.title), rewardCost: Number(r.cost ?? 0), redemptionId: str(e.id), redemptionStatus: str(e.status), ...broadcasterOf(e) } };
+      return { ...base, type: 'channel_points', user: user('user'), message: str(e.user_input) || null, data: { rewardId: str(r.id), rewardTitle: str(r.title), rewardCost: Number(r.cost ?? 0), redemptionId: str(e.id), redemptionStatus: str(e.status), ...broadcasterOf(e), ...redeemedAtOf(e) } };
     }
     case 'channel.chat.message': {
       const badges = (Array.isArray(e.badges) ? e.badges : []) as { set_id: string }[];

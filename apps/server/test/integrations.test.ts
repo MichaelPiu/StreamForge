@@ -186,6 +186,9 @@ describe('Twitch (server simulato)', () => {
     // il campo si aggiunge e basta: tipo, sourceId, spettatore e altri dati non cambiano
     expect(map({ broadcaster_user_id: '2002', broadcaster_user_login: 'altro' })).toEqual({ ...base, data: { ...base.data, broadcasterId: '2002' } });
     for (const v of [undefined, null, '', '0', '007', 'streamer', '10 01', ' 1001', '1001\n', '-1', '1.5', '1'.repeat(21), 1001, true, ['1001'], { id: '1001' }]) expect(map({ broadcaster_user_id: v }), JSON.stringify(v)).toEqual(base);
+    // istante del riscatto: stessa regola, mai l'ora di ricezione (Step 4.6.2b)
+    expect(map({ redeemed_at: '2026-12-20T10:00:00.17106713Z' })).toEqual({ ...base, data: { ...base.data, redeemedAt: '2026-12-20T10:00:00.17106713Z' } });
+    for (const v of [undefined, null, '', 'ieri', '2026-12-20', '2026-12-20T10:00:00', '2026-12-20T10:00:00+01:00', '2026-13-01T10:00:00Z', ' 2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z\n', 1766224800000, ['2026-12-20T10:00:00Z']]) expect(map({ redeemed_at: v }), JSON.stringify(v)).toEqual(base);
     // gli altri eventi restano come prima
     expect(mapNotification('channel.cheer', { user_id: '9', user_login: 'v', user_name: 'V', bits: 5, broadcaster_user_id: '2002' }, 'ev:5', '1001')!.data).toBeUndefined();
   });

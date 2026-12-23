@@ -37,6 +37,7 @@ import { ACTOR_ADMIN, ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../aut
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
 import { registerChannelRewardRoutes } from './channel-rewards-api.ts';
+import { ChannelRewardDelivery } from './channel-rewards-delivery.ts';
 import { ChannelRewardsStore } from './channel-rewards-store.ts';
 import { ChannelRewardsService, type TwitchReward } from './channel-rewards.ts';
 import { InventoryExpirySweeper } from './inventory-expiry.ts';
@@ -57,6 +58,8 @@ export interface CommunityModule extends AppModule {
   service: CommunityService;
   /** Servizio dell'inventario (Step 4.5.3). Lo usano le sotto-azioni (4.5.5) e le rotte della dashboard (4.5.6). */
   inventory: InventoryService;
+  /** Consegna dei riscatti dei Channel Points (Step 4.6.2b): inerte finché nessun collegamento è attivo. */
+  channelRewardDelivery: ChannelRewardDelivery;
   /** Pulizia iniziale delle scadenze (D-65): parte in `start()`, si ferma in `stop()`. */
   inventorySweeper: InventoryExpirySweeper;
 }
@@ -289,13 +292,21 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
   ports.inventory = inventory;
   const service = new CommunityService(store, ports);
   const inventorySweeper = new InventoryExpirySweeper(inventory, { report: (r) => ctx.log.warn({ state: r.state, reason: r.reason, orphans: r.orphans, blocks: r.blocks }, 'Pulizia delle scadenze dell\'inventario interrotta: nessuna riparazione automatica') });
-  // Collegamenti dei Channel Points (Step 4.6.1): solo configurazione, nessuna consegna e nessuna attivazione.
-  const channelRewards = new ChannelRewardsService(new ChannelRewardsStore(ctx.db), deps.automation.store, inventory, {
+  // Collegamenti dei Channel Points (Step 4.6.1): solo configurazione, nessuna attivazione.
+  const channelRewardsStore = new ChannelRewardsStore(ctx.db);
+  const channelRewards = new ChannelRewardsService(channelRewardsStore, deps.automation.store, inventory, {
     now: ports.now,
     // Solo l'id dell'account, che non è un segreto: i token restano nel connettore.
     broadcasterId: () => (ctx.integrations.get('twitch') as TwitchConnector | null)?.config().userId || null,
     rewards: async () => (await ctx.integrations.invoke('twitch', 'twitch.rewards', {})) as TwitchReward[],
     warn: (e) => ctx.log.warn({ err: e }, 'Channel Points: ricompense di Twitch non leggibili'),
+  });
+  // Consegna dei riscatti autentici (Step 4.6.2b). Unico chiamante operativo: la sotto-azione `community.channel_reward`.
+  const channelRewardDelivery = new ChannelRewardDelivery(channelRewardsStore, inventory, {
+    now: ports.now,
+    event: (id) => ctx.bus.getEvent(id),
+    blocked: ports.blocked,
+    report: (reason, key) => ctx.log.warn({ reason, ...key }, reason === 'configuration_error' ? 'Channel Points: configurazione non valida per l’inventario, riscatto in attesa e nessuna consegna' : 'Channel Points: riscatto e inventario non coerenti, nessuna consegna e nessuna correzione automatica'),
   });
   const OWNER = 'community';
 
@@ -355,6 +366,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     service,
     inventory,
     inventorySweeper,
+    channelRewardDelivery,
     init() {
       const { app, guards, bus } = ctx;
       bus.subscribe(COMMUNITY_SUBSCRIBER, (e) => service.onEvent(e));
@@ -571,6 +583,20 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           c.args.set('itemQuantity', r.result.quantity);
           c.args.set('inventoryItemName', r.result.itemName);
         }
+      });
+      // Riscatto autentico → oggetto del collegamento (Step 4.6.2b). Nessun parametro e nessuna chiave di nodo: identità e idempotenza
+      // sono quelle canoniche del riscatto. Come le altre sotto-azioni dell'inventario, un esito negativo si legge dagli argomenti e
+      // non fa fallire il nodo; un errore imprevisto sì, e in quel caso nulla è stato scritto.
+      auto.register('community.channel_reward', (c) => {
+        c.args.set('channelRewardStatus', '');
+        c.args.set('channelRewardError', '');
+        c.args.set('channelRewardItem', '');
+        c.args.set('channelRewardQuantity', 0);
+        const r = channelRewardDelivery.fromProvenance(auto.provenance(c));
+        c.args.set('channelRewardStatus', r.status);
+        if ('error' in r) return void c.args.set('channelRewardError', r.error);
+        c.args.set('channelRewardItem', r.itemName);
+        c.args.set('channelRewardQuantity', r.quantity);
       });
       auto.register('community.use_item', (c, p, node) => {
         c.args.set('useOk', false);
