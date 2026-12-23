@@ -302,6 +302,53 @@ export class TwitchConnector implements Connector {
     return j;
   }
 
+  /** Token salvato, solo se l'account collegato in questo momento è `userId`. */
+  private tokenFor(userId: string): string {
+    const linked = this.config().userId;
+    const token = this.cfg.secret('twitch', 'access');
+    if (!linked || !token) throw new TwitchError(401, 'Twitch non autorizzato: nessun account collegato');
+    if (linked !== userId) throw new TwitchError(403, 'L’account Twitch collegato non è quello del canale richiesto');
+    return token;
+  }
+
+  /** A chi appartiene un token secondo Twitch; `null` se non è più valido. */
+  private async tokenOwner(token: string): Promise<string | null> {
+    const res = await this.fx(`${this.ep.id}/oauth2/validate`, { headers: { authorization: `OAuth ${token}` }, signal: AbortSignal.timeout(10_000) });
+    if (res.status === 401) return null;
+    const j = (await res.json().catch(() => null)) as { user_id?: unknown; scopes?: unknown } | null;
+    if (!res.ok || typeof j?.user_id !== 'string' || !j.user_id) throw new TwitchError(res.ok ? 502 : res.status, 'Twitch non ha confermato a quale account appartiene l’autorizzazione');
+    if (Array.isArray(j.scopes) && !j.scopes.includes('channel:manage:redemptions')) throw new TwitchError(403, 'L’autorizzazione Twitch non comprende la gestione dei riscatti: ricollega Twitch in Integrazioni');
+    return j.user_id;
+  }
+
+  /**
+   * Richiesta Helix inviata solo con un token che Twitch attribuisce a `userId` (D-89). Account salvato e token si scrivono in momenti
+   * diversi (durante un collegamento il token nuovo arriva prima del nome): confrontare la sola configurazione non basta.
+   * Tra l'ultimo controllo e la partenza della richiesta non ci sono attese: `helix` legge lo stesso token appena verificato.
+   * Come in `helix`, dopo un 401 (richiesta non eseguita) un solo rinnovo; ogni altro errore, timeout compreso, non si ripete.
+   */
+  private async helixAs<T>(userId: string, method: string, path: string, body?: unknown): Promise<T> {
+    let renewed = false;
+    for (let i = 0; i < 4; i++) {
+      const token = this.tokenFor(userId);
+      const owner = await this.tokenOwner(token);
+      if (this.tokenFor(userId) !== token) continue; // sostituito nel frattempo: si verifica quello nuovo
+      if (owner !== null && owner !== userId) throw new TwitchError(403, 'L’autorizzazione Twitch appartiene a un altro account: nessuna richiesta inviata');
+      if (owner !== null) {
+        try {
+          return await this.helix<T>(method, path, body, true);
+        } catch (e) {
+          if (!(e instanceof TwitchError && e.status === 401) || renewed) throw e;
+        }
+      }
+      if (renewed) break;
+      renewed = true;
+      // Se il token è già cambiato (rinnovo di un'altra richiesta) si verifica quello, senza rinnovare di nuovo.
+      if (this.tokenFor(userId) === token && !(await this.refresh()) && this.tokenFor(userId) === token) break;
+    }
+    throw new TwitchError(401, 'Autorizzazione Twitch non valida: ricollega Twitch in Integrazioni');
+  }
+
   // --- Connettore ---------------------------------------------------------------------
   async start(ctx: ConnectorContext): Promise<void> {
     this.ctx = ctx;
@@ -475,7 +522,10 @@ export class TwitchConnector implements Connector {
       case 'twitch.redemption_status': {
         const status = p.status === 'CANCELED' ? 'CANCELED' : 'FULFILLED';
         if (!p.rewardId || !p.redemptionId) throw new TwitchError(400, 'Riscatto non identificato (l’azione deve partire da un riscatto di punti canale)');
-        return this.helix('PATCH', `/channel_points/custom_rewards/redemptions?${q({ broadcaster_id: uid, reward_id: String(p.rewardId), id: String(p.redemptionId) })}`, { status });
+        // Il canale lo decide sempre chi chiama: `null` = account collegato, assente = errore (mai un ripiego silenzioso).
+        if (p.broadcasterId !== null && (typeof p.broadcasterId !== 'string' || !p.broadcasterId)) throw new TwitchError(400, 'Canale del riscatto non indicato');
+        const channel = p.broadcasterId ?? uid;
+        return this.helixAs(channel, 'PATCH', `/channel_points/custom_rewards/redemptions?${q({ broadcaster_id: channel, reward_id: String(p.rewardId), id: String(p.redemptionId) })}`, { status });
       }
       case 'twitch.reward_state':
         return this.helix('PATCH', `/channel_points/custom_rewards?${q({ broadcaster_id: uid, id: String(p.rewardId) })}`, { is_enabled: p.enabled !== false, is_paused: p.paused === true });

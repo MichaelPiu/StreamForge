@@ -194,8 +194,8 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 
 ### Limiti attuali
 
-- Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, aggiornamenti su Twitch,
-  recupero manuale, interfaccia nella dashboard.
+- Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, aggiornamenti su Twitch chiesti
+  da Community, recupero manuale, interfaccia nella dashboard.
 - **Ripristino di un backup: protezione non ancora realizzata.** Il registro può essere più vecchio delle
   consegne già fatte, e code ed eventi sospesi ripartono. Requisiti approvati (D-93), da realizzare **prima** di
   permettere l'attivazione: collegamenti spenti prima che le code ripartano; riscatti sospesi fermi fino a una
@@ -206,12 +206,108 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
   scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
   `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
   esecuzioni e le consegne rimaste in coda.
-- «Completa/rimborsa riscatto» usa ancora gli argomenti dell'automazione.
+
+## Aggiornamento dello stato su Twitch: «Completa/rimborsa riscatto» (in sviluppo per la 0.4.0)
+
+Riguarda la sotto-azione `twitch.redemption_status`, l'unico punto di StreamForge che cambia lo stato di un
+riscatto su Twitch. La usano le automazioni degli utenti e le azioni generate da Effetti e Soundboard con
+«gestita da StreamForge». Il parametro resta uno, `status`: `FULFILLED` (predefinito) o `CANCELED`.
+
+### Quale riscatto si aggiorna (CP9)
+
+| Avvio dell'esecuzione | Identificativi usati |
+|---|---|
+| riscatto Twitch autentico con canale | solo quelli dell'evento salvato: canale, ricompensa, riscatto |
+| riscatto senza canale (evento storico), incompleto, di prova o di un'altra piattaforma | nessuno: errore |
+| evento prodotto da StreamForge, anche se nasce da un riscatto | nessuno: errore |
+| provenienza non verificabile | nessuno: errore |
+| avvio diretto amministrativo: dashboard, API autenticata, debugger con effetti reali | `%rewardId%` e `%redemptionId%`, sull'account collegato |
+| premio dello Shop (avvio diretto di uno spettatore) | nessuno: errore |
+| ogni altro evento, anche autentico: comando di chat (moderatori compresi), timer, webhook, evento personalizzato, follow… | nessuno: errore |
+
+**Autentico non vuol dire autorizzato.** Sapere che un comando o un webhook è arrivato davvero non dimostra che chi
+l'ha provocato possa modificare un riscatto. Sono ammessi solo due contesti: il riscatto che ha avviato
+l'esecuzione e l'avvio diretto di un amministratore; le azioni figlie ereditano quello di partenza e non ne
+acquistano altri. Nessuna opzione riattiva il comportamento precedente.
+
+- L'autorità amministrativa richiede insieme un avvio diretto e un'identità amministrativa, letti dal contesto
+  riservato del motore; mai argomenti come `actor`, `platform` o `userLogin`. L'assenza di un evento non basta.
+- Avviare un'azione richiede `automation:run` nella dashboard (anche il ruolo Moderatore della **dashboard** ce
+  l'ha; non è il moderatore della chat) o `actions:run` per una chiave API. Con la stessa chiave, **pubblicare un
+  evento** che avvia l'azione non è un avvio amministrativo.
+- Debugger: in simulazione (predefinita) nessuna richiesta; con effetti reali vale come avvio amministrativo.
+- `community.buy` scrive un proprio `%redemptionId%` (quello dello Shop). Prima della correzione quel valore
+  finiva nella richiesta a Twitch; ora non ha effetto.
+- Azioni in linea o accodate, macro, nuovi tentativi, Riesegui e riavvio usano sempre il riscatto originale.
+- Un rifiuto fa fallire il nodo con il motivo e non invia l'aggiornamento.
+
+### Quale account lo aggiorna
+
+Il canale del riscatto deve essere quello dell'account collegato; l'account corrente non lo sostituisce mai.
+Prima di ogni aggiornamento il connettore:
+
+1. confronta il canale con l'account salvato (se è diverso o scollegato, nessuna richiesta);
+2. chiede a Twitch (`/oauth2/validate`, già in uso) a chi appartiene il token e se può gestire i riscatti;
+3. ricontrolla che account e token non siano cambiati nell'attesa e invia subito, con quello stesso token.
+
+Il passo 2 serve perché durante un collegamento il token nuovo viene salvato prima del nome dell'account.
+Un token scaduto si rinnova una volta e si verifica di nuovo. Se la verifica non riesce, l'aggiornamento non
+parte. Nessun secondo invio usa credenziali non verificate di nuovo.
+
+Costo: una richiesta in più per ogni aggiornamento, senza memoria tra una e l'altra. `/oauth2/validate` sta su un
+host diverso da Helix: nel limite interno di StreamForge (120 richieste al minuto per host) conta a parte, insieme
+a rinnovi e controlli periodici. Raffiche oltre quel limite falliscono senza aggiornare. I limiti applicati da
+Twitch a questo indirizzo non sono stati verificati.
+
+### Parametro `status`
+
+| Valore | Effetto, invariato dalla 0.2.0 |
+|---|---|
+| omesso | `FULFILLED` (predefinito) |
+| `FULFILLED` | completa |
+| `CANCELED` | annulla e restituisce i punti |
+| altro (`canceled`, `%variabile%`, testo vuoto) | **trattato come `FULFILLED`** |
+
+L'interfaccia propone solo i due valori validi, ma import e API accettano qualunque testo e le variabili non si
+sostituiscono. Un errore di battitura in un annullamento completa quindi il riscatto. Proposta, non realizzata:
+rifiutare i valori espliciti non validi durante l'esecuzione, lasciando il predefinito se il parametro manca.
+Romperebbe solo le azioni con valori non validi, che oggi completano il riscatto.
+
+### Differenze dalla 0.3.0
+
+- Riscrivere `%rewardId%` o `%redemptionId%` non cambia più il riscatto aggiornato, quando l'azione nasce da un riscatto.
+- Non si aggiorna più da: comandi, timer, webhook, eventi personalizzati e ogni evento che non sia il riscatto; eventi derivati (es. «effetto riprodotto»), premi dello Shop, eventi di prova, riscatti
+  ricevuti prima della 0.4.0 (senza canale) ed esecuzioni storiche non verificabili, anche se rieseguite.
+- Non si aggiorna più un riscatto di un canale diverso da quello collegato.
+- **Automazioni da rivedere:** chi salva gli id di un riscatto e lo completa in seguito con un comando di chat, un
+  timer, un webhook o un pulsante che pubblica un evento riceverà un errore nella cronologia. Alternative: aggiornare
+  nell'azione avviata dal riscatto, oppure avviare l'azione direttamente dalla dashboard o dall'API. La
+  riconciliazione amministrativa (D-88) non esiste ancora.
+
+### Limiti
+
+- **Nessuna garanzia di una sola richiesta**: nuovi tentativi e Riesegui possono ripetere l'aggiornamento dello
+  stesso riscatto. Dopo un timeout l'esito su Twitch resta ignoto e non viene registrato.
+- La gestione persistente delle richieste incerte e gli aggiornamenti automatici di Community non esistono
+  (Step 4.6.2c.2).
+- **Rinnovo concorrente dei token: difetto confermato e non corretto**, preesistente. Con Twitch simulato, un
+  rinnovo iniziato prima di disconnettere o cambiare account può rimettere i token vecchi; un collegamento fallito
+  a metà lascia il token nuovo con l'account vecchio. Le altre azioni Twitch possono allora usare un account
+  sbagliato. L'aggiornamento dei riscatti non parte con credenziali incoerenti, ma resta bloccato finché non si
+  ricollega Twitch.
+- L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti: non vede le azioni senza trigger
+  avviabili da un amministratore né le esecuzioni già in coda.
+- Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** (Step 4.6.2c.2)
+  registrerà richieste e risultati incerti; **D-93** fermerà le esecuzioni ripristinate. Solo la prima esiste.
+- **CP9 non è la protezione dopo un ripristino (D-93).** Un'esecuzione ripristinata da un backup ha una
+  provenienza autentica: può ripetere l'aggiornamento del proprio riscatto. CP9 garantisce *quale* riscatto e
+  *quale* account, non *se* sia ancora opportuno aggiornarlo.
 
 ## Verificato e non verificato
 
 - Test automatici con un **server Twitch simulato** (Device Code Flow, sottoscrizioni EventSub,
   notifiche duplicate, chat, aggiornamento dello stato del riscatto): `integrations.test.ts`,
   `effects.test.ts`; provenienza e canale: `p4-event-provenance.test.ts`;
-  consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`.
+  consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`;
+  aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`.
 - **Non verificato con un account Twitch reale.**

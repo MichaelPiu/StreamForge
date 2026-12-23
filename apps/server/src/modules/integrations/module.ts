@@ -6,6 +6,7 @@ import { INTEGRATION_MIGRATIONS, IntegrationConfigStore } from '../../integratio
 import { TWITCH_ENDPOINTS, TWITCH_SCOPES, TwitchConnector, TwitchError } from '../../integrations/twitch/connector.ts';
 import { ObsConnector } from '../../integrations/obs/connector.ts';
 import type { AutomationEngine, RunCtx } from '../automation/engine.ts';
+import type { EventProvenance } from '../automation/provenance.ts';
 import { freshOrigin, withOrigin } from '../../core/origin.ts';
 
 /**
@@ -135,6 +136,40 @@ export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twit
   };
 }
 
+/**
+ * Riscatto Twitch che `twitch.redemption_status` può aggiornare (CP9; D-89, D-90, D-91), oppure un errore: nessuna chiamata.
+ * Autentico non vuol dire autorizzato: si aggiorna solo il riscatto che ha avviato l'esecuzione, o quello indicato da un amministratore.
+ * `broadcasterId` null = account collegato (solo avvii amministrativi); il connettore verifica in ogni caso di chi è il token.
+ *
+ * - Riscatto autentico e completo: solo gli id dell'evento salvato. Gli argomenti si possono riscrivere (anche senza volerlo:
+ *   `community.buy` usa lo stesso nome `redemptionId`) e non contano.
+ * - Avvio diretto (dashboard, API autenticata, debugger): id dagli argomenti, solo con identità amministrativa. Servono entrambe le
+ *   condizioni: un premio dello Shop è un avvio diretto di uno spettatore, un timer è amministrativo ma nasce da un evento.
+ * - Tutto il resto è rifiutato, senza ripieghi: ogni altro evento (comandi, anche dei moderatori, timer, webhook, eventi personalizzati),
+ *   riscatti di prova o incompleti, eventi derivati, provenienza non verificabile.
+ */
+export function redemptionTarget(prov: EventProvenance, actor: string | null, args: ReadonlyMap<string, unknown>): { broadcasterId: string | null; rewardId: unknown; redemptionId: unknown } {
+  const refuse = (why: string): never => {
+    throw new Error(`Riscatto non aggiornato su Twitch: ${why}`);
+  };
+  switch (prov.status) {
+    case 'event': {
+      if (prov.event.type !== 'channel_points') return refuse('l’azione non è partita da un riscatto né da un amministratore');
+      if (prov.event.test) return refuse('è un evento di prova');
+      const r = prov.redemption;
+      if (!r) return refuse('l’evento non contiene un riscatto Twitch completo');
+      if (!r.broadcasterId) return refuse('l’evento non indica il canale (ricevuto da una versione precedente)');
+      return { broadcasterId: r.broadcasterId, rewardId: r.rewardId, redemptionId: r.redemptionId };
+    }
+    case 'none':
+      return actor === null ? { broadcasterId: null, rewardId: args.get('rewardId'), redemptionId: args.get('redemptionId') } : refuse('l’esecuzione non è amministrativa');
+    case 'derived':
+      return refuse('l’azione è partita da un evento prodotto da StreamForge, non dal riscatto');
+    default:
+      return refuse('l’origine dell’esecuzione non è verificabile');
+  }
+}
+
 /** Sub-action che usano le integrazioni: errore chiaro se l'integrazione non è collegata. */
 export function registerIntegrationSubActions(engine: AutomationEngine, ctx: AppContext): void {
   const inv = (id: string, action: string, p: Record<string, unknown>) => ctx.integrations.invoke(id, action, p);
@@ -182,7 +217,7 @@ export function registerIntegrationSubActions(engine: AutomationEngine, ctx: App
   tw('twitch.set_game', (c, p) => ({ game: c.sub(p.game) }));
   tw('twitch.marker', (c, p) => ({ description: c.sub(p.description) }));
   tw('twitch.clip', () => ({}));
-  tw('twitch.redemption_status', (c, p) => ({ status: p.status, rewardId: c.args.get('rewardId'), redemptionId: c.args.get('redemptionId') }));
+  tw('twitch.redemption_status', (c, p) => ({ status: p.status, ...redemptionTarget(engine.provenance(c), c.idem.actor, c.args) }));
   tw('twitch.reward_state', (c, p) => ({ rewardId: c.sub(p.rewardId), enabled: p.enabled !== false, paused: p.paused === true }));
 
   const obs = (type: string, run: (c: RunCtx, p: Record<string, unknown>, req: (t: string, d?: Record<string, unknown>) => Promise<Record<string, unknown>>) => Promise<void>) =>

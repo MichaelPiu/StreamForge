@@ -51,7 +51,7 @@ async function twitchMock(): Promise<Mock> {
       if ((b as Record<string, string>).grant_type === 'refresh_token') return json(200, { access_token: 'tok2', refresh_token: 'ref2' });
       return polls++ === 0 ? json(400, { message: 'authorization_pending' }) : json(200, { access_token: 'tok1', refresh_token: 'ref1', scope: ['user:read:chat'] });
     }
-    if (url.pathname === '/oauth2/validate') return json(200, {});
+    if (url.pathname === '/oauth2/validate') return json(200, { user_id: account.id });
     if (req.headers.authorization !== 'Bearer tok1' && req.headers.authorization !== 'Bearer tok2') return json(401, { message: 'invalid token' });
     if (url.pathname === '/helix/users') return json(200, { data: [account] });
     if (url.pathname === '/helix/eventsub/subscriptions') return json(202, { data: [{ id: 's' }] });
@@ -159,8 +159,8 @@ describe('Twitch (server simulato)', () => {
 
     // Azione: al riscatto risponde in chat e completa il riscatto.
     const a = await call<{ id: string }>(s.base, sess, 'POST', '/api/v1/automation/actions', { name: 'Riscatto', queueId: 'default', triggers: [{ type: 'event.channel_points', criteria: { rewardTitle: 'GIF' } }], subActions: [{ id: 'a', type: 'chat.send', enabled: true, params: { platform: 'source', message: 'Grazie %user%: %rawInput%' } }, { id: 'b', type: 'twitch.redemption_status', enabled: true, params: { status: 'FULFILLED' } }] });
-    tw.notify('channel.channel_points_custom_reward_redemption.add', { id: 'red9', user_id: '9', user_login: 'viewer', user_name: 'Viewer', user_input: 'gatto', reward: { id: 'r1', title: 'GIF', cost: 100 }, status: 'unfulfilled' }, 'dup-1');
-    tw.notify('channel.channel_points_custom_reward_redemption.add', { id: 'red9', user_id: '9', user_login: 'viewer', user_name: 'Viewer', user_input: 'gatto', reward: { id: 'r1', title: 'GIF', cost: 100 }, status: 'unfulfilled' }, 'dup-1');
+    tw.notify('channel.channel_points_custom_reward_redemption.add', { id: 'red9', broadcaster_user_id: '1001', user_id: '9', user_login: 'viewer', user_name: 'Viewer', user_input: 'gatto', reward: { id: 'r1', title: 'GIF', cost: 100 }, status: 'unfulfilled' }, 'dup-1');
+    tw.notify('channel.channel_points_custom_reward_redemption.add', { id: 'red9', broadcaster_user_id: '1001', user_id: '9', user_login: 'viewer', user_name: 'Viewer', user_input: 'gatto', reward: { id: 'r1', title: 'GIF', cost: 100 }, status: 'unfulfilled' }, 'dup-1');
     await waitUntil(async () => (await call<ActionRunDto[]>(s.base, sess, 'GET', `/api/v1/automation/runs?actionId=${a.body.id}`)).body.some((r) => r.status === 'done'), 5000);
     const msg = tw.requests.find((r) => r.path === '/helix/chat/messages')!;
     expect(msg.body).toMatchObject({ broadcaster_id: '1001', sender_id: '1001', message: 'Grazie Viewer: gatto' });
