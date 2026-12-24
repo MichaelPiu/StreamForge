@@ -7,6 +7,7 @@ import { api } from '../lib/api.ts';
 import { newId, useCatalog, useRefs, type ActionWithTriggers } from '../lib/refs.ts';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, cx } from '../components/ui.tsx';
 import { ParamForm, Tabs, Textarea, Toggle, useRun, type RefLists } from '../components/forms.tsx';
+import { ModeBadge, RealEffectsDialog, RunReplay, useReplay } from './automation/RunReplay.tsx';
 
 const blankAction = (): ActionWithTriggers => ({ id: '', name: 'Nuova azione', group: '', queueId: 'default', enabled: true, random: false, concurrent: false, alwaysRun: false, maxAttempts: 1, retryDelayMs: 2000, onError: 'stop', timeoutMs: 60_000, subActions: [], triggers: [] });
 
@@ -202,46 +203,59 @@ function TriggerEditor({ triggers, onChange, catalog, refs }: { triggers: Trigge
 function RunsList({ actionId }: { actionId?: string }) {
   const runs = useQuery({ queryKey: ['automation', 'runs', actionId ?? 'all'], queryFn: () => api.get<ActionRunDto[]>(`/api/v1/automation/runs?limit=100${actionId ? `&actionId=${actionId}` : ''}`), refetchInterval: 3000 });
   const [open, setOpen] = useState<ActionRunDto | null>(null);
-  const { run } = useRun();
   if (!runs.data?.length) return <Empty icon={<History className="size-6" />} title="Nessuna esecuzione" />;
+  const live = open && runs.data.find((r) => r.id === open.id);
   return (
     <>
       <div className="divide-y divide-line/60 text-sm">
         {runs.data.map((r) => (
           <button key={r.id} onClick={() => void api.get<ActionRunDto>(`/api/v1/automation/runs/${r.id}`).then(setOpen)} className="flex w-full items-center gap-3 px-1 py-2 text-left hover:bg-white/[0.02]">
             <Badge tone={STATUS_TONE[r.status] ?? 'neutral'}>{r.status}</Badge>
-            <span className="min-w-0 flex-1 truncate">{r.actionName}</span>
+            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="max-w-full truncate">{r.actionName}</span>
+              <ModeBadge run={r} compact />
+            </span>
             <span className="hidden text-xs text-faint sm:inline">{r.source}</span>
             <span className="text-xs text-faint tabular-nums">{r.finishedAt && r.startedAt ? `${r.finishedAt - r.startedAt} ms` : ''}</span>
             <span className="text-xs text-faint tabular-nums">{new Date(r.queuedAt).toLocaleTimeString()}</span>
           </button>
         ))}
       </div>
-      {open && (
-        <Modal title={`Esecuzione · ${open.actionName}`} onClose={() => setOpen(null)}>
-          <div className="flex flex-wrap gap-2 text-xs">
-            <Badge tone={STATUS_TONE[open.status] ?? 'neutral'}>{open.status}</Badge>
-            <Badge>tentativo {open.attempt}</Badge>
-            <Badge>{open.steps} passi</Badge>
-            <Badge>coda {open.queueId}</Badge>
-          </div>
-          {open.error && <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-sm text-bad">{open.error}</div>}
-          <Field label="Log">
-            <pre className="max-h-40 overflow-auto rounded-lg border border-line bg-bg p-2 font-mono text-[12px] whitespace-pre-wrap text-muted">{(open.log ?? []).join('\n') || '—'}</pre>
-          </Field>
-          <Field label="Argomenti (argument stack)">
-            <pre className="max-h-56 overflow-auto rounded-lg border border-line bg-bg p-2 font-mono text-[12px] text-muted">{JSON.stringify(open.args ?? {}, null, 2)}</pre>
-          </Field>
-          <div className="flex gap-2">
-            <Button onClick={() => void run('requeue', () => api.post(`/api/v1/automation/runs/${open.id}/requeue`), 'Rimessa in coda')}>Riesegui</Button>
-            {(open.status === 'queued' || open.status === 'running') && (
-              <Button variant="danger" onClick={() => void run('cancel', () => api.post(`/api/v1/automation/runs/${open.id}/cancel`), 'Annullata')}>
-                Annulla
-              </Button>
-            )}
-          </div>
-        </Modal>
-      )}
+      {open && <RunDetail run={live ? { ...open, status: live.status, mode: live.mode } : open} onClose={() => setOpen(null)} />}
+    </>
+  );
+}
+
+/** Dettaglio di un'esecuzione. Stato e modalità seguono la cronologia; log e argomenti sono quelli letti all'apertura. */
+function RunDetail({ run: r, onClose }: { run: ActionRunDto; onClose: () => void }) {
+  const { run } = useRun();
+  const { confirming } = useReplay(r.id);
+  return (
+    <>
+      <Modal title={`Esecuzione · ${r.actionName}`} onClose={onClose} managed escape={confirming ? 'off' : 'close'}>
+        <div className="flex flex-wrap gap-2 text-xs">
+          <Badge tone={STATUS_TONE[r.status] ?? 'neutral'}>{r.status}</Badge>
+          <ModeBadge run={r} />
+          <Badge>tentativo {r.attempt}</Badge>
+          <Badge>{r.steps} passi</Badge>
+          <Badge>coda {r.queueId}</Badge>
+        </div>
+        {r.error && <div className="rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-sm text-bad">{r.error}</div>}
+        <Field label="Log">
+          <pre className="max-h-40 overflow-auto rounded-lg border border-line bg-bg p-2 font-mono text-[12px] whitespace-pre-wrap text-muted">{(r.log ?? []).join('\n') || '—'}</pre>
+        </Field>
+        <Field label="Argomenti (argument stack)">
+          <pre className="max-h-56 overflow-auto rounded-lg border border-line bg-bg p-2 font-mono text-[12px] text-muted">{JSON.stringify(r.args ?? {}, null, 2)}</pre>
+        </Field>
+        <RunReplay run={r}>
+          {(r.status === 'queued' || r.status === 'running') && (
+            <Button variant="danger" onClick={() => void run('cancel', () => api.post(`/api/v1/automation/runs/${r.id}/cancel`), 'Annullata')}>
+              Annulla
+            </Button>
+          )}
+        </RunReplay>
+      </Modal>
+      <RealEffectsDialog run={r} />
     </>
   );
 }
@@ -437,7 +451,7 @@ export function AutomationsPage() {
       )}
       {tab === 'queues' && <QueuesPanel />}
       {tab === 'actions' && (
-        <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
           <Card className="self-start">
             <Input placeholder="Filtra azioni…" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <div className="mt-3 max-h-[65vh] space-y-3 overflow-y-auto">
@@ -461,7 +475,7 @@ export function AutomationsPage() {
               <Card
                 title={draft.id ? draft.name : 'Nuova azione'}
                 action={
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap justify-end gap-2">
                     {draft.id && (
                       <>
                         <Button onClick={() => navigate(`/automations/flow/${draft.id}`)} title="Apri nell’editor visuale a nodi">
@@ -480,8 +494,8 @@ export function AutomationsPage() {
                         >
                           <Copy className="size-4" />
                         </Button>
-                        <Button onClick={() => void run('run', () => api.post(`/api/v1/automation/actions/${draft.id}/run`, {}), 'Azione accodata (test)')}>
-                          <Play className="size-4" /> Prova
+                        <Button className="whitespace-nowrap" title="Accoda l’azione salvata: gli effetti sono reali. Per una simulazione usa l’editor visuale" onClick={() => void run('run', () => api.post(`/api/v1/automation/actions/${draft.id}/run`, {}), 'Azione accodata con effetti reali')}>
+                          <Play className="size-4" /> Prova con effetti reali
                         </Button>
                       </>
                     )}

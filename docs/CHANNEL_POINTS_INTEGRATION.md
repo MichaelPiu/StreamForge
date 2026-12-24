@@ -212,14 +212,68 @@ Non è la protezione prevista per i collegamenti dei Punti Canale, che resta un 
   «senza effetti» verrebbe eseguito.
 - Un nodo simulato non produce risultati, quindi le condizioni successive possono prendere una strada diversa da quella reale.
 
+### Nella Dashboard
+
+Pagina Automazioni, scheda Cronologia ed esecuzioni di un'azione (`RunReplay.tsx`). La modalità è sempre il campo `mode` del
+server: non si deduce da sorgente, argomenti o traccia. Se manca o non è riconosciuta vale «Modalità sconosciuta», mai reale.
+
+| Modalità | Nell'elenco | Azioni nel dettaglio |
+|---|---|---|
+| Simulata | etichetta | «Riesegui la simulazione», «Esegui con effetti reali…» |
+| Modalità sconosciuta | etichetta, spiegata nel dettaglio | «Avvia una simulazione», «Esegui con effetti reali…» |
+| Reale | etichetta solo per le sessioni del debugger | «Riesegui» |
+
+- L'etichetta è scritta ed è separata dallo stato: un'esecuzione interrotta non diventa per questo una simulazione.
+- «Esegui con effetti reali…» compare solo a esecuzione conclusa. Una simulazione si chiede sempre con `{ "mode": "simulated" }`:
+  se per il server la riga è reale, la richiesta viene rifiutata e non eseguita.
+- **Conferma**: automazione, id e modalità dell'originale, possibili effetti, argomenti finali, versione attuale, possibili
+  differenze. Non mostra gli argomenti. Il focus iniziale è su Annulla ed Esc annulla; nessuna richiesta parte prima della scelta.
+- **Richieste duplicate**: una richiesta alla volta per esecuzione. Il blocco è immediato, non dipende dal pulsante disabilitato e
+  resta valido se la cronologia si aggiorna o il dettaglio si chiude. «Annulla» di un'esecuzione in corso resta disponibile.
+- **Limite**: è una protezione della pagina, **non idempotenza del server**. Un'altra scheda, un altro client o la pagina ricaricata
+  possono inviare una seconda richiesta, e il server crea due esecuzioni.
+- **Esito**: il messaggio segue la modalità restituita dal server. Per gli errori la Dashboard distingue due casi:
+  - **rifiuto riconosciuto**, l'unico in cui scrive «Non è stato avviato nulla»: stato HTTP e codice applicativo devono
+    corrispondere esattamente a una coppia della tabella, per quella operazione, e la risposta deve avere un messaggio;
+  - **esito incerto**, tutto il resto: codice assente, sconosciuto o con un altro stato, corpo vuoto o malformato, risposta
+    incompleta, 500, altri stati, rete assente. Lo stato HTTP da solo non basta, e un 500 può arrivare dopo l'avvio.
+
+  | HTTP | Codici | Operazioni |
+  |---|---|---|
+  | 400 | `invalid_input` | tutte |
+  | 401 | `unauthenticated` | tutte |
+  | 403 | `bad_origin`, `csrf`, `forbidden` | tutte |
+  | 404 | `not_found`, `module_disabled` | tutte |
+  | 404 | `action_missing` | effetti reali |
+  | 409 | `real_run` | simulazione |
+  | 409 | `unknown_mode`, `simulated_run` | Riesegui reale |
+  | 409 | `too_many` | Riesegui reale e simulazione |
+  | 409 | `already_real`, `run_not_finished` | effetti reali |
+  | 429 | `rate_limited` | tutte |
+
+- **Dopo un esito incerto** va controllata la cronologia prima di ripetere la richiesta. L'avviso resta fino alla richiesta
+  successiva o al ricaricamento della pagina, e viene ripetuto nella conferma. Nessun nuovo tentativo, nessuna conversione e nessuna
+  richiesta alternativa partono da soli.
+- **Limite della classificazione**: vale per le risposte di questo server. Un proxy può rispondere al suo posto: di norma il codice
+  non corrisponde e l'esito è incerto, ma una risposta che ne imita la forma non si distingue. Il client condiviso, inoltre, non
+  espone il campo `statusCode` del corpo, che quindi non viene confrontato. Un nuovo codice del server resta incerto finché non
+  viene verificato e aggiunto.
+- **Pulsanti «Prova»**: nella pagina Automazioni il pulsante ha sempre accodato un'esecuzione reale e ora si chiama «Prova con
+  effetti reali». Nell'editor visuale «Prova» apre una finestra che simula, salvo scelta esplicita: non è stato modificato.
+
+**Verificato** con API simulate e rendering statico (`run-replay.test.ts`). **Controllo manuale** in un solo browser, con il server
+vero e dati temporanei, a 1024 e 375 pixel: etichette, conferma da tastiera, focus iniziale e ripristinato, Esc, clic ravvicinati,
+errore di rete simulato, simulazione, Riesegui reale ed effetti reali; a 1024 pixel anche 409 fittizi (codice sconosciuto, corpo vuoto,
+`too_many`) e un 403 `csrf` del server. **Da aggiungere alla campagna browser in CI**: gli stessi
+passaggi, il giro completo del focus con Tab, i rifiuti 401, 403 e 409 e gli errori 500 nella pagina, la chiusura del dettaglio durante l'invio,
+altri browser. L'accessibilità completa, compresi gli screen reader, non è verificata.
+
 ### Compatibilità
 
 - **Client precedenti**: la chiamata senza corpo continua a funzionare e `runId` resta nella risposta. Una Dashboard rimasta
   aperta non può trasformare una simulazione in effetti reali: ottiene una simulazione o un errore 409.
 - **0.3.0**: le righe si leggono così come sono. Il difetto resta nelle installazioni 0.3.0 non aggiornate.
-- **Dashboard, ancora da fare**: etichette Simulata, Reale e Modalità sconosciuta; «Riesegui la simulazione», «Avvia una
-  simulazione» e «Esegui con effetti reali» con conferma; revisione dei due pulsanti «Prova», che oggi si comportano in modo
-  diverso. Fino ad allora il messaggio «Rimessa in coda» compare anche quando parte una simulazione.
+- **Dashboard**: usa queste rotte senza modifiche al server, vedi «Nella Dashboard».
 
 **Verificato** con server, motore, audit e SQLite reali su file temporanei e integrazioni simulate
 (`p4-execution-mode.test.ts`), con righe storiche ricostruite nella forma della 0.3.0. **Garanzie di progetto, non dimostrate**:
@@ -577,7 +631,7 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`;
   aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`;
   identità, evento e idempotenza del debugger e delle esecuzioni: `p4-debugger-identity.test.ts`;
-  simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`;
+  simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`, nella Dashboard `run-replay.test.ts`;
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
   transazioni dello store: `integration-config-store.test.ts`.
 - **Non verificato con un account Twitch reale.**
