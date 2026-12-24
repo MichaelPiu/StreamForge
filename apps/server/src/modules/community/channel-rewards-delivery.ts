@@ -13,19 +13,26 @@
  * Durata degli oggetti (D-92). L'acquisizione fissa in `applied` la durata effettiva: quella del collegamento o quella del
  * catalogo in quel momento; `null` significa solo «senza scadenza» e si chiede all'inventario in modo esplicito. La scadenza
  * assoluta parte dalla consegna riuscita, si calcola una volta e resta nell'operazione (D-65, D-73).
+ *
+ * Intenzione remota (Step 4.6.2c.2c, D-85). Se il collegamento lo prevede, l'esito locale e l'intenzione di aggiornare Twitch si
+ * scrivono insieme. L'intenzione salvata non autorizza un invio: l'autorizzazione al primo e unico invio automatico è un oggetto in
+ * memoria (`FirstSend`), rilasciato solo a transazione esterna confermata. Dopo un riavvio, un nuovo tentativo o Riesegui non esiste più.
  */
-import { INVENTORY_LIMITS, type InventoryOperation, type StreamEvent } from '@streamforge/shared';
+import { INVENTORY_LIMITS, type ChannelRewardLink, type InventoryOperation, type StreamEvent } from '@streamforge/shared';
+import { AuditLog } from '../../core/audit.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
 import { eventActor } from '../automation/engine.ts';
 import { resolveProvenance, type EventProvenance } from '../automation/provenance.ts';
-import type { AppliedConfig, ChannelRewardsStore, RewardRedemptionKey, RewardRedemptionRow } from './channel-rewards-store.ts';
+import { INTENT, type AppliedConfig, type ChannelRewardsStore, type RemoteIntent, type RewardRedemptionKey, type RewardRedemptionRow } from './channel-rewards-store.ts';
 import { itemNameKey } from './inventory-names.ts';
 import { automationContext, fingerprintOf, normalizeUser, type InventoryErrorCode, type InventoryService } from './inventory-service.ts';
 
 /** Perché la provenienza non basta: nulla è stato registrato. */
 export type UnverifiedReason = 'no_event' | 'derived' | 'unverified' | 'not_redemption' | 'test_event' | 'missing_broadcaster' | 'missing_timestamp' | 'invalid_identity';
 /** Perché il riscatto non riguarda un collegamento attivo: nulla è cambiato. */
-export type NotApplicableReason = 'no_link' | 'action_link' | 'link_disabled' | 'link_archived' | 'before_activation' | 'blocked';
+export type NotApplicableReason = 'no_link' | 'action_link' | 'link_disabled' | 'link_archived' | 'before_activation' | 'blocked'
+  /** Annullato su Twitch, o annullamento già voluto: nessuna nuova consegna (R3). */
+  | 'remote_canceled';
 /** Rifiuti certi dell'inventario: definitivi per il percorso automatico, li riprende solo un operatore (D-85, D-88). */
 export type RejectionReason = Extract<InventoryErrorCode, 'not_found' | 'disabled' | 'limit' | 'blocked'>;
 /** Dati incoerenti: nessuna consegna e nessuna correzione, serve una riconciliazione. */
@@ -49,6 +56,34 @@ export interface DeliveryPorts {
   blocked(platform: string, login: string): boolean;
   /** Incoerenza o errore di configurazione da riconciliare a mano: solo una segnalazione. */
   report(reason: ConflictReason | 'configuration_error', key: RewardRedemptionKey): void;
+  /** Voce di audit non scritta: l'esito resta valido. */
+  auditFailed?(e: unknown): void;
+}
+
+/**
+ * Autorizzazione al primo invio automatico di un'intenzione appena confermata. Non contiene nulla: vale solo l'oggetto stesso, per la
+ * consegna che l'ha rilasciato e una volta sola. Copiarlo, serializzarlo o costruirne un altro non autorizza niente.
+ */
+export class FirstSend {
+  readonly #opaque = true;
+  /** Mai utile fuori da qui: esiste perché il tipo non sia un oggetto qualunque. */
+  static is(x: unknown): x is FirstSend {
+    return typeof x === 'object' && x !== null && #opaque in x;
+  }
+}
+export interface FirstSendGrant {
+  key: RewardRedemptionKey;
+  wanted: RemoteIntent;
+}
+
+/** Motivo per cui un riscatto non si aggiorna su Twitch in automatico: servono insieme la configurazione fissata e quella attuale (R2). */
+export type RemoteConfigIssue = 'snapshot_not_authorized' | 'link_mismatch' | 'link_unavailable' | 'option_disabled';
+export function remoteConfigIssue(row: RewardRedemptionRow, link: ChannelRewardLink | null, wanted: RemoteIntent): RemoteConfigIssue | null {
+  const option = wanted === 'FULFILLED' ? 'autoFulfill' : 'autoCancel';
+  if (row.applied.kind !== 'inventory' || row.applied[option] !== true) return 'snapshot_not_authorized';
+  if (!link || link.archivedAt !== null || !link.enabled || link.activeSince === null || row.redeemedAt < link.activeSince) return 'link_unavailable';
+  if (link.kind !== 'inventory' || link.platform !== row.platform || link.broadcasterId !== row.broadcasterId || link.rewardId !== row.rewardId) return 'link_mismatch';
+  return link[option] ? null : 'option_disabled';
 }
 
 /** Riscatto autentico: ogni campo viene dalla notifica originale. */
@@ -57,6 +92,8 @@ interface AuthenticRedemption extends RewardRedemptionKey {
   user: string;
   displayName: string;
   redeemedAt: number;
+  /** Stato finale già presente nella notifica (es. ricompensa che salta la coda di Twitch). */
+  remote: 'fulfilled' | 'canceled' | null;
   runId: string;
 }
 
@@ -88,11 +125,14 @@ export class ChannelRewardDelivery {
   private readonly store: ChannelRewardsStore;
   private readonly inventory: InventoryService;
   private readonly p: DeliveryPorts;
+  private readonly audit: AuditLog;
+  private readonly granted = new WeakMap<FirstSend, FirstSendGrant>();
 
   constructor(store: ChannelRewardsStore, inventory: InventoryService, ports: DeliveryPorts) {
     this.store = store;
     this.inventory = inventory;
     this.p = ports;
+    this.audit = new AuditLog(store.db);
   }
 
   /** Percorso diretto da un evento del bus. L'evento passato indica solo quale rileggere. */
@@ -101,18 +141,63 @@ export class ChannelRewardDelivery {
     return this.fromProvenance(resolveProvenance({ eventId: e.id, runId: `event:${e.id}` }, saved ? eventActor(saved) : null, (id) => this.p.event(id), eventActor));
   }
 
-  /** Percorso Automation: `prov` è il risultato di `engine.provenance(ctx)`. */
+  /** Percorso Automation: `prov` è il risultato di `engine.provenance(ctx)`. Un'eventuale intenzione resta salvata, senza autorizzazione all'invio. */
   fromProvenance(prov: EventProvenance): DeliveryOutcome {
+    return this.run(prov).outcome;
+  }
+
+  /**
+   * Come `fromProvenance`, e in più l'autorizzazione al primo invio se **questa** chiamata ha creato l'intenzione. Dentro una
+   * transazione altrui il risultato può ancora essere annullato: in quel caso nessuna autorizzazione, né ora né dopo.
+   */
+  deliver(prov: EventProvenance): { outcome: DeliveryOutcome; firstSend: FirstSend | null } {
+    const { outcome, intent } = this.run(prov);
+    if (!intent || this.store.db.health.depth !== 0) return { outcome, firstSend: null };
+    const firstSend = new FirstSend();
+    this.granted.set(firstSend, intent);
+    return { outcome, firstSend };
+  }
+
+  /** Consuma l'autorizzazione: la seconda volta, o con un oggetto non rilasciato da qui, `null`. */
+  consume(token: FirstSend): FirstSendGrant | null {
+    const g = FirstSend.is(token) ? this.granted.get(token) : undefined;
+    if (!g) return null;
+    this.granted.delete(token);
+    return g;
+  }
+
+  /** L'inventario conferma l'esito locale? Consegna: la sua operazione. Rifiuto: nessuna operazione. Sola lettura. */
+  coherent(row: RewardRedemptionRow): boolean {
+    const op = this.inventory.store.operationByKey(redemptionIdemKey(row));
+    if (row.localStatus === 'rejected') return op === null;
+    const a = this.snapshot(row.applied);
+    return row.localStatus === 'delivered' && a !== null && op !== null && op.id === row.opId && this.matches(op, row, a);
+  }
+
+  private run(prov: EventProvenance): { outcome: DeliveryOutcome; intent: FirstSendGrant | null } {
     const r = this.authentic(prov);
-    if (typeof r === 'string') return { status: 'unverified', error: r };
+    if (typeof r === 'string') return { outcome: { status: 'unverified', error: r }, intent: null };
+    const key: RewardRedemptionKey = { platform: r.platform, broadcasterId: r.broadcasterId, redemptionId: r.redemptionId };
+    const fresh: { wanted: RemoteIntent | null } = { wanted: null };
     let out: DeliveryOutcome;
     try {
-      out = this.store.db.transaction(() => this.process(r));
+      out = this.store.db.transaction(() => this.process(r, fresh));
     } catch (e) {
-      if (isBusy(e)) return { status: 'temporary', error: 'database_busy' };
+      if (isBusy(e)) return { outcome: { status: 'temporary', error: 'database_busy' }, intent: null };
       throw e;
     }
-    if (out.status === 'conflict' || out.status === 'configuration_error') this.p.report(out.status === 'conflict' ? out.error : out.status, { platform: r.platform, broadcasterId: r.broadcasterId, redemptionId: r.redemptionId });
+    if (fresh.wanted) {
+      try {
+        this.audit.record({ actorType: 'system', action: 'community.channel_reward_intent_created', target: redemptionRef(key), details: { wanted: fresh.wanted } });
+      } catch (e) {
+        this.p.auditFailed?.(e);
+      }
+    }
+    return { outcome: this.shown(out, r, key), intent: fresh.wanted ? { key, wanted: fresh.wanted } : null };
+  }
+
+  private shown(out: DeliveryOutcome, r: AuthenticRedemption, key: RewardRedemptionKey): DeliveryOutcome {
+    if (out.status === 'conflict' || out.status === 'configuration_error') this.p.report(out.status === 'conflict' ? out.error : out.status, key);
     // D-73: a un utente bloccato non si restituisce l'esito salvato. Registro e inventario non cambiano.
     if (out.status === 'already_delivered' && this.isBlocked(r.user)) return { status: 'not_applicable', error: 'blocked' };
     return out;
@@ -129,19 +214,20 @@ export class ChannelRewardDelivery {
     const d = prov.redemption;
     if (!d) return 'not_redemption';
     if (d.broadcasterId === null) return 'missing_broadcaster';
-    const redeemedAt = parseRedeemedAt(this.p.event(prov.event.id)?.data.redeemedAt);
+    const data = this.p.event(prov.event.id)?.data;
+    const redeemedAt = parseRedeemedAt(data?.redeemedAt);
     if (redeemedAt === null) return 'missing_timestamp';
     const user = normalizeUser(`twitch:${d.viewer.login}`);
     if (!user || !ID.test(d.redemptionId) || !ID.test(d.rewardId)) return 'invalid_identity';
-    return { platform: 'twitch', broadcasterId: d.broadcasterId, redemptionId: d.redemptionId, rewardId: d.rewardId, user: user.key, displayName: d.viewer.displayName, redeemedAt, runId: prov.runId };
+    return { platform: 'twitch', broadcasterId: d.broadcasterId, redemptionId: d.redemptionId, rewardId: d.rewardId, user: user.key, displayName: d.viewer.displayName, redeemedAt, remote: data?.redemptionStatus === 'fulfilled' || data?.redemptionStatus === 'canceled' ? data.redemptionStatus : null, runId: prov.runId };
   }
 
   /** Dentro la transazione esterna: un'eccezione annulla ogni scrittura, acquisizione compresa. */
-  private process(r: AuthenticRedemption): DeliveryOutcome {
+  private process(r: AuthenticRedemption, fresh: { wanted: RemoteIntent | null }): DeliveryOutcome {
     const known = this.store.redemption(r);
     if (known) {
       if (known.rewardId !== r.rewardId || known.user.toLowerCase() !== r.user || known.redeemedAt !== r.redeemedAt) return { status: 'conflict', error: 'redemption_mismatch' };
-      return this.advance(known, r);
+      return this.advance(known, r, fresh);
     }
     // Canale e ricompensa del riscatto coincidono con quelli del collegamento perché è così che lo si cerca.
     const link = this.store.linkOf(r.broadcasterId, r.rewardId);
@@ -149,7 +235,9 @@ export class ChannelRewardDelivery {
     if (link.kind !== 'inventory') return { status: 'not_applicable', error: 'action_link' };
     const closed = this.closed(link.id, r.redeemedAt);
     if (closed) return { status: 'not_applicable', error: closed };
-    return this.advance(this.store.acquire({ linkId: link.id, redemptionId: r.redemptionId, user: r.user, redeemedAt: r.redeemedAt, at: this.p.now() })!.row, r);
+    const { row } = this.store.acquire({ linkId: link.id, redemptionId: r.redemptionId, user: r.user, redeemedAt: r.redeemedAt, at: this.p.now() })!;
+    if (r.remote) this.store.observeRemote(row, r.remote, this.p.now());
+    return this.advance(r.remote ? this.store.redemption(row)! : row, r, fresh);
   }
 
   /** Motivo per cui il collegamento non può consegnare ora; vale anche per un riscatto già registrato ma non concluso. */
@@ -161,7 +249,7 @@ export class ChannelRewardDelivery {
     return redeemedAt < l.activeSince ? 'before_activation' : null;
   }
 
-  private advance(row: RewardRedemptionRow, r: AuthenticRedemption): DeliveryOutcome {
+  private advance(row: RewardRedemptionRow, r: AuthenticRedemption, fresh: { wanted: RemoteIntent | null }): DeliveryOutcome {
     if (row.applied.kind === 'action') return { status: 'not_applicable', error: 'action_link' };
     const a = this.snapshot(row.applied);
     if (!a) return this.conflict(row, 'snapshot_invalid');
@@ -180,9 +268,11 @@ export class ChannelRewardDelivery {
     }
     if (op) {
       if (!this.matches(op, row, a)) return this.conflict(row, 'operation_mismatch');
+      // Consegna di un momento precedente, riconosciuta: Twitch può già aver ricevuto un aggiornamento, quindi nessuna intenzione (S1).
       this.store.settle(row, { status: 'delivered', opId: op.id }, this.p.now());
       return this.already(op);
     }
+    if (row.remoteStatus === 'canceled' || row.remotePending === 'CANCELED') return { status: 'not_applicable', error: 'remote_canceled' };
     const closed = this.closed(row.linkId, row.redeemedAt);
     if (closed) return { status: 'not_applicable', error: closed };
 
@@ -199,7 +289,7 @@ export class ChannelRewardDelivery {
     if (g.ok) {
       // La chiave è appena stata cercata in questa transazione: un duplicato qui sarebbe un errore.
       if (g.duplicate) throw new Error('Consegna Channel Points: operazione già presente');
-      this.store.settle(row, { status: 'delivered', opId: g.result.opId }, this.p.now());
+      this.conclude(row, { status: 'delivered', opId: g.result.opId }, fresh);
       return { status: 'delivered', opId: g.result.opId, itemId: g.result.itemId, itemName: g.result.itemName, quantity: g.result.quantity };
     }
     if (g.error === 'busy') {
@@ -211,8 +301,17 @@ export class ChannelRewardDelivery {
       return { status: 'configuration_error', error: 'invalid' };
     }
     if (!DEFINITIVE.has(g.error)) throw new Error(`Consegna Channel Points: esito inatteso dell'inventario (${g.error})`);
-    this.store.settle(row, { status: 'rejected', errorCode: g.error }, this.p.now());
+    this.conclude(row, { status: 'rejected', errorCode: g.error }, fresh);
     return { status: 'rejected', error: g.error };
+  }
+
+  /** Esito locale e, se autorizzata, intenzione remota: una sola scrittura. */
+  private conclude(row: RewardRedemptionRow, to: Parameters<ChannelRewardsStore['settle']>[1], fresh: { wanted: RemoteIntent | null }): void {
+    const wanted = INTENT[to.status];
+    const open = row.remotePending === null && row.remoteStatus !== 'fulfilled' && row.remoteStatus !== 'canceled';
+    const intent = open && remoteConfigIssue(row, this.store.link(row.linkId), wanted) === null;
+    this.store.settle(row, to, this.p.now(), intent);
+    if (intent) fresh.wanted = wanted;
   }
 
   private snapshot(a: AppliedConfig): { itemId: string; quantity: number; expiresInSec: number | null } | null {

@@ -3,7 +3,8 @@
  *
  * Nessun metodo elimina righe: un collegamento si archivia, un riscatto registrato resta. In questa
  * versione nessun metodo attiva un collegamento (`enabled` resta 0). Il registro lo scrive solo
- * `ChannelRewardDelivery` (Step 4.6.2b), per i collegamenti attivi: in pratica mai, finché nessuno si può attivare.
+ * `ChannelRewardDelivery` (Step 4.6.2b) e, per i soli campi remoti, `ChannelRewardRemote` (Step 4.6.2c.2c), per i collegamenti
+ * attivi: in pratica mai, finché nessuno si può attivare.
  */
 import type { ChannelRewardKind, ChannelRewardLink } from '@streamforge/shared';
 import type { Database } from '../../core/db/database.ts';
@@ -130,6 +131,11 @@ export type NewLink = LinkConfig & Pick<ChannelRewardLink, 'id' | 'broadcasterId
  */
 export type AppliedConfig = { kind: ChannelRewardKind } & LinkConfig;
 
+/** Aggiornamento che StreamForge vuole chiedere a Twitch. Resta finché l'esito non è certo; non autorizza da sé alcun invio. */
+export type RemoteIntent = 'FULFILLED' | 'CANCELED';
+/** Una consegna si completa, un rifiuto si annulla: nessun'altra combinazione. */
+export const INTENT = { delivered: 'FULFILLED', rejected: 'CANCELED' } as const satisfies Record<string, RemoteIntent>;
+
 export interface RewardRedemptionKey {
   platform: 'twitch';
   broadcasterId: string;
@@ -147,7 +153,7 @@ export interface RewardRedemptionRow extends RewardRedemptionKey {
   runId: string | null;
   remoteStatus: 'unknown' | 'unfulfilled' | 'fulfilled' | 'canceled';
   remoteObservedAt: number | null;
-  remotePending: 'FULFILLED' | 'CANCELED' | null;
+  remotePending: RemoteIntent | null;
   errorCode: string | null;
   createdAt: number;
   updatedAt: number;
@@ -289,12 +295,15 @@ export class ChannelRewardsStore {
 
   /**
    * Conclude un riscatto ancora `received`: consegnato con la sua operazione, oppure rifiutato con il motivo. Uno stato
-   * già concluso non cambia mai: l'errore annulla la transazione di chi chiama. `applied` e campi remoti non si toccano.
+   * già concluso non cambia mai: l'errore annulla la transazione di chi chiama. `applied` non si tocca.
+   *
+   * `remoteIntent` scrive insieme l'intenzione di aggiornare Twitch, che segue sempre dall'esito. È l'**unico** punto che ne crea
+   * una: poiché si esce da `received` una volta sola, un riscatto ne ha al massimo una in tutta la sua vita (S1).
    */
-  settle(k: RewardRedemptionKey, to: { status: 'delivered'; opId: string } | { status: 'rejected'; errorCode: string }, at: number): void {
+  settle(k: RewardRedemptionKey, to: { status: 'delivered'; opId: string } | { status: 'rejected'; errorCode: string }, at: number, remoteIntent = false): void {
     const { changes } = this.db.run(
-      `UPDATE community_reward_redemptions SET local_status = ?, op_id = ?, error_code = ?, updated_at = MAX(updated_at, ?)
-       WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND local_status = 'received'`,
+      `UPDATE community_reward_redemptions SET local_status = ?, op_id = ?, error_code = ?, updated_at = MAX(updated_at, ?)${remoteIntent ? `, remote_pending = '${INTENT[to.status]}'` : ''}
+       WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND local_status = 'received'${remoteIntent ? " AND remote_pending IS NULL AND remote_status NOT IN ('fulfilled', 'canceled')" : ''}`,
       [to.status, to.status === 'delivered' ? to.opId : null, to.status === 'rejected' ? to.errorCode : null, at, k.platform, k.broadcasterId, k.redemptionId],
     );
     if (changes !== 1) throw new Error('Riscatto Channel Points non più in attesa');
@@ -303,6 +312,39 @@ export class ChannelRewardsStore {
   /** Annota un problema senza cambiare stato; ripeterlo non modifica la riga. */
   note(k: RewardRedemptionKey, errorCode: string, at: number): void {
     this.db.run('UPDATE community_reward_redemptions SET error_code = ?, updated_at = MAX(updated_at, ?) WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND error_code IS NOT ?', [errorCode, at, k.platform, k.broadcasterId, k.redemptionId, errorCode]);
+  }
+
+  /**
+   * Registra uno stato di Twitch letto o confermato. Uno stato finale già noto non cambia più, qualunque risposta arrivi dopo:
+   * `stale` è un «in sospeso» in ritardo, `contradiction` un altro stato finale, che resta un'anomalia da verificare. L'ordine non
+   * dipende dall'orologio. Uno stato finale chiude l'intenzione, anche se è l'opposto; «in sospeso» la conserva.
+   */
+  observeRemote(k: RewardRedemptionKey, seen: Exclude<RewardRedemptionRow['remoteStatus'], 'unknown'>, at: number): 'recorded' | 'known' | 'stale' | 'contradiction' {
+    return this.db.transaction(() => {
+      const cur = this.redemption(k);
+      if (!cur) throw new Error('Riscatto Channel Points non registrato');
+      if (cur.remoteStatus === 'fulfilled' || cur.remoteStatus === 'canceled') return seen === cur.remoteStatus ? 'known' : seen === 'unfulfilled' ? 'stale' : 'contradiction';
+      this.db.run(
+        `UPDATE community_reward_redemptions SET remote_status = ?, remote_observed_at = MAX(COALESCE(remote_observed_at, 0), ?), remote_pending = CASE WHEN ? = 'unfulfilled' THEN remote_pending END, updated_at = MAX(updated_at, ?)
+         WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ?`,
+        [seen, at, seen, at, k.platform, k.broadcasterId, k.redemptionId],
+      );
+      return 'recorded';
+    });
+  }
+
+  /** Chiude un'intenzione che Twitch ha rifiutato. Non dice nulla sullo stato remoto, che non cambia. Falso se non era più aperta. */
+  closeIntent(k: RewardRedemptionKey, wanted: RemoteIntent, at: number): boolean {
+    return this.db.run('UPDATE community_reward_redemptions SET remote_pending = NULL, updated_at = MAX(updated_at, ?) WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND remote_pending = ?', [at, k.platform, k.broadcasterId, k.redemptionId, wanted]).changes > 0;
+  }
+
+  /** Codice `remote_…` di un riscatto consegnato, o `null` per toglierlo. Non sostituisce mai il motivo di un rifiuto né un'incoerenza locale (R4). */
+  noteRemote(k: RewardRedemptionKey, code: `remote_${string}` | null, at: number): void {
+    this.db.run(
+      `UPDATE community_reward_redemptions SET error_code = ?, updated_at = MAX(updated_at, ?)
+       WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND local_status = 'delivered' AND (error_code IS NULL OR substr(error_code, 1, 7) = 'remote_') AND error_code IS NOT ?`,
+      [code, at, k.platform, k.broadcasterId, k.redemptionId, code],
+    );
   }
 
   /** Riscatti dal più recente. Senza filtro sul collegamento SQLite scorre l'intero registro. */

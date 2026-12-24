@@ -356,7 +356,8 @@ Gli errori restano separati (D-92):
 Stato salvato e risposta al chiamante sono distinti: se lo spettatore viene bloccato dopo la consegna, la riga
 resta `delivered`, ma al chiamante l'esito non si mostra.
 
-I campi remoti restano `unknown` e senza intenzioni: StreamForge non ha chiesto né visto nulla.
+I campi remoti e l'intenzione di aggiornare Twitch sono descritti in «Intenzione remota e riconciliazione». Su una
+riga `delivered`, `errorCode` può contenere un codice `remote_…`; su una riga `rejected` resta sempre il motivo locale.
 
 ### Sotto-azione `community.channel_reward`
 
@@ -367,7 +368,7 @@ lo fa fallire e nulla è stato scritto. Richiede la 0.4.0 anche nei file esporta
 |---|---|---|
 | `delivered` | consegna eseguita ora | vuoto |
 | `already_delivered` | consegna già registrata, nessun movimento | vuoto |
-| `not_applicable` | nessun collegamento attivo per questo riscatto, o esito non mostrabile | `no_link`, `action_link`, `link_disabled`, `link_archived`, `before_activation`, `blocked` |
+| `not_applicable` | nessun collegamento attivo per questo riscatto, o esito non mostrabile | `no_link`, `action_link`, `link_disabled`, `link_archived`, `before_activation`, `blocked`, `remote_canceled` |
 | `rejected` | rifiuto definitivo | motivo del rifiuto |
 | `temporary` | da ripetere | `busy` (riscatto registrato), `database_busy` (nessuna scrittura) |
 | `configuration_error` | richiesta non valida: riscatto in attesa, da riconciliare | `invalid` |
@@ -411,8 +412,8 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 
 ### Limiti attuali
 
-- Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, aggiornamenti su Twitch chiesti
-  da Community, recupero manuale, interfaccia nella dashboard.
+- Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, recupero manuale, interfaccia nella
+  dashboard. Il servizio che aggiorna Twitch per conto di Community esiste, ma nulla lo usa.
 - **Ripristino di un backup: protezione non ancora realizzata.** Il registro può essere più vecchio delle
   consegne già fatte, e code ed eventi sospesi ripartono. Requisiti approvati (D-93), da realizzare **prima** di
   permettere l'attivazione: collegamenti spenti prima che le code ripartano; riscatti sospesi fermi fino a una
@@ -423,6 +424,110 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
   scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
   `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
   esecuzioni e le consegne rimaste in coda.
+
+## Intenzione remota e riconciliazione (in sviluppo per la 0.4.0)
+
+> Componente interno, **non operativo**: nessuna rotta, sotto-azione, ascoltatore o timer usa il servizio remoto, e
+> nessun collegamento si può attivare. Provato solo con un server Twitch simulato.
+
+### Ciclo dell'intenzione
+
+`remote_pending` dice che cosa StreamForge vuole chiedere a Twitch: `FULFILLED` dopo una consegna, `CANCELED` dopo un
+rifiuto certo. Nasce **solo** nella scrittura che porta il riscatto da `received` a `delivered` o `rejected`, e solo se:
+
+- la configurazione fissata all'acquisizione **e** quella attuale prevedono `autoFulfill` o `autoCancel` (R2);
+- il collegamento è acceso, non archiviato e riguarda lo stesso canale e la stessa ricompensa;
+- non si conosce già uno stato finale su Twitch.
+
+Non nasce per: esiti temporanei, errori di configurazione, conflitti, provenienza insufficiente, eventi di prova,
+collegamenti a un'azione e simulazioni. Nemmeno per una consegna **riconosciuta** da un'operazione già presente: Twitch
+potrebbe aver già ricevuto un aggiornamento.
+
+Un riscatto esce da `received` una volta sola, quindi ha al massimo un'intenzione in tutta la sua vita (S1). Chiuderla non
+ne permette un'altra: né duplicati, nuovi tentativi, Riesegui o modifiche al collegamento, né la riapertura del database.
+`remote_pending` vuoto **non** prova che non sia mai stato tentato un aggiornamento.
+
+| `remote_status` | Consegna locale (R3) |
+|---|---|
+| `canceled`, o intenzione `CANCELED` | bloccata: `not_applicable` con `remote_canceled` |
+| `fulfilled` | permessa, senza chiedere aggiornamenti |
+| `unknown`, `unfulfilled` | permessa |
+
+Uno stato finale già presente nella notifica autentica del riscatto si registra all'acquisizione.
+
+### Transazioni e autorizzazione al primo invio
+
+1. Una transazione SQLite contiene consegna o rifiuto, esito locale e intenzione. Nessuna rete al suo interno.
+2. Solo a transazione **esterna** confermata, chi ha creato l'intenzione riceve l'autorizzazione al primo invio: un
+   oggetto in memoria, valido una volta, che non si può copiare né serializzare. Dentro una transazione altrui non si rilascia.
+3. L'aggiornamento avviene fuori da ogni transazione.
+4. Una seconda transazione, breve, salva l'esito partendo dallo stato registrato in quel momento.
+
+Un'intenzione letta dal database **non autorizza nulla**. La sotto-azione `community.channel_reward` salva l'intenzione
+ma scarta l'autorizzazione: il collegamento al percorso operativo è dello Step 4.6.2c.2d.
+
+### Controlli prima dell'invio
+
+Si ripetono all'inizio, dopo la verifica della gestibilità e subito prima di **ogni** richiesta: intenzione ancora aperta,
+nessuno stato finale, esito locale confermato dall'inventario, configurazione fissata e attuale, controllo D-86. La
+ricompensa deve risultare gestibile (R5). Il controllo D-86 **definitivo non esiste ancora**: se manca, non sa rispondere o
+trova un conflitto, non si invia. Una richiesta già partita non si può richiamare.
+
+### Esiti (S2, S3)
+
+| Esito | Intenzione | Stato remoto |
+|---|---|---|
+| confermato | chiusa | quello confermato |
+| non inviato, 429, 401 finale | aperta | invariato |
+| 400 o 403 riconosciuti | chiusa | invariato: chiusa non vuol dire confermata |
+| 404 | una sola lettura esatta, poi come la riconciliazione | solo se letto |
+| timeout, rete, 5xx, risposta incoerente | aperta | invariato |
+
+Nessun esito fa ripartire un aggiornamento. L'unico secondo invio è quello interno al connettore dopo un 401 riconosciuto.
+`remote_observed_at` cambia solo con uno stato letto o confermato, mai per un errore o un tentativo.
+
+### Riconciliazione
+
+Rilegge un riscatto con l'intenzione aperta, anche dopo un riavvio. **Legge soltanto** (R6): non ottiene mai
+un'autorizzazione all'invio. Nessun ciclo automatico la avvia.
+
+| Letto | Effetto |
+|---|---|
+| stato voluto | registrato, intenzione chiusa |
+| stato finale opposto | registrato, intenzione chiusa, `remote_opposite`: nessuna correzione dell'inventario |
+| `UNFULFILLED` | registrato, intenzione aperta |
+| 404, errore, risposta incoerente, sessione cambiata | nulla si deduce, intenzione aperta |
+
+Uno stato finale non cambia più, in qualunque ordine arrivino le risposte e qualunque ora segni l'orologio: un `UNFULFILLED`
+in ritardo si ignora; un secondo stato finale diverso è un'anomalia (`remote_contradiction`), e resta il primo.
+
+### Errori e audit (R4)
+
+`errorCode` riceve un codice `remote_…` solo su riscatti `delivered`; non sostituisce il motivo di un rifiuto né
+un'incoerenza locale. L'audit usa `community.channel_reward_intent_created` e
+`community.channel_reward_remote_<esito>`: trattenuto, confermato, rifiutato, incerto, letto, opposto. Ogni voce dice se
+l'intenzione è aperta o chiusa e se l'esito è stato salvato; nessun token e nessun testo ricevuto da Twitch. Una voce non
+scritta non annulla l'esito e non provoca un altro invio.
+
+### Dopo un arresto
+
+| Momento | Al riavvio |
+|---|---|
+| prima della conferma dell'esito locale | nulla è stato scritto: si riparte da capo |
+| dopo la conferma, prima dell'invio | intenzione aperta, nessun invio automatico |
+| durante la richiesta, o prima di salvare la risposta | intenzione aperta: Twitch può averla applicata, la lettura lo chiarisce |
+
+In nessun caso si ripete la consegna, si ricrea l'intenzione o parte un nuovo aggiornamento automatico.
+
+### Limiti
+
+- Nessuna garanzia di una sola applicazione su Twitch. Una lettura non dice **chi** ha cambiato lo stato.
+- Un'intenzione rimasta aperta senza invio attende un operatore: il recupero amministrativo è dello Step 4.6.3.
+- Uno stato opposto o contraddittorio si segnala, non si corregge: nessuna revoca di oggetti, nessun rifiuto riaperto.
+- Lo schema conserva un solo stato remoto: di una contraddizione resta il primo, l'altro è solo nell'audit.
+- Prima di attivare i collegamenti servono il controllo D-86 definitivo (Step 4.6.2c.2d), che consideri anche le azioni
+  avviabili a mano e le esecuzioni in coda o in corso, e la protezione dopo un ripristino (**D-93**). Ripristinare il
+  database non riporta indietro Twitch: un'intenzione ripristinata non va considerata valida.
 
 ## Aggiornamento dello stato su Twitch: «Completa/rimborsa riscatto» (in sviluppo per la 0.4.0)
 
@@ -532,12 +637,12 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 
 - **Nessuna garanzia di una sola richiesta**: nuovi tentativi e Riesegui possono ripetere l'aggiornamento dello
   stesso riscatto. Dopo un timeout l'esito su Twitch resta ignoto e non viene registrato.
-- La gestione persistente delle richieste incerte e gli aggiornamenti automatici di Community non esistono
-  (Step 4.6.2c.2).
+- Questa sotto-azione non registra le richieste incerte: l'intenzione persistente riguarda solo i collegamenti di
+  Community, e il servizio che la usa non è ancora operativo.
 - L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti: non vede le azioni senza trigger
   avviabili da un amministratore né le esecuzioni già in coda.
-- Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** (Step 4.6.2c.2)
-  registrerà richieste e risultati incerti; **D-93** fermerà le esecuzioni ripristinate. Solo la prima esiste.
+- Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** conserva
+  le richieste incerte dei collegamenti (non operativo); **D-93** fermerà le esecuzioni ripristinate e non esiste ancora.
 - **CP9 non è la protezione dopo un ripristino (D-93).** Un'esecuzione ripristinata da un backup ha una
   provenienza autentica: può ripetere l'aggiornamento del proprio riscatto. CP9 garantisce *quale* riscatto e
   *quale* account, non *se* sia ancora opportuno aggiornarlo.
@@ -629,7 +734,10 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   notifiche duplicate, chat, aggiornamento dello stato del riscatto): `integrations.test.ts`,
   `effects.test.ts`; provenienza e canale: `p4-event-provenance.test.ts`;
   consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`;
-  aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`;
+  aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`, `p4-twitch-redemptions.test.ts`;
+  intenzione remota, riconciliazione, guasti e arresti: `p4-channel-rewards-remote.test.ts`. I guasti SQL sono simulati; la
+  riapertura del database è reale; quattro arresti sono un processo terminato con SIGKILL, che al posto del connettore usa
+  un trasporto ridotto verso il server simulato;
   identità, evento e idempotenza del debugger e delle esecuzioni: `p4-debugger-identity.test.ts`;
   simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`, nella Dashboard `run-replay.test.ts`;
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
