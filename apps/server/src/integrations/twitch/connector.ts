@@ -1,7 +1,8 @@
 import type { Connector, ConnectorContext } from '../../core/integrations.ts';
-import { OutboundHttp } from '../../core/net/outbound.ts';
+import { OutboundError, OutboundHttp } from '../../core/net/outbound.ts';
 import { SentRegistry, currentOrigin, freshOrigin } from '../../core/origin.ts';
 import type { IntegrationConfigStore } from '../config-store.ts';
+import { type Exchange, type HeldReason, type HttpReply, TwitchRedemptions, twitchErrorMessage } from './redemptions.ts';
 
 /**
  * Integrazione Twitch (API ufficiali):
@@ -158,6 +159,12 @@ export class TwitchError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/** Perché non si è potuto sapere a chi appartiene il token: la richiesta che lo avrebbe usato non è partita. */
+function verificationFailure(e: unknown): HeldReason {
+  if (e instanceof OutboundError) return e.code === 'timeout' ? 'verification_timeout' : e.code === 'rate_limited' ? 'local_rate_limit' : 'verification_failed';
+  return e instanceof TwitchError && e.status === 403 ? 'verification_refused' : 'verification_failed';
 }
 
 /**
@@ -483,6 +490,97 @@ export class TwitchConnector implements Connector {
       if (!(await this.renew(session, token)) && this.tokenFor(session, userId) === token) break;
     }
     throw new TwitchError(401, 'Autorizzazione Twitch non valida: ricollega Twitch in Integrazioni');
+  }
+
+  /**
+   * Operazioni tipizzate sui riscatti di un canale, legate alla sessione attuale (Step 4.6.2c.2b). Solo per il codice del server:
+   * non sono azioni di `invoke` né capacità del connettore.
+   */
+  redemptions(broadcasterId: string): TwitchRedemptions {
+    const session = this.session;
+    return new TwitchRedemptions(broadcasterId, (method, path, body, beforeSend) => this.exchange(session, broadcasterId, method, path, body, beforeSend));
+  }
+
+  /** Come `tokenFor`, ma dice perché il token non si può usare; vale anche a connettore fermo. */
+  private credential(session: OAuthSession, userId: string): { token: string; clientId: string } | { reason: HeldReason } {
+    if (session !== this.session) return { reason: 'session_changed' };
+    if (this.stopped) return { reason: 'connector_stopped' };
+    try {
+      const { userId: linked, clientId } = this.config();
+      const token = this.cfg.secret('twitch', 'access');
+      if (!linked || !token) return { reason: 'no_account' };
+      return linked === userId ? { token, clientId } : { reason: 'account_mismatch' };
+    } catch {
+      return { reason: 'credentials_unreadable' };
+    }
+  }
+
+  /**
+   * Stesse garanzie di `helixAs` (token verificato, un solo rinnovo, mai un'altra sessione), ma il risultato distingue ciò che è
+   * successo prima dell'invio da ciò che è successo dopo. Il secondo invio segue solo un 401 scritto da Twitch.
+   */
+  private async exchange(session: OAuthSession, userId: string, method: string, path: string, body: unknown, beforeSend: () => boolean): Promise<Exchange> {
+    let refused: HttpReply | null = null;
+    let renewed = false;
+    let requests = 0;
+    const sent = () => ({ requests, sessionChanged: session !== this.session });
+    // Dopo un primo invio rifiutato l'esito resta quello: trattenere il secondo non significa che nulla sia partito.
+    const held = (reason: HeldReason): Exchange => (refused ? { kind: 'reply', reply: refused, heldBack: reason, ...sent() } : { kind: 'held', reason });
+    for (let i = 0; i < 4; i++) {
+      const c = this.credential(session, userId);
+      if ('reason' in c) return held(c.reason);
+      let owner: string | null = null;
+      let failure: HeldReason | null = null;
+      try {
+        owner = await this.tokenOwner(c.token);
+      } catch (e) {
+        failure = verificationFailure(e);
+      }
+      const now = this.credential(session, userId);
+      if ('reason' in now) return held(now.reason);
+      if (now.token !== c.token) continue; // rinnovato nel frattempo: si verifica quello nuovo
+      if (failure) return held(failure);
+      if (owner !== null) {
+        if (owner !== userId) return held('token_owner_mismatch');
+        let allowed: boolean;
+        try {
+          allowed = beforeSend() === true;
+        } catch {
+          return held('check_failed');
+        }
+        if (!allowed) return held('withheld');
+        // Il controllo di chi chiama è codice esterno: account, sessione e token si ricontrollano dopo, e da qui all'invio non ci sono attese.
+        const last = this.credential(session, userId);
+        if ('reason' in last) return held(last.reason);
+        if (last.token !== c.token) continue;
+        requests++;
+        let reply: HttpReply;
+        try {
+          const res = await this.send(c.token, last.clientId, method, path, body);
+          reply = { status: res.status, body: await res.text() };
+        } catch (e) {
+          const code = e instanceof OutboundError ? e.code : 'network';
+          if (code === 'rate_limited') {
+            requests--; // fermata dal limite locale: non è mai partita
+            return held('local_rate_limit');
+          }
+          return { kind: 'lost', why: code === 'timeout' ? 'timeout' : code === 'too_large' ? 'unreadable' : 'network', ...sent() };
+        }
+        if (reply.status !== 401 || renewed || twitchErrorMessage(reply) === null) return { kind: 'reply', reply, heldBack: null, ...sent() };
+        refused = reply;
+      }
+      if (renewed) return held('token_invalid');
+      renewed = true;
+      try {
+        if (await this.renew(session, c.token)) continue;
+      } catch {
+        return held('renewal_failed');
+      }
+      const after = this.credential(session, userId);
+      if ('reason' in after) return held(after.reason);
+      if (after.token === c.token) return held('token_invalid');
+    }
+    return held('token_unstable');
   }
 
   // --- Connettore ---------------------------------------------------------------------
