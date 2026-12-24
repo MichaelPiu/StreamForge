@@ -470,8 +470,8 @@ ma scarta l'autorizzazione: il collegamento al percorso operativo è dello Step 
 
 Si ripetono all'inizio, dopo la verifica della gestibilità e subito prima di **ogni** richiesta: intenzione ancora aperta,
 nessuno stato finale, esito locale confermato dall'inventario, configurazione fissata e attuale, controllo D-86. La
-ricompensa deve risultare gestibile (R5). Il controllo D-86 **definitivo non esiste ancora**: se manca, non sa rispondere o
-trova un conflitto, non si invia. Una richiesta già partita non si può richiamare.
+ricompensa deve risultare gestibile (R5). Il controllo D-86 esiste ma **non è ancora collegato** (vedi «Conflitti prima
+dell'invio»): se manca, non sa rispondere o trova un conflitto, non si invia. Una richiesta già partita non si può richiamare.
 
 ### Esiti (S2, S3)
 
@@ -525,9 +525,183 @@ In nessun caso si ripete la consegna, si ricrea l'intenzione o parte un nuovo ag
 - Un'intenzione rimasta aperta senza invio attende un operatore: il recupero amministrativo è dello Step 4.6.3.
 - Uno stato opposto o contraddittorio si segnala, non si corregge: nessuna revoca di oggetti, nessun rifiuto riaperto.
 - Lo schema conserva un solo stato remoto: di una contraddizione resta il primo, l'altro è solo nell'audit.
-- Prima di attivare i collegamenti servono il controllo D-86 definitivo (Step 4.6.2c.2d), che consideri anche le azioni
-  avviabili a mano e le esecuzioni in coda o in corso, e la protezione dopo un ripristino (**D-93**). Ripristinare il
-  database non riporta indietro Twitch: un'intenzione ripristinata non va considerata valida.
+- Prima di attivare i collegamenti servono l'integrazione operativa del controllo D-86 (Step 4.6.2c.2d.3) e la protezione
+  dopo un ripristino (**D-93**). Ripristinare il database non riporta indietro Twitch: un'intenzione ripristinata non va
+  considerata valida.
+
+## Conflitti prima dell'invio: controllo D-86 (in sviluppo per la 0.4.0)
+
+> Componente interno, **non operativo**: esiste e si può passare al servizio remoto, ma nessun percorso lo fa ancora.
+
+Subito prima di un aggiornamento chiede: tra ciò che si può analizzare adesso, qualcun altro può aggiornare questo riscatto?
+
+| Risposta | Significato | Invio |
+|---|---|---|
+| `clear` | nessun conflitto rilevato | permesso, se passano gli altri controlli |
+| `conflict` | un'automazione o un'esecuzione può aggiornare proprio questo riscatto | no |
+| `unknown` | qualcosa non si può stabilire, un limite è superato o una lettura è fallita | no |
+
+**`clear` non è un'esclusiva.** Il controllo è sincrono, sola lettura e senza cache: legge di nuovo tutto a ogni chiamata, e
+va ripetuto prima di ogni invio. Restituisce fino a 20 motivi (codice, azione, esecuzione), prima i conflitti, e quanti ne ha omessi.
+
+### Decisioni
+
+| | Approvato | Stato |
+|---|---|---|
+| E1 | un'azione senza trigger conta solo se raggiungibile o già in esecuzione | realizzato |
+| E2 | all'invio si esclude un percorso solo se provenienza autentica e CP9 impediscono davvero l'aggiornamento | realizzato |
+| E3 | il titolo è quello dell'evento autentico salvato | realizzato |
+| E4 | avvii diretti: stesso riscatto conflitto, ogni altro caso `unknown` | realizzato |
+| E5 | esecuzione in corso con definizione non verificabile: `unknown` | realizzato, con la prova di E10 |
+| E6 | si seguono le azioni disattivate che il motore può eseguire o riattivare | realizzato |
+| E7 | solo il wrapper coerente del collegamento può usare l'autorizzazione | approvato, Step 4.6.2c.2d.3 |
+| E8 | una sola lettura nel rielaborare un'intenzione aperta, mai un nuovo invio | approvato, Step 4.6.2c.2d.3 |
+| E9 | un solo metodo di lettura circoscritto nell'archivio delle automazioni | realizzato; esteso per E10 al solo ordine delle modifiche, in memoria |
+| E10 | la stabilità di una definizione si prova con l'ordine delle modifiche, mai con date e orologi | realizzato |
+
+### Definizioni
+
+L'analisi è quella già usata nella configurazione dei collegamenti: trigger per id, per titolo o senza filtro, condizioni con
+tutti i rami, macro, azioni in linea e accodate. Riferimenti dinamici, script, richieste di rete, eventi personalizzati e
+sotto-azioni sconosciute danno `unknown`. Due differenze **solo all'invio**:
+
+- il titolo si confronta con quello dell'evento salvato, con le stesse regole del motore. Un titolo cambiato dopo su Twitch o
+  negli argomenti non conta; se manca, o se l'evento non corrisponde al riscatto, la risposta è `unknown`;
+- le automazioni avviate da altri tipi di evento del catalogo non si segnalano: CP9 rifiuta il loro aggiornamento. Un tipo di
+  trigger fuori dal catalogo resta `unknown`.
+
+Uno script o una richiesta di rete in un'automazione di un **altro** evento, finché è ferma, non si segnala (nemmeno nella
+configurazione): potrebbe partire in qualunque momento e rendere `unknown` quasi ogni installazione. Appena è in coda o in corso, invece, conta.
+
+Il wrapper di un collegamento **non ha eccezioni**: quello legittimo non contiene «Completa/rimborsa riscatto» e risulta
+compatibile, uno modificato si analizza come ogni altra azione. I collegamenti di Effetti e Soundboard con «gestisci il
+riscatto» risultano in conflitto; senza, compatibili.
+
+**Azioni disattivate (E6).** Un trigger non le avvia, ma «Esegui azione» **senza attesa** le esegue comunque: ora si seguono.
+Con attesa il motore le salta: contano solo se qualcosa può riattivarle con «Abilita/disabilita azione». Se lo fa la stessa catena è
+un conflitto; se lo fa un'altra automazione, o un riferimento dinamico, è incerto. **La correzione vale anche nella
+configurazione dei collegamenti**: qualche conflitto prima invisibile ora compare. È voluto; nessuna automazione viene modificata.
+
+### Esecuzioni vive
+
+Si considerano quelle in coda (anche ritardate per un nuovo tentativo o in una coda in pausa) e quelle in corso. Quelle concluse
+o interrotte no: un'interrotta non riprende, il riavvio ne crea eventualmente una nuova, visibile.
+
+| Esecuzione che può arrivare a «Completa/rimborsa riscatto» | Risposta |
+|---|---|
+| evento autentico, stesso canale e stesso riscatto | `conflict` |
+| evento autentico diverso (altro riscatto, comando, evento derivato) | nessun conflitto: CP9 la limita o la rifiuta |
+| avvio diretto o debugger reale con l'id di questo riscatto | `conflict` |
+| avvio diretto o debugger reale, ogni altro caso | `unknown`: gli argomenti possono cambiare durante l'esecuzione |
+| provenienza non verificabile | `unknown` |
+| simulazione del debugger provata dal server | ignorata |
+| modalità sconosciuta | trattata come reale |
+
+Script, richieste di rete e riferimenti dinamici danno `unknown` **anche** in un'esecuzione di un altro riscatto: CP9 limita la
+sotto-azione, non ciò che fanno loro. In coda vale la definizione salvata, che è quella che il motore userà, anche se l'azione è
+stata spenta; se è stata eliminata l'esecuzione fallisce prima di ogni effetto e si ignora.
+
+**Definizione in uso (E5).** Quella di un'esecuzione in corso è solo nella memoria del motore. Si considera uguale a quella
+salvata solo se è provato che, da quando l'esecuzione è partita, né l'azione né alcuna di quelle che nomina sono state scritte o
+eliminate. Contano macro, figlie a ogni livello e azioni disattivate; un riferimento per nome non si può seguire e dà `unknown`,
+come quelli dinamici. In ogni altro caso la risposta è `unknown`.
+
+### Ordine delle modifiche (E10)
+
+La prima versione confrontava la data dell'ultima modifica con quella di avvio. Non bastava: se l'orologio tornava indietro,
+un'azione veniva modificata (o eliminata e ricreata) e poi l'orologio recuperava, senza un controllo nel mezzo, la modifica
+sembrava precedente all'avvio. Il controllo rispondeva `clear` mentre il motore usava ancora la definizione che aggiornava il
+riscatto. **Date, margini e orologi non sono più usati come prova.**
+
+L'archivio delle automazioni tiene ora in memoria un contatore che cresce a ogni scrittura o eliminazione di un'azione, e annota
+quale valore aveva quando ogni esecuzione è partita.
+
+| Momento | Effetto |
+|---|---|
+| avvio dell'archivio | nessuna annotazione: le azioni già presenti non ne hanno bisogno, le esecuzioni sì |
+| scrittura, eliminazione, ricreazione, ripristino | valore nuovo, anche se il contenuto è identico; si annota **prima** di scrivere |
+| scrittura fallita o annullata da un rollback | il valore resta: si perde una prova, non se ne crea una |
+| esecuzione in coda | nessuna annotazione: userà la definizione salvata al momento dell'avvio |
+| esecuzione che parte, debugger compreso | annotata dopo che la riga è stata scritta; un secondo avvio della stessa riga non la rinnova |
+| avvio dentro una transazione | non annotata: ciò che il motore legge potrebbe essere annullato |
+| conclusione, errore, annullamento | annotazione rimossa |
+| nuovo tentativo | è un'esecuzione nuova, con una prova nuova |
+| riavvio | non si ricostruisce nulla; le esecuzioni rimaste in corso diventano interrotte |
+
+Senza annotazione l'esecuzione è `unknown`. Il contatore non autorizza nulla e serve solo a questo controllo; database, code ed
+esecuzioni restano come prima.
+
+**Perché è una prova.** Verificato nel codice e con il motore reale:
+
+- il motore annota l'avvio e solo **dopo** legge la definizione, sempre dal database e senza copie in memoria. Macro e azioni
+  figlie si leggono quando vengono chiamate, quindi ancora dopo, anche nei rami paralleli, nei nuovi tentativi e nel debugger. Una
+  modifica tra annotazione e lettura dà un dubbio in più, mai uno in meno;
+- tutte le scritture delle azioni passano da due metodi dell'archivio: editor, importazione, ripristino di versioni, eliminazione
+  di una coda, attivazione e disattivazione, protezione dai cicli, Effetti, Soundboard e collegamenti Channel Points;
+- il server crea una sola istanza dell'archivio. Il ripristino di un backup avviene all'avvio, prima di aprire il database.
+
+**Assunzione.** Un programma esterno che scrive nel file del database, o una futura seconda istanza dell'archivio, non verrebbe
+visto. Oggi nel server non esistono.
+
+**Memoria.** Al massimo 1.000 esecuzioni annotate e 5.000 azioni modificate (circa 650 KiB in tutto). Un'esecuzione oltre il
+primo limite non è annotata; oltre il secondo si perdono le prove di quelle in corso. In entrambi i casi la risposta è `unknown`, e
+le esecuzioni successive hanno prove nuove. Le azioni modificate si ricordano solo finché qualcosa è in corso. Nessun timer.
+
+### Limiti e prestazioni
+
+| Limite | Valore | Perché |
+|---|---|---|
+| nodi esaminati | 50.000 | già in uso; condiviso da definizioni ed esecuzioni |
+| azioni, trigger | 5.000, 10.000 | contati prima di leggerli |
+| testo delle definizioni | 16 MiB | interpretarlo costa più che visitarlo: si misura prima |
+| esecuzioni vive pertinenti | 500 | approvato; quelle in coda innocue non si contano |
+| esecuzioni vive scorse | 20.000 | il doppio della capienza di una coda; la cronologia non si scorre |
+| code diverse nella cronologia | 1.000 | una ricerca nell'indice per ciascuna |
+
+Superarne uno dà `unknown`, mai un risultato parziale. Le letture usano gli indici esistenti.
+
+Misure **sintetiche** su un Mac (Apple M2 Pro, Node 26.13.1, 30 ripetizioni, SQLite su disco), non una garanzia per Umbrel:
+
+| Caso | Mediana | Massimo |
+|---|---|---|
+| 100 azioni da 20 nodi | 1,3 ms | 3,0 ms |
+| 500 azioni da 20 nodi | 6,8 ms | 7,8 ms |
+| 2.000 azioni da 20 nodi | 38 ms | 43 ms |
+| 2.600 azioni da 20 nodi (oltre il limite dei nodi) | 48 ms | 53 ms |
+| 100 azioni e 200.000 esecuzioni concluse | 1,2 ms | 1,8 ms |
+| come sopra, con 9.500 in coda innocue e 500 pertinenti | 7,4 ms | 8,5 ms |
+| 4.000 azioni e macro in ciclo | 9,2 ms | 11 ms |
+
+Durante il controllo il server non fa altro, e per ogni invio si ripete almeno tre volte.
+
+Con E10, stesse condizioni: 500 azioni da 20 nodi e 200 esecuzioni in corso annotate, 7,5 ms di mediana (massimo 8,3). Il
+tracciamento non cambia in modo misurabile il salvataggio di un'azione e aggiunge circa 1 µs a ogni esecuzione (database in memoria).
+
+### Che cosa resta possibile
+
+- Tra il controllo e la richiesta, e mentre la richiesta è in viaggio, può partire un'altra esecuzione o un amministratore può
+  avviare un'azione. Il controllo riduce la finestra, non la elimina.
+- Un'esecuzione già conclusa può aver lasciato una richiesta in viaggio verso Twitch (per esempio dopo un tempo scaduto).
+- **Un ramo parallelo può sopravvivere alla propria esecuzione** (vedi «Difetti del motore»): il controllo può rispondere `clear`
+  mentre quel ramo sta per aggiornare il riscatto.
+- Non si vedono il pannello di Twitch, altre applicazioni, altre installazioni di StreamForge, né i moduli che aggiornassero
+  riscatti senza passare dalle automazioni.
+- Un trigger o un'azione spenti e non richiamati non contano: se vengono riaccesi, lo vede il controllo successivo.
+- Dopo un ripristino il controllo non distingue le esecuzioni ripristinate: serve **D-93**, obbligatoria prima di ogni attivazione.
+
+### Difetti del motore, non corretti
+
+Sono precedenti a questo lavoro e vanno decisi a parte.
+
+**Azioni disattivate.** «Esegui azione» senza attesa accoda ed esegue anche un'azione **disattivata**, e un'azione spenta dopo l'accodamento parte lo
+stesso: il motore controlla lo stato solo per i trigger e per le chiamate in linea. Riguarda tutte le automazioni. Il controllo ne
+tiene conto; il comportamento del motore resta invariato.
+
+**Rami paralleli.** In un'azione, o in un gruppo, con nodi in parallelo, se un ramo fallisce l'esecuzione si chiude
+subito, ma gli altri rami continuano fino in fondo, anche con «Completa/rimborsa riscatto». La riga risulta conclusa, quindi il
+controllo **non** ne tiene conto: da qui un `clear` sbagliato, riprodotto con il motore reale. Resta coperto il caso in cui
+l'automazione sia ancora raggiungibile da un trigger della ricompensa, perché allora la segnala l'analisi delle definizioni.
+Va risolto prima di attivare i collegamenti.
 
 ## Aggiornamento dello stato su Twitch: «Completa/rimborsa riscatto» (in sviluppo per la 0.4.0)
 
@@ -639,8 +813,8 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
   stesso riscatto. Dopo un timeout l'esito su Twitch resta ignoto e non viene registrato.
 - Questa sotto-azione non registra le richieste incerte: l'intenzione persistente riguarda solo i collegamenti di
   Community, e il servizio che la usa non è ancora operativo.
-- L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti: non vede le azioni senza trigger
-  avviabili da un amministratore né le esecuzioni già in coda.
+- L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti. Nella configurazione dei collegamenti non
+  vede le azioni senza trigger né le esecuzioni vive; il controllo prima dell'invio le vede, ma non è ancora collegato.
 - Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** conserva
   le richieste incerte dei collegamenti (non operativo); **D-93** fermerà le esecuzioni ripristinate e non esiste ancora.
 - **CP9 non è la protezione dopo un ripristino (D-93).** Un'esecuzione ripristinata da un backup ha una

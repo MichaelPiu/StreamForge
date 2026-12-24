@@ -265,6 +265,83 @@ function decodeTrace(raw: string): TraceEntry[] {
   });
 }
 
+/** Tetti di `conflictView`: oltre uno di questi non si legge altro e non si restituisce un risultato parziale. */
+export interface ConflictViewLimits {
+  actions: number;
+  triggers: number;
+  /** Byte complessivi delle definizioni e dei criteri, contati prima di interpretarli. */
+  definitionBytes: number;
+  /** Code diverse presenti nella cronologia. */
+  queues: number;
+  /** Righe in coda o in corso da scorrere. */
+  scannedRuns: number;
+  /** Righe pertinenti da restituire. */
+  runs: number;
+}
+export interface LiveRun {
+  id: string;
+  actionId: string;
+  status: 'queued' | 'running';
+  source: string;
+  /**
+   * Vero solo se è provato che nessuna di queste azioni è stata scritta o eliminata da quando l'esecuzione è partita (E10): allora le
+   * definizioni in uso sono quelle salvate. Senza una prova, e per un'esecuzione in coda, è falso.
+   */
+  stable: (actionIds: Iterable<string>) => boolean;
+  /** Solo le chiavi richieste e presenti nella riga; quelle riservate sono scritte dal motore. */
+  args: Record<string, unknown>;
+  /** Modalità ricavata dalle prove del server; `real` per tutto ciò che non è una sessione del debugger. */
+  mode: ExecutionMode;
+}
+export type ConflictView = { ok: true; actions: ActionDef[]; triggers: TriggerDef[]; runs: LiveRun[] } | { ok: false; limit: 'definitions' | 'live_runs' };
+
+/** Esecuzioni in corso annotate: il doppio di quelle che un'analisi ammette. */
+export const MAX_RUN_MARKS = 1_000;
+/** Azioni diverse modificate mentre qualcosa è in corso. */
+export const MAX_CHANGED_ACTIONS = 5_000;
+
+/**
+ * Ordine delle modifiche alle definizioni rispetto agli avvii (E10), per il solo controllo D-86: non autorizza nulla. Vive in memoria e
+ * non usa orologi. Il motore legge ogni definizione, anche di macro e azioni figlie, dopo `markRunning`: se da allora un'azione non è
+ * stata scritta, quella letta è quella salvata. Vale se tutte le scritture passano da questa istanza dell'archivio.
+ *
+ * Chi non è annotato non è provato. Le annotazioni finiscono con le esecuzioni; superato un tetto si perdono prove, mai modifiche.
+ */
+class DefinitionOrder {
+  /** `bigint`: cresce sempre, senza un massimo oltre il quale due valori coincidano. */
+  private revision = 0n;
+  /** Esecuzione in corso → revisione al suo avvio. */
+  private readonly started = new Map<string, bigint>();
+  /** Azione → revisione dell'ultima modifica. Serve solo finché c'è un avvio precedente: nessuna memoria delle azioni eliminate. */
+  private readonly changed = new Map<string, bigint>();
+
+  /** Da chiamare prima di scrivere: una scrittura fallita o annullata toglie una prova, non la crea. */
+  touch(actionId: string): void {
+    this.revision++;
+    if (!this.started.size) return;
+    if (!this.changed.has(actionId) && this.changed.size >= MAX_CHANGED_ACTIONS) return this.reset();
+    this.changed.set(actionId, this.revision);
+  }
+  /** Un secondo avvio della stessa riga non rinnova la prova. */
+  start(runId: string): void {
+    if (this.started.size < MAX_RUN_MARKS && !this.started.has(runId)) this.started.set(runId, this.revision);
+  }
+  end(runId: string): void {
+    this.started.delete(runId);
+    if (!this.started.size) this.changed.clear();
+  }
+  reset(): void {
+    this.started.clear();
+    this.changed.clear();
+  }
+  stable(runId: string, actionIds: Iterable<string>): boolean {
+    const at = this.started.get(runId);
+    if (at === undefined) return false;
+    for (const id of actionIds) if ((this.changed.get(id) ?? 0n) > at) return false;
+    return true;
+  }
+}
+
 /** Azioni salvate prima della M2 (0.2.0): la priorità mancante vale quella predefinita anche nell'API. */
 function withDefaults(a: ActionDef): ActionDef {
   return a.priority === undefined ? { ...a, priority: DEFAULT_ACTION_PRIORITY } : a;
@@ -274,6 +351,7 @@ export class AutomationStore {
   private readonly db: Database;
   /** Registro dei punti (M4): ogni variazione passa da qui. */
   readonly ledger: PointsLedger;
+  private readonly order = new DefinitionOrder();
   constructor(db: Database, now: () => number = Date.now) {
     this.db = db;
     this.ledger = new PointsLedger(db, now);
@@ -312,6 +390,7 @@ export class AutomationStore {
     return r ? this.action(r.id) : null;
   }
   saveAction(a: ActionDef): void {
+    this.order.touch(a.id);
     const { createdAt: _c, updatedAt: _u, ...def } = a;
     this.db.run(
       `INSERT INTO automation_actions (id, name, enabled, def, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -326,6 +405,7 @@ export class AutomationStore {
     return true;
   }
   deleteAction(id: string): boolean {
+    this.order.touch(id);
     return this.db.run('DELETE FROM automation_actions WHERE id = ?', [id]).changes > 0;
   }
 
@@ -427,9 +507,12 @@ export class AutomationStore {
     return this.db.get<{ t: number | null }>("SELECT MIN(not_before) AS t FROM automation_runs WHERE status = 'queued' AND not_before > ?", [after])?.t ?? null;
   }
   markRunning(id: string): void {
-    this.db.run("UPDATE automation_runs SET status = 'running', started_at = ? WHERE id = ?", [now(), id]);
+    const { changes } = this.db.run("UPDATE automation_runs SET status = 'running', started_at = ? WHERE id = ?", [now(), id]);
+    // In una transazione le definizioni possono ancora tornare indietro dopo che il motore le ha lette: nessuna prova.
+    if (changes && this.db.health.depth === 0) this.order.start(id);
   }
   finishRun(id: string, status: RunStatus, info: { error?: string | null; steps: number; log: string[]; args?: Record<string, unknown>; trace?: TraceEntry[] }): void {
+    this.order.end(id);
     this.db.run('UPDATE automation_runs SET status = ?, finished_at = ?, error = ?, steps = ?, log = ?, args = COALESCE(?, args), trace = COALESCE(?, trace) WHERE id = ?', [
       status,
       now(),
@@ -457,6 +540,7 @@ export class AutomationStore {
   }
   /** Dopo un riavvio: le esecuzioni rimaste "running" vengono segnate come interrotte. */
   recoverInterrupted(): { id: string; action_id: string; args: string; attempt: number; source: string; queue_id: string }[] {
+    this.order.reset();
     const rows = this.db.all<{ id: string; action_id: string; args: string; attempt: number; source: string; queue_id: string }>("SELECT id, action_id, args, attempt, source, queue_id FROM automation_runs WHERE status = 'running'");
     this.db.run("UPDATE automation_runs SET status = 'interrupted', finished_at = ?, error = 'Interrotta dal riavvio del server' WHERE status = 'running'", [now()]);
     return rows;
@@ -487,6 +571,49 @@ export class AutomationStore {
     if (!r) return null;
     const dto = this.runDto(r);
     return withTrace ? dto : { ...dto, trace: undefined };
+  }
+  /**
+   * Definizioni ed esecuzioni vive (in coda, anche ritardate o in una coda in pausa, e in corso) per l'analisi dei conflitti. Sola
+   * lettura, sincrona. `relevant` riceve le definizioni e le azioni con esecuzioni in coda, e sceglie quali di queste contano; le
+   * esecuzioni in corso si restituiscono tutte. Le righe si cercano per coda e stato con l'indice delle code, mai nell'intera
+   * cronologia; le code si leggono dalle esecuzioni, perché una in corso può appartenere a una coda già eliminata.
+   */
+  conflictView(max: ConflictViewLimits, argKeys: readonly string[], relevant: (defs: { actions: ActionDef[]; triggers: TriggerDef[] }, queuedActions: string[]) => string[]): ConflictView {
+    const size = (table: string, column: string, limit: number) => this.db.get<{ n: number; bytes: number }>(`SELECT COUNT(*) AS n, COALESCE(SUM(b), 0) AS bytes FROM (SELECT octet_length(${column}) AS b FROM ${table} LIMIT ?)`, [limit + 1])!;
+    const a = size('automation_actions', 'def', max.actions);
+    const t = size('automation_triggers', 'criteria', max.triggers);
+    if (a.n > max.actions || t.n > max.triggers || a.bytes + t.bytes > max.definitionBytes) return { ok: false, limit: 'definitions' };
+
+    const queues = this.db.all<{ id: string }>(
+      `WITH RECURSIVE q(id) AS (SELECT MIN(queue_id) FROM automation_runs UNION ALL SELECT (SELECT MIN(queue_id) FROM automation_runs WHERE queue_id > q.id) FROM q WHERE q.id IS NOT NULL LIMIT ?)
+       SELECT id FROM q WHERE id IS NOT NULL`,
+      [max.queues + 2],
+    );
+    if (queues.length > max.queues) return { ok: false, limit: 'live_runs' };
+    const live = JSON.stringify(queues.map((q) => q.id));
+    const from = 'FROM json_each(?) AS q CROSS JOIN automation_runs AS r ON r.queue_id = q.value';
+    const scanned = this.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM (SELECT 1 ${from} AND r.status IN ('queued', 'running') LIMIT ?)`, [live, max.scannedRuns + 1])!.n;
+    if (scanned > max.scannedRuns) return { ok: false, limit: 'live_runs' };
+
+    const defs = { actions: this.actions(), triggers: this.triggers() };
+    const waiting = this.db.all<{ id: string }>(`SELECT DISTINCT r.action_id AS id ${from} AND r.status = 'queued'`, [live]).map((r) => r.id);
+    const keys = argKeys.map((k, i) => `r.args -> '$.${k}' AS k${i}`).join(', ');
+    const rows = this.db.all<Record<string, string | null> & { id: string; action_id: string; status: 'queued' | 'running'; source: string; queued_at: number }>(
+      `SELECT r.id, r.action_id, r.status, r.source, r.queued_at, ${keys} ${from} AND r.status IN ('queued', 'running')
+       WHERE r.status = 'running' OR r.action_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
+      [live, JSON.stringify(relevant(defs, waiting)), max.runs + 1],
+    );
+    if (rows.length > max.runs) return { ok: false, limit: 'live_runs' };
+    const runs = rows.map((r): LiveRun => ({
+      id: r.id,
+      actionId: r.action_id,
+      status: r.status,
+      source: r.source,
+      stable: (ids) => r.status === 'running' && this.order.stable(r.id, ids),
+      args: Object.fromEntries(argKeys.flatMap((k, i) => (r[`k${i}`] == null ? [] : [[k, JSON.parse(r[`k${i}`]!) as unknown]]))),
+      mode: r.source.startsWith('debug:') ? this.debugMode(r.id, r.queued_at) : 'real',
+    }));
+    return { ok: true, ...defs, runs };
   }
   /** Origine e argomenti grezzi (con le chiavi riservate) di un'esecuzione: solo per il motore, mai per le API. */
   runRaw(id: string): { source: string; args: Record<string, unknown> } | null {
