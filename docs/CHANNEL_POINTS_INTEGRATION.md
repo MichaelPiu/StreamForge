@@ -62,6 +62,69 @@ Integrazioni).
   un altro.
 - **Eventi precedenti**: senza canale salvato, `broadcasterId` resta `null`. Nessuna ricostruzione.
 
+## Argomenti e metadati del motore (in sviluppo per la 0.4.0)
+
+Regola: **gli argomenti descrivono, il motore autorizza.** Chi ha avviato un'esecuzione, da quale evento nasce, la chiave
+che impedisce di ripetere un'operazione e la posizione nella catena sono metadati del motore. Nessun argomento li può
+fornire o cambiare.
+
+| Metadato | Da dove viene | Si conserva in |
+|---|---|---|
+| identità | evento di avvio, avvio diretto o esecuzione di origine | tentativi, ripresa, Riesegui, azioni figlie, eventi derivati |
+| evento di avvio | riferimento scritto dal motore, riletto dall'Event Bus | tentativi, ripresa, Riesegui, azioni figlie |
+| chiave di idempotenza | id del primo tentativo | tentativi e ripresa; Riesegui e azioni accodate ne hanno una nuova |
+| catena causale | motore | tentativi, ripresa, azioni figlie, eventi derivati; Riesegui ne inizia una nuova |
+
+Azioni in linea, macro, condizioni e rami paralleli condividono i metadati dell'esecuzione che li contiene.
+
+### Debugger
+
+Gli argomenti del debugger arrivano dal client. Come per l'avvio manuale e l'API, all'ingresso si scartano le chiavi che
+iniziano con `__`, sia nella riga salvata sia nell'esecuzione. Prima la riga era pulita, ma l'esecuzione usava ancora
+identità e chiave di idempotenza inviate dal client.
+
+- Un'esecuzione del debugger è sempre un avvio diretto **amministrativo**, senza evento, con una propria chiave.
+- Il filtro vale solo a quell'ingresso: le variabili `__…` create dentro un'automazione e le righe salvate non cambiano.
+- Simulazione ed effetti reali, permessi richiesti e argomenti ordinari restano quelli di prima.
+- Le operazioni amministrative legittime (Inventory, riscatti con `%rewardId%` e `%redemptionId%`) funzionano come prima.
+
+### Evento autorevole ed `eventId`
+
+L'evento usato per decidere è solo quello del riferimento del motore. L'argomento `%eventId%` è **informativo**: resta
+visibile nella cronologia, ma `community.chat_use` e `community.chat_inv` non lo usano mai. Un avvio diretto non ha quindi
+un evento, nemmeno se l'argomento ne indica uno vero.
+
+### Piattaforma dell'identità
+
+L'identità di uno spettatore è `piattaforma:login`, con la piattaforma assegnata dal server all'evento. Il campo
+`sourcePlatform` conta solo negli eventi interni che il server ricava da un messaggio di chat: `command`,
+`command_cooldown` e `moderation_match`. Non basta che la piattaforma sia `system`. Un evento personalizzato dell'API con un
+utente vale `custom:login`, qualunque piattaforma dichiari; l'argomento `%platform%` resta informativo.
+
+### Esecuzioni già salvate
+
+Nessuna riga viene riscritta e non ci sono migrazioni.
+
+| Riga creata da | Comportamento |
+|---|---|
+| 0.3.0 | non contiene questi metadati. Nata da un evento: identità e provenienza non verificabili. Avvio manuale o API: amministrativo |
+| versioni di sviluppo della 0.4.0 | l'identità salvata si conserva. Senza riferimento all'evento, `eventId` non lo sostituisce: `chat_use` e `chat_inv` rifiutano |
+| versione attuale | metadati scritti solo dal motore |
+
+**Limiti residui**
+
+- Una riga di sviluppo può contenere un'identità ricevuta dal client del debugger, o ricavata da `sourcePlatform` di un evento
+  dell'API. Non si può distinguere con certezza da una legittima: Riesegui la conserva. Le versioni pubblicate non ne creano.
+- `%userLogin%`, `%platform%` e simili restano scrivibili per progetto: le sotto-azioni che assegnano punti od oggetti a un
+  utente scelto li usano come destinatario, non come prova di chi agisce.
+- **Riesegui di una simulazione avvia un'esecuzione reale.** La riga non registra che era una simulazione. È un problema
+  separato, **non corretto**. Requisito: una simulazione non deve diventare un'esecuzione con effetti reali senza una scelta esplicita.
+
+**Verificato** con motore, Event Bus e SQLite reali su file temporanei e integrazioni simulate
+(`p4-debugger-identity.test.ts`): le due modalità del debugger, chiavi indipendenti, tentativi, ripresa, Riesegui, azioni figlie,
+macro, eventi derivati, righe storiche ricostruite, rifiuti di Inventory e CP9. **Garanzia di progetto, non dimostrata
+da una prova esaustiva**: che nessun produttore interno futuro scriva `sourcePlatform` da un dato esterno nei tre eventi elencati.
+
 ## Consegna all'inventario e registro (in sviluppo per la 0.4.0)
 
 > Il meccanismo esiste ma **resta inerte**: consegna solo per un collegamento attivo, e nessuna API permette
@@ -413,6 +476,7 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   `effects.test.ts`; provenienza e canale: `p4-event-provenance.test.ts`;
   consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`;
   aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`;
+  identità, evento e idempotenza del debugger e delle esecuzioni: `p4-debugger-identity.test.ts`;
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
   transazioni dello store: `integration-config-store.test.ts`.
 - **Non verificato con un account Twitch reale.**

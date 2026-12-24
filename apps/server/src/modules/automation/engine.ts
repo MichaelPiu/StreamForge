@@ -95,9 +95,10 @@ export interface RunCtx {
      */
     actor: string | null;
     /**
-     * Id dell'evento che ha avviato l'esecuzione, fissato prima del primo nodo da `eventRef` (o da `rawArgs.eventId` se non c'è un
-     * riferimento a un evento: run storiche e avvii diretti): nessuna sotto-azione può riscriverlo (a differenza dell'argomento omonimo). Le sotto-azioni che devono fidarsi del testo originale di un comando
-     * rileggono l'evento dal bus (Step 4.5.7b).
+     * Id AUTOREVOLE dell'evento che ha avviato l'esecuzione: solo da `eventRef`, fissato prima del primo nodo. `null` per gli avvii
+     * diretti e per le esecuzioni senza un riferimento valido (storiche): non si deduce mai dall'argomento `eventId`, che è
+     * informativo e riscrivibile. Le sotto-azioni che devono fidarsi del testo originale di un comando rileggono l'evento dal
+     * bus (Step 4.5.7b).
      */
     eventId: string | null;
     /** Riferimento riservato all'evento di avvio (`null`: non verificabile). Si legge con `engine.provenance(ctx)`. */
@@ -132,11 +133,20 @@ const DERIVED_TYPES: ReadonlySet<string> = new Set(['effect_played', 'soundboard
 const encodeActor = (a: string | null): string => a ?? ACTOR_ADMIN;
 /** Valore persistito → identità interna; ogni forma non valida vale «non verificata». */
 const decodeActor = (v: unknown): string | null => (v === ACTOR_ADMIN ? null : validActor(v) ? v : ACTOR_UNVERIFIED);
-/** Identità dello spettatore di un evento, nella stessa forma della chiave utente (`piattaforma:login`), o `null` senza utente. */
+/**
+ * Eventi interni che il server ricava da un messaggio di chat: portano in `sourcePlatform` la piattaforma dell'evento originale,
+ * scritta dal server. In ogni altro evento (API, webhook, Bridge, connettori) `sourcePlatform` è un campo qualunque del payload.
+ */
+const CHAT_SOURCED_TYPES: ReadonlySet<string> = new Set(['command', 'command_cooldown', 'moderation_match']);
+/**
+ * Identità dello spettatore di un evento, nella stessa forma della chiave utente (`piattaforma:login`), o `null` senza utente.
+ * La piattaforma è quella assegnata dal server all'evento; solo per `CHAT_SOURCED_TYPES` è quella del messaggio di origine.
+ */
 export function eventActor(e: StreamEvent): string | null {
   const login = (e.user?.login ?? '').trim().toLowerCase();
   if (!login) return null;
-  const platform = (typeof e.data?.sourcePlatform === 'string' ? e.data.sourcePlatform : e.platform).trim().toLowerCase();
+  const derived = e.platform === 'system' && CHAT_SOURCED_TYPES.has(e.type);
+  const platform = (derived && typeof e.data?.sourcePlatform === 'string' ? e.data.sourcePlatform : e.platform).trim().toLowerCase();
   return platform ? `${platform}:${login}` : null;
 }
 /** Argomento riservato con le decisioni casuali già prese, passato solo ai nuovi tentativi e alla ripresa. */
@@ -167,13 +177,6 @@ function runArgs(values: Record<string, unknown>, chain: number, root: string): 
   Map.prototype.set.call(args, CHAIN_ARG, chain);
   Map.prototype.set.call(args, ROOT_ARG, root);
   return args;
-}
-
-/** Il debugger riceve argomenti dal client: identità, evento dell'avvio e catena possono venire solo dal motore. */
-function stripProvenance(args: Record<string, unknown>): Record<string, unknown> {
-  const out = { ...args };
-  for (const k of [ACTOR_ARG, EVENT_REF_ARG, CHAIN_ARG, ROOT_ARG]) delete out[k];
-  return out;
 }
 
 /** Toglie lo stato di un'esecuzione (chiave e decisioni) dagli argomenti di un'esecuzione nuova. */
@@ -915,7 +918,7 @@ export class AutomationEngine {
 
   /** Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). */
   createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string): string {
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: stripProvenance(withoutRunState(args)), status: 'running', priority: a.priority });
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: stripReserved(args), status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -1056,19 +1059,22 @@ export class AutomationEngine {
    * `beforeNode`); niente timeout dell'azione, perché il tempo in pausa non deve contare (il
    * debugger ha un suo limite), e niente nuovi tentativi.
    */
-  async execute(runId: string, actionId: string, rawArgs: Record<string, unknown>, attempt: number, debug?: { beforeNode: NonNullable<RunCtx['beforeNode']>; onCtx?: (ctx: RunCtx) => void; simulate?: boolean }): Promise<void> {
+  async execute(runId: string, actionId: string, initialArgs: Record<string, unknown>, attempt: number, debug?: { beforeNode: NonNullable<RunCtx['beforeNode']>; onCtx?: (ctx: RunCtx) => void; simulate?: boolean }): Promise<void> {
     const action = this.store.action(actionId);
     if (!action) {
       this.store.finishRun(runId, 'failed', { error: 'Azione eliminata', steps: 0, log: [] });
       return;
     }
+    // Gli argomenti del debugger vengono dal client: come per gli altri avvii diretti le chiavi riservate non entrano, così identità,
+    // evento, catena, idempotenza e decisioni sono solo del motore. Negli altri casi è la riga scritta dal motore: resta intera.
+    const rawArgs = debug ? stripReserved(initialArgs) : initialArgs;
     const ctl = new AbortController();
     this.controllers.set(runId, ctl);
     const timeout = debug ? undefined : setTimeout(() => ctl.abort(new Error(`Timeout dopo ${action.timeoutMs} ms`)), Math.max(1000, action.timeoutMs));
-    // Catena e radice dalla riga scritta dal motore (mai dal client del debugger); un valore non valido vale «inizio catena».
-    const rawChain = debug ? 0 : Number(rawArgs[CHAIN_ARG]);
+    // Catena e radice dalla riga scritta dal motore; un valore non valido vale «inizio catena».
+    const rawChain = Number(rawArgs[CHAIN_ARG]);
     const chain = Number.isInteger(rawChain) && rawChain > 0 ? Math.min(rawChain, MAX_CHAIN + 1) : 0;
-    const root = !debug && typeof rawArgs[ROOT_ARG] === 'string' && rawArgs[ROOT_ARG] ? rawArgs[ROOT_ARG] : `run:${runId}`;
+    const root = typeof rawArgs[ROOT_ARG] === 'string' && rawArgs[ROOT_ARG] ? rawArgs[ROOT_ARG] : `run:${runId}`;
     const args = runArgs(rawArgs, chain, root);
     // Il registro delle decisioni non è un argomento: né le sotto-azioni né le catene lo vedono.
     args.delete(DECISIONS_ARG);
@@ -1086,9 +1092,10 @@ export class AutomationEngine {
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
     // Senza `__actor` (run storica) l'identità non si deduce dagli argomenti: solo l'avvio manuale, API o debugger è amministrativo.
     const src = debug ? 'debug:' : (this.store.run(runId, false)?.source ?? '');
-    // Nel debugger gli argomenti vengono dal client: mai un riferimento a un evento.
-    ctx.idem.eventRef = readEventRef(debug ? {} : rawArgs, src, ctx.idem.runKey);
-    ctx.idem.eventId = ctx.idem.eventRef?.eventId ?? (typeof rawArgs.eventId === 'string' && rawArgs.eventId !== '' ? rawArgs.eventId : null);
+    ctx.idem.eventRef = readEventRef(rawArgs, src, ctx.idem.runKey);
+    ctx.idem.eventId = ctx.idem.eventRef?.eventId ?? null;
+    // Solo informativo (argomento visibile nella riga conclusa): non entra nel contesto e non autorizza nulla.
+    const shownEventId = ctx.idem.eventId ?? (typeof rawArgs.eventId === 'string' && rawArgs.eventId !== '' ? rawArgs.eventId : null);
     ctx.idem.actor = ACTOR_ARG in rawArgs ? decodeActor(rawArgs[ACTOR_ARG]) : /^(manual|api|debug):/.test(src) ? null : ACTOR_UNVERIFIED;
     this.actors.set(runId, encodeActor(ctx.idem.actor));
     // Decisioni casuali ripetibili solo se un nuovo tentativo è possibile; mai nel debugger. Un nuovo
@@ -1140,8 +1147,8 @@ export class AutomationEngine {
     for (const k of [CHAIN_ARG, ROOT_ARG]) if (debug || !(k in rawArgs)) delete plainArgs[k];
     // L'identità dell'avvio resta nella riga (mai tra gli argomenti visibili): un requeue successivo la ritrova invece di scendere a «non verificata».
     plainArgs[ACTOR_ARG] = encodeActor(ctx.idem.actor);
-    // Anche l'id dell'evento di avvio resta quello fissato all'inizio: un requeue non eredita un valore riscritto da `core.set_argument`.
-    if (ctx.idem.eventId !== null) plainArgs.eventId = ctx.idem.eventId;
+    // Anche l'argomento informativo `eventId` resta quello dell'avvio, non un valore riscritto da `core.set_argument`.
+    if (shownEventId !== null) plainArgs.eventId = shownEventId;
     // La chiave resta solo se c'era all'avvio: una sotto-azione non può crearla, e senza chiave decide `source`.
     delete plainArgs[EVENT_REF_ARG];
     if (ctx.idem.eventRef && EVENT_REF_ARG in rawArgs) plainArgs[EVENT_REF_ARG] = ctx.idem.eventRef;

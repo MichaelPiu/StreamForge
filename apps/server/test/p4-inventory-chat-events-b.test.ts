@@ -388,7 +388,7 @@ describe('I — !use e !inv: nomi Unicode, lotti scaduti, semantica del singolo 
     await new Promise((r) => setTimeout(r, 300));
     // nuova run con gli stessi argomenti (requeue)
     const engine = srv.sf.modules.automation.engine;
-    engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:one');
+    engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:one', argsOf(first).__eventRef as { eventId: string; runId: string });
     await waitUntil(() => commandRuns('!use').length >= 2 && commandRuns('!use').every(idle), 8000);
     expect(held('twitch:one', it)).toBe(9);
     await restart();
@@ -403,7 +403,7 @@ describe('I — !use e !inv: nomi Unicode, lotti scaduti, semantica del singolo 
     await say('one', '!duplice singolo');
     expect(held('twitch:one', it)).toBe(6);
     const dup = commandRuns('!duplice').at(-1)!;
-    srv.sf.modules.automation.engine.enqueue(dup.action_id, argsOf(dup), 'test', undefined, 'twitch:one');
+    srv.sf.modules.automation.engine.enqueue(dup.action_id, argsOf(dup), 'test', undefined, 'twitch:one', argsOf(dup).__eventRef as { eventId: string; runId: string });
     await waitUntil(() => commandRuns('!duplice').length >= 2 && commandRuns('!duplice').every(idle), 8000);
     expect(held('twitch:one', it)).toBe(6);
     verified();
@@ -441,14 +441,14 @@ describe('J — community_item_used: replay, provenienza, cicli, riavvio', () =>
     // replay: stessa chiave → duplicato, nessun nuovo consumo, ripubblica dal risultato persistito
     const first = commandRuns('!use').at(-1)!;
     const ops = useOps().length;
-    srv.sf.modules.automation.engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:rep');
+    srv.sf.modules.automation.engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:rep', argsOf(first).__eventRef as { eventId: string; runId: string });
     await waitUntil(settled(react, 1), 8000);
     expect(useOps()).toHaveLength(ops);
     expect(held('twitch:rep', it)).toBe(3);
     expect(eventsOf(op.id)).toHaveLength(1);
     expect(JSON.parse(eventsOf(op.id)[0]!.data)).toMatchObject({ userKey: 'twitch:rep', itemId: it, usedQuantity: 2, usedRemaining: 3, usedOpId: op.id, usedItemName: 'RiprovaChat' });
     // altri replay: l'evento è già stato accettato, il bus lo scarta, il trigger non riparte
-    srv.sf.modules.automation.engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:rep');
+    srv.sf.modules.automation.engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:rep', argsOf(first).__eventRef as { eventId: string; runId: string });
     await new Promise((r) => setTimeout(r, 600));
     expect(eventsOf(op.id)).toHaveLength(1);
     expect(runsOf(react)).toHaveLength(1);

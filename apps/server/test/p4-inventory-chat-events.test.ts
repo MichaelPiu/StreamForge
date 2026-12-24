@@ -275,7 +275,7 @@ describe('C — !use', () => {
     const ops = useOps().length;
     const evs = usedEvents().length;
     const engine = srv.sf.modules.automation.engine;
-    expect(engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:hana')).toBeTruthy();
+    expect(engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:hana', argsOf(first).__eventRef as { eventId: string; runId: string })).toBeTruthy();
     await waitUntil(done('!use', commandRuns('!use').length), 8000);
     await waitUntil(() => commandRuns('!use').filter((r) => r.action_id === first.action_id).every((r) => r.status !== 'queued' && r.status !== 'running') && commandRuns('!use').at(-1)!.id !== first.id, 8000);
     expect(held('twitch:hana', pozione)).toBe(3);
@@ -283,12 +283,12 @@ describe('C — !use', () => {
     expect(usedEvents().length).toBe(evs);
     expect(lastReply('!use')).toBe('@hana: usato «Pozione magica» ×2 (restano 3)');
     // un'identità diversa dal mittente del messaggio non è accettata
-    expect(engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:altro')).toBeTruthy();
+    expect(engine.enqueue(first.action_id, argsOf(first), 'test', undefined, 'twitch:altro', argsOf(first).__eventRef as { eventId: string; runId: string })).toBeTruthy();
     await waitUntil(() => commandRuns('!use').every((r) => r.status !== 'queued' && r.status !== 'running') && commandRuns('!use').length >= 3, 8000);
     expect(lastReply('!use')).toMatch(/identità non verificata/);
     expect(held('twitch:hana', pozione)).toBe(3);
     // né una run amministrativa (nessun attore): il comando di chat non consuma per conto di altri
-    expect(engine.enqueue(first.action_id, argsOf(first), 'test')).toBeTruthy();
+    expect(engine.enqueue(first.action_id, argsOf(first), 'test', undefined, undefined, argsOf(first).__eventRef as { eventId: string; runId: string })).toBeTruthy();
     await waitUntil(() => commandRuns('!use').length >= 4 && commandRuns('!use').every((r) => r.status !== 'queued' && r.status !== 'running'), 8000);
     expect(lastReply('!use')).toMatch(/identità non verificata/);
     expect(useOps().length).toBe(ops);
