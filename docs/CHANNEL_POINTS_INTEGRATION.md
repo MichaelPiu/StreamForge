@@ -117,13 +117,113 @@ Nessuna riga viene riscritta e non ci sono migrazioni.
   dell'API. Non si può distinguere con certezza da una legittima: Riesegui la conserva. Le versioni pubblicate non ne creano.
 - `%userLogin%`, `%platform%` e simili restano scrivibili per progetto: le sotto-azioni che assegnano punti od oggetti a un
   utente scelto li usano come destinatario, non come prova di chi agisce.
-- **Riesegui di una simulazione avvia un'esecuzione reale.** La riga non registra che era una simulazione. È un problema
-  separato, **non corretto**. Requisito: una simulazione non deve diventare un'esecuzione con effetti reali senza una scelta esplicita.
+- Riesegui di una simulazione avviava un'esecuzione reale: vedi «Simulazioni ed effetti reali».
 
 **Verificato** con motore, Event Bus e SQLite reali su file temporanei e integrazioni simulate
 (`p4-debugger-identity.test.ts`): le due modalità del debugger, chiavi indipendenti, tentativi, ripresa, Riesegui, azioni figlie,
 macro, eventi derivati, righe storiche ricostruite, rifiuti di Inventory e CP9. **Garanzia di progetto, non dimostrata
 da una prova esaustiva**: che nessun produttore interno futuro scriva `sourcePlatform` da un dato esterno nei tre eventi elencati.
+
+## Simulazioni ed effetti reali (in sviluppo per la 0.4.0)
+
+Regola: **una simulazione resta una simulazione.** Fino alla 0.3.0 la riga di una sessione del debugger non diceva se era
+simulata, e Riesegui la accodava con effetti reali. Ora la modalità è del motore e il controllo è nel server.
+
+### Modalità di un'esecuzione
+
+- Le righe del debugger portano l'argomento riservato `__executionMode`, `simulated` o `real`. Il motore lo scrive quando
+  crea la riga e di nuovo alla fine, quindi resta anche dopo un errore, un annullamento o un arresto improvviso.
+- Vale solo nelle righe del debugger (`debug:`, scritto dal server). Le altre esecuzioni avviate hanno sempre effetti reali.
+- Nessun argomento, variabile o sotto-azione la cambia. L'API la espone come campo `mode`, mai tra gli argomenti.
+- `mode` può essere anche `unknown`: è calcolato, mai salvato, e non viene mai trattato come reale.
+
+### Righe salvate da versioni precedenti
+
+Nessuna riga viene riscritta e non ci sono migrazioni. Per una sessione del debugger il server confronta tre prove:
+
+| Prova | Che cosa indica |
+|---|---|
+| argomento `__executionMode` | la modalità scritta dal motore |
+| audit `automation.debug_started` o `automation.debug_started_real_effects`, con quell'id esatto | simulata o reale (presente dalla 0.3.0) |
+| nodo con esito `simulated` nella traccia | simulata; la sua assenza non prova nulla |
+
+Prove concordi danno la modalità; nessuna prova, o prove in contrasto, danno `unknown`. La data serve solo a usare l'indice
+dell'audit (dieci minuti prima e dopo la creazione): conta l'uguaglianza dell'id. L'audit si conserva 180 giorni, la
+cronologia 7. Questa classificazione non rende autentici gli altri metadati storici.
+
+### Riesegui
+
+`POST /api/v1/automation/runs/:id/requeue`, risposta `{ runId, mode }`:
+
+| Modalità | Senza corpo | `{ "mode": "simulated" }` |
+|---|---|---|
+| `real` | nuova esecuzione reale, come prima | 409 `real_run` |
+| `simulated` | nuova simulazione | nuova simulazione |
+| `unknown` | 409 `unknown_mode`, nulla parte | nuova simulazione |
+
+Ogni altro corpo è 400. La nuova simulazione è una sessione del debugger: fuori dalle code, senza nuovi tentativi, al massimo
+tre aperte insieme (409 `too_many`). Anche `engine.requeue()` rifiuta da solo le righe non reali, qualunque sia il chiamante.
+
+### Passaggio agli effetti reali
+
+`POST /api/v1/automation/runs/:id/run-real` con corpo `{ "confirm": true }`, letto senza conversioni (`"true"` e `1` sono 400).
+Vale per esecuzioni `simulated` o `unknown` già concluse; altrimenti 409 `already_real` o `run_not_finished`, 404 se l'azione
+non c'è più. Richiede `automation:run`, come Riesegui: la regola esistente per `/automation/runs` copre già la rotta.
+
+- È una **nuova esecuzione indipendente** (`run_real:<id>`): chiave, catena e scelte casuali nuove.
+- Usa gli argomenti ordinari finali dell'originale e la **versione attuale** dell'azione, con i suoi nuovi tentativi. Il
+  risultato può quindi essere diverso da quello simulato.
+- L'identità segue la regola di Riesegui: amministrativa per una sessione del debugger, non verificata se non è dimostrabile.
+  Una sessione del debugger non acquisisce mai un evento, nemmeno se una riga storica ne indica uno.
+- Due richieste sono due esecuzioni: il server non le unisce.
+
+### Audit
+
+| Azione | Quando | Se l'audit non si scrive |
+|---|---|---|
+| `automation.debug_started` | nuova simulazione da Riesegui; dettagli: azione, originale, modalità originale | la simulazione è già partita e la richiesta risponde 500, come per il debugger. Nessun effetto |
+| `automation.simulation_run_real` | effetti reali espliciti; target la nuova esecuzione, dettagli: azione, originale, modalità originale, conferma | la riga non viene creata e nulla parte: riga e audit sono nella stessa transazione, prima dell'avvio |
+| `automation.simulation_held` | vecchia esecuzione sospesa | la sospensione vale comunque; restano cronologia e log |
+
+L'atomicità riguarda la creazione della riga, non l'esito dell'esecuzione. Nessun argomento finisce nell'audit. Riesegui di
+un'esecuzione reale resta senza audit, come prima.
+
+### Vecchie simulazioni ancora in coda
+
+Una simulazione rieseguita prima dell'aggiornamento può essere ancora in coda come esecuzione reale. All'avvio, e di nuovo prima
+di ogni partenza, il motore segue i legami scritti dal server (`requeue:`, `retry:`, `action:` e la radice della catena). Se
+arriva al Riesegui di una sessione simulata o sconosciuta, l'esecuzione **non parte**: diventa «interrotta», con argomenti e
+motivo in cronologia, e nulla la riprende. Da lì si può simulare o scegliere gli effetti reali. Il resto della coda prosegue.
+
+- Vale anche per i nuovi tentativi, le azioni accodate e gli eventi derivati, compresi quelli consegnati dopo l'avvio.
+- Una già **in corso** all'arresto non riprende, ma resta `real`: era partita davvero e può aver prodotto effetti. Riesegui su di
+  essa, come su ogni vecchio Riesegui già eseguito, avvia un'esecuzione reale.
+- **Non riconoscibile**: se l'originale non è più in cronologia e nell'audit non c'è il suo avvio, l'esecuzione parte. Lo stesso
+  vale per un'azione o un evento derivati se manca l'esecuzione intermedia. Fermare ogni riga senza origine bloccherebbe anche
+  automazioni legittime.
+- Un'esecuzione sospesa resta in cronologia 7 giorni come le altre, poi ne resta traccia nell'audit.
+
+Non è la protezione prevista per i collegamenti dei Punti Canale, che resta un lavoro separato.
+
+### Limiti della simulazione
+
+- Letture locali, argomenti temporanei, cronologia, traccia e log funzionano; tutto ciò che il catalogo classifica come effetto
+  non viene eseguito. La garanzia **dipende da quella classificazione**: un tipo sconosciuto è bloccato, uno dichiarato per errore
+  «senza effetti» verrebbe eseguito.
+- Un nodo simulato non produce risultati, quindi le condizioni successive possono prendere una strada diversa da quella reale.
+
+### Compatibilità
+
+- **Client precedenti**: la chiamata senza corpo continua a funzionare e `runId` resta nella risposta. Una Dashboard rimasta
+  aperta non può trasformare una simulazione in effetti reali: ottiene una simulazione o un errore 409.
+- **0.3.0**: le righe si leggono così come sono. Il difetto resta nelle installazioni 0.3.0 non aggiornate.
+- **Dashboard, ancora da fare**: etichette Simulata, Reale e Modalità sconosciuta; «Riesegui la simulazione», «Avvia una
+  simulazione» e «Esegui con effetti reali» con conferma; revisione dei due pulsanti «Prova», che oggi si comportano in modo
+  diverso. Fino ad allora il messaggio «Rimessa in coda» compare anche quando parte una simulazione.
+
+**Verificato** con server, motore, audit e SQLite reali su file temporanei e integrazioni simulate
+(`p4-execution-mode.test.ts`), con righe storiche ricostruite nella forma della 0.3.0. **Garanzie di progetto, non dimostrate**:
+un database reale aggiornato dalla 0.3.0 e la classificazione corretta di ogni sotto-azione futura.
 
 ## Consegna all'inventario e registro (in sviluppo per la 0.4.0)
 
@@ -477,6 +577,7 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   consegna, atomicità e registro: `p4-channel-rewards-delivery.test.ts`, `p4-channel-rewards-api.test.ts`;
   aggiornamento dello stato, account e token: `p4-redemption-status.test.ts`;
   identità, evento e idempotenza del debugger e delle esecuzioni: `p4-debugger-identity.test.ts`;
+  simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`;
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
   transazioni dello store: `integration-config-store.test.ts`.
 - **Non verificato con un account Twitch reale.**

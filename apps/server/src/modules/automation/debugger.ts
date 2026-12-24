@@ -72,7 +72,7 @@ export class AutomationDebugger {
     if (!a) throw new DebugError('not_found', 'Azione non trovata');
     const open = [...this.sessions.values()].filter((x) => x.dto.status === 'running' || x.dto.status === 'paused').length;
     if (open >= MAX_SESSIONS) throw new DebugError('too_many', `Già ${MAX_SESSIONS} sessioni di debug aperte: fermane una`);
-    const runId = this.engine.createDebugRun(a, args, opts.user);
+    const runId = this.engine.createDebugRun(a, args, opts.user, opts.simulate ? 'simulated' : 'real');
     const s: Session = {
       dto: { runId, actionId: a.id, actionName: a.name, user: opts.user, status: 'running', pausedAt: null, breakpoints: [...new Set(opts.breakpoints)].slice(0, 200), stepping: opts.step, args: {}, trace: [], error: null, startedAt: Date.now(), simulate: opts.simulate },
       ctx: null,

@@ -18,7 +18,7 @@ import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from './ledger.ts';
-import { AUTOMATION_SUBSCRIBER, AutomationEngine, MAX_CHAT_CHAIN } from './engine.ts';
+import { AUTOMATION_SUBSCRIBER, AutomationEngine, MAX_CHAT_CHAIN, RunReplayError } from './engine.ts';
 import { readOrigin, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 import { AutomationDebugger, DebugError } from './debugger.ts';
 import { filesDirOf, registerCoreSubActions } from './core-subactions.ts';
@@ -608,11 +608,53 @@ export function automationModule(ctx: AppContext): AutomationModule {
         return r;
       });
       app.post('/api/v1/automation/runs/:id/cancel', { preHandler: guards.mutate, schema: IdParams }, async (req) => ({ ok: engine.cancel((req.params as { id: string }).id) }));
+      const replayFail = (e: unknown): never => {
+        if (e instanceof RunReplayError) throw new HttpError(e.code === 'action_missing' ? 404 : 409, e.code, e.message);
+        throw e;
+      };
+      /** Corpo letto a mano: con lo schema la coercizione dei tipi accetterebbe anche `"true"` o `1` come conferma. */
+      const strictBody = (body: unknown, key: string, value: unknown, required: boolean): boolean => {
+        if (!required && (body === undefined || body === null)) return false;
+        const b = body as Record<string, unknown>;
+        const keys = b !== null && typeof b === 'object' && !Array.isArray(b) ? Object.keys(b) : null;
+        if (!required && keys?.length === 0) return false;
+        if (keys?.length !== 1 || keys[0] !== key || b[key] !== value) throw new HttpError(400, 'invalid_input', `Corpo non valido: è ammesso solo {"${key}": ${JSON.stringify(value)}}`);
+        return true;
+      };
+      // Riesegui conserva la modalità: una simulazione resta una simulazione, una modalità sconosciuta non parte senza una scelta.
       app.post('/api/v1/automation/runs/:id/requeue', { preHandler: guards.mutate, schema: IdParams }, async (req) => {
-        const r = store.run((req.params as { id: string }).id);
+        const simulate = strictBody(req.body, 'mode', 'simulated', false);
+        const r = store.run((req.params as { id: string }).id, false);
         if (!r) throw new HttpError(404, 'not_found', 'Esecuzione non trovata');
-        // Il requeue conserva l'identità della run originaria (D-68): non diventa amministrativo.
-        return { runId: engine.requeue(r.id) };
+        if (r.mode === 'real' && simulate) throw new HttpError(409, 'real_run', 'L’esecuzione aveva effetti reali: Riesegui non la converte in una simulazione');
+        if (r.mode === 'simulated' || simulate) {
+          try {
+            const st = debug.start(r.actionId, r.args ?? {}, { breakpoints: [], step: false, user: req.session!.user.username, simulate: true });
+            audit(req, 'automation.debug_started', st.runId, { actionId: r.actionId, replayOf: r.id, originalMode: r.mode });
+            return { runId: st.runId, mode: 'simulated' };
+          } catch (e) {
+            return debugFail(e);
+          }
+        }
+        try {
+          // Il requeue conserva l'identità della run originaria (D-68): non diventa amministrativo.
+          return { runId: engine.requeue(r.id), mode: 'real' };
+        } catch (e) {
+          return replayFail(e);
+        }
+      });
+      // Passaggio esplicito agli effetti reali: mai implicito in Riesegui. Riga e audit nella stessa transazione, prima dell'avvio.
+      app.post('/api/v1/automation/runs/:id/run-real', { preHandler: guards.mutate, schema: IdParams }, async (req) => {
+        strictBody(req.body, 'confirm', true, true);
+        const r = store.run((req.params as { id: string }).id, false);
+        if (!r) throw new HttpError(404, 'not_found', 'Esecuzione non trovata');
+        try {
+          const runId = engine.runReal(r.id, (id) => audit(req, 'automation.simulation_run_real', id, { actionId: r.actionId, originalRunId: r.id, originalMode: r.mode, confirmed: true }));
+          if (!runId) throw new HttpError(404, 'not_found', 'Esecuzione non trovata');
+          return { runId, mode: 'real' };
+        } catch (e) {
+          return replayFail(e);
+        }
       });
 
       // --- Code ----------------------------------------------------------------

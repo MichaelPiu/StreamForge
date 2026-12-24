@@ -117,7 +117,7 @@ describe('A — debugger: argomenti ordinari e metadati del motore', () => {
       const x = one('x');
       expect(x, String(simulate)).toMatchObject({ runId: r.id, actor: null, runKey: r.id, eventId: null, chain: 0, root: `run:${r.id}`, prov: { status: 'none', runId: r.id }, args: { saluto: 'ciao', _mia: 'resta' } });
       for (const k of ['__actor', '__runKey', '__eventRef', '__decisions']) expect(x.args, k).not.toHaveProperty(k);
-      expect(Object.fromEntries(Object.entries(argsOf(r)).filter(([k]) => k.startsWith('__')))).toEqual({ __actor: ACTOR_ADMIN });
+      expect(Object.fromEntries(Object.entries(argsOf(r)).filter(([k]) => k.startsWith('__')))).toEqual({ __actor: ACTOR_ADMIN, __executionMode: simulate ? 'simulated' : 'real' });
       expect(argsOf(r)).toMatchObject({ saluto: 'ciao', _mia: 'resta' });
     }
   });

@@ -135,6 +135,12 @@ export interface ScheduleDef {
 
 export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted';
 
+/**
+ * Modalità di un'esecuzione, decisa dal motore: `simulated` nessun effetto, `real` effetti reali, `unknown` non determinabile
+ * (sessioni del debugger salvate da versioni precedenti senza prove sufficienti). `unknown` non va mai trattata come reale.
+ */
+export type ExecutionMode = 'simulated' | 'real' | 'unknown';
+
 export interface ActionRunDto {
   id: string;
   actionId: string;
@@ -143,6 +149,7 @@ export interface ActionRunDto {
   status: RunStatus;
   attempt: number;
   source: string;
+  mode: ExecutionMode;
   queuedAt: number;
   startedAt: number | null;
   finishedAt: number | null;

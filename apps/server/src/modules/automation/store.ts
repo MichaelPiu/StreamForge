@@ -3,6 +3,7 @@ import {
   type ActionDef,
   type ActionRunDto,
   type CommandDef,
+  type ExecutionMode,
   type GlobalVarDto,
   type QueueDef,
   type RunStatus,
@@ -207,13 +208,34 @@ const now = () => Date.now();
 export const clampPriority = (p: unknown): number => (typeof p === 'number' && Number.isFinite(p) ? Math.min(Math.max(Math.round(p), 0), 100) : DEFAULT_ACTION_PRIORITY);
 const iso = () => new Date().toISOString();
 
-/** Argomenti di un'esecuzione per le API: decisioni casuali, identità ed evento di avvio restano interni. */
+/**
+ * Argomento riservato con la modalità di una sessione del debugger (`simulated` o `real`): lo scrive solo il motore, alla creazione
+ * della riga e di nuovo alla conclusione. Vale solo con `source` `debug:`: ogni altra esecuzione avviata ha effetti reali.
+ */
+export const EXECUTION_MODE_ARG = '__executionMode';
+/** Audit dell'avvio di una sessione del debugger (dalla 0.3.0): il target è l'id dell'esecuzione. */
+const DEBUG_AUDIT: Record<string, 'simulated' | 'real'> = { 'automation.debug_started': 'simulated', 'automation.debug_started_real_effects': 'real' };
+/**
+ * Intervallo di date in cui cercare l'audit di una sessione, scritto nella stessa richiesta che la crea. Serve solo a usare l'indice
+ * su `at` senza scorrere l'intero registro: la prova è l'uguaglianza esatta dell'id, mai la vicinanza nel tempo.
+ */
+const AUDIT_WINDOW_MS = 10 * 60_000;
+/** Data contenuta in un ULID, per un'esecuzione già eliminata dalla cronologia. */
+function ulidTime(id: string): number {
+  if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id)) return NaN;
+  let t = 0;
+  for (const c of id.slice(0, 10)) t = t * 32 + '0123456789ABCDEFGHJKMNPQRSTVWXYZ'.indexOf(c);
+  return t;
+}
+
+/** Argomenti di un'esecuzione per le API: decisioni casuali, identità, evento di avvio e modalità restano interni. */
 function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
-  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a)) return a;
+  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a) && !(EXECUTION_MODE_ARG in a)) return a;
   const out = { ...a };
   delete out.__decisions;
   delete out.__actor;
   delete out.__eventRef;
+  delete out[EXECUTION_MODE_ARG];
   return out;
 }
 
@@ -471,6 +493,97 @@ export class AutomationStore {
     const r = this.db.get<{ source: string; args: string }>('SELECT source, args FROM automation_runs WHERE id = ?', [id]);
     return r ? { source: r.source, args: JSON.parse(r.args) as Record<string, unknown> } : null;
   }
+  /** Più scritture insieme, tutte o nessuna (sincrona). */
+  transaction<T>(fn: () => T): T {
+    return this.db.transaction(fn);
+  }
+
+  // --- Modalità di un'esecuzione ----------------------------------------------
+  /** Modalità registrate dall'audit all'avvio della sessione `runId` (più di una: registro contraddittorio). */
+  private auditModes(runId: string, at: number): Set<'simulated' | 'real'> {
+    const out = new Set<'simulated' | 'real'>();
+    if (!Number.isFinite(at)) return out;
+    this.hasAudit ??= !!this.db.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'audit_log'");
+    if (!this.hasAudit) return out;
+    const day = (t: number) => new Date(t).toISOString();
+    for (const r of this.db.all<{ action: string }>("SELECT action FROM audit_log WHERE at BETWEEN ? AND ? AND target = ? AND actor_type = 'user' AND action IN ('automation.debug_started', 'automation.debug_started_real_effects')", [day(Math.max(0, at - AUDIT_WINDOW_MS)), day(at + AUDIT_WINDOW_MS), runId])) out.add(DEBUG_AUDIT[r.action]!);
+    return out;
+  }
+  private hasAudit: boolean | null = null;
+
+  /**
+   * Modalità di una sessione del debugger dalle prove scritte dal server: argomento riservato, audit dell'avvio, nodi simulati nella
+   * traccia. Nessuna prova, o prove in contrasto → `unknown`. L'argomento da solo non basta a smentire le altre: in una riga di una
+   * versione precedente può averlo scritto un'automazione. L'assenza di nodi simulati non prova nulla.
+   */
+  private debugMode(id: string, queuedAt: number): ExecutionMode {
+    const found = this.auditModes(id, queuedAt);
+    const r = this.db.get<{ mode: unknown; simulated: number }>(
+      `SELECT json_extract(args, '$.${EXECUTION_MODE_ARG}') AS mode,
+              EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(trace) THEN trace ELSE '[]' END) WHERE type IN ('array', 'object') AND COALESCE(json_extract(value, '$[4]'), json_extract(value, '$.outcome')) = 'simulated') AS simulated
+       FROM automation_runs WHERE id = ?`,
+      [id],
+    );
+    if (r?.mode === 'simulated' || r?.mode === 'real') found.add(r.mode);
+    if (r?.simulated) found.add('simulated');
+    return found.size === 1 ? [...found][0]! : 'unknown';
+  }
+
+  /**
+   * Un'esecuzione avviata fuori dal debugger ha avuto effetti reali. Una mai avviata che deriva dal Riesegui di una simulazione
+   * (possibile solo nelle versioni precedenti) prende la modalità di quella; se è stata sospesa per questo e l'origine non è più
+   * nella cronologia resta `unknown`, mai reale: «interrotta» senza essere partita è lo stato che scrive solo `holdRun`.
+   */
+  private modeOf(r: { id: string; source: string; status: string; queued_at: number; started_at: number | null }): ExecutionMode {
+    if (r.source.startsWith('debug:')) return this.debugMode(r.id, r.queued_at);
+    if (r.started_at !== null) return 'real';
+    return this.simulationOrigin(r.id)?.mode ?? (r.status === 'interrupted' ? 'unknown' : 'real');
+  }
+
+  /**
+   * Sessione del debugger simulata, o di modalità sconosciuta, da cui questa esecuzione deriva tramite un vecchio Riesegui; `null` se
+   * non ce n'è una riconoscibile. Segue solo legami scritti dal server: `requeue:`, `retry:`, `action:` e la radice della catena.
+   * Rieseguire un'esecuzione già avviata è rieseguire un'esecuzione reale: lì la ricerca si ferma. Ciò che una sessione del debugger
+   * ha prodotto direttamente (azioni accodate, eventi) prova che aveva effetti reali: in simulazione non nasce nulla.
+   */
+  simulationOrigin(id: string): { runId: string; mode: 'simulated' | 'unknown' } | null {
+    type Link = { id: string; source: string; started_at: number | null; queued_at: number; root: unknown };
+    const get = (x: string) => this.db.get<Link>("SELECT id, source, started_at, queued_at, json_extract(args, '$.__root') AS root FROM automation_runs WHERE id = ?", [x]);
+    const seen = new Set<string>();
+    let cur = get(id);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      if (cur.source.startsWith('debug:')) return null;
+      const link = /^(requeue|retry|action):(.+)$/.exec(cur.source);
+      let next: Link | undefined = link ? get(link[2]!) : undefined;
+      if (link?.[1] === 'requeue') {
+        const from = link[2]!;
+        if (!next) {
+          // Originale già eliminata: resta solo l'audit. Senza audit non è riconoscibile.
+          const modes = this.auditModes(from, ulidTime(from));
+          return modes.has('simulated') ? { runId: from, mode: modes.size === 1 ? 'simulated' : 'unknown' } : null;
+        }
+        if (next.source.startsWith('debug:')) {
+          const mode = this.debugMode(next.id, next.queued_at);
+          return mode === 'real' ? null : { runId: next.id, mode };
+        }
+        if (next.started_at !== null) return null;
+      } else if (!next && typeof cur.root === 'string' && cur.root.startsWith('run:')) next = get(cur.root.slice(4));
+      cur = next;
+    }
+    return null;
+  }
+
+  /** Esecuzioni in coda che derivano da un'altra esecuzione (le sole che possono discendere da un vecchio Riesegui). */
+  queuedDerived(): { id: string; action_id: string; args: string; attempt: number; source: string }[] {
+    return this.db.all("SELECT id, action_id, args, attempt, source FROM automation_runs WHERE status = 'queued' AND (source LIKE 'requeue:%' OR source LIKE 'retry:%' OR source LIKE 'action:%' OR json_extract(args, '$.__root') LIKE 'run:%')");
+  }
+
+  /** Sospende un'esecuzione in coda (o appena interrotta dal riavvio): resta nella cronologia con argomenti e motivo, nulla la riprende. */
+  holdRun(id: string, reason: string): void {
+    this.db.run("UPDATE automation_runs SET status = 'interrupted', finished_at = ?, error = ? WHERE id = ? AND status IN ('queued', 'interrupted')", [now(), reason, id]);
+  }
+
   private runDto(r: RunRow): ActionRunDto {
     return {
       id: r.id,
@@ -480,6 +593,7 @@ export class AutomationStore {
       status: r.status,
       attempt: r.attempt,
       source: r.source,
+      mode: this.modeOf(r),
       queuedAt: r.queued_at,
       startedAt: r.started_at,
       finishedAt: r.finished_at,

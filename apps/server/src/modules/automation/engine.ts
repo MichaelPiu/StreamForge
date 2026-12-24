@@ -1,7 +1,7 @@
 import { SUBACTION_CATALOG, TRIGGER_CATALOG, subActionEffect, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
-import type { AutomationStore } from './store.ts';
+import { EXECUTION_MODE_ARG, type AutomationStore } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
@@ -354,6 +354,15 @@ export type SubActionHandler = (ctx: RunCtx, params: Record<string, unknown>, no
 
 export class BreakSignal extends Error {}
 
+/** Richiesta di rieseguire rifiutata dal motore: nulla è stato avviato. */
+export class RunReplayError extends Error {
+  readonly code: 'simulated_run' | 'unknown_mode' | 'already_real' | 'run_not_finished' | 'action_missing';
+  constructor(code: RunReplayError['code'], message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 /** Tipo del nodo in cui è nato un errore (il più interno), per %lastErrorType% di "Prova / In caso di errore". */
 export const failedNodeType = new WeakMap<Error, string>();
 
@@ -391,9 +400,9 @@ const OWN_BURST_MS = 30_000;
 export type LoopBlockReason = 'self_trigger' | 'own_message' | 'chain_limit' | 'chat_chain_limit' | 'root_budget' | 'loop_detected' | 'own_account_burst';
 export const LOOP_BLOCK_REASONS: readonly LoopBlockReason[] = ['self_trigger', 'own_message', 'chain_limit', 'chat_chain_limit', 'root_budget', 'loop_detected', 'own_account_burst'];
 
-/** Voce di audit prodotta dalla protezione dai cicli (il modulo la scrive nell'audit log). */
+/** Voce di audit prodotta dalle protezioni del motore (il modulo la scrive nell'audit log). */
 export interface LoopAuditEntry {
-  action: 'automation.loop_blocked' | 'automation.loop_suspended';
+  action: 'automation.loop_blocked' | 'automation.loop_suspended' | 'automation.simulation_held';
   target: string;
   details: Record<string, unknown>;
 }
@@ -833,17 +842,49 @@ export class AutomationEngine {
    * Requeue amministrativo di un'esecuzione esistente: la nuova esecuzione conserva l'identità di quella originaria
    * (spettatore, amministrativa o non verificata); richiederlo non la rende amministrativa. Una run senza `__actor`
    * (storica) segue la regola dell'avvio: manuale/API → amministrativa, altrimenti non verificata.
+   * Solo esecuzioni con effetti reali: una simulazione o una modalità sconosciuta non entra mai nelle code da qui (`runReal` è
+   * la richiesta esplicita), qualunque sia il chiamante.
    */
   requeue(runId: string): string | null {
     const r = this.store.run(runId, false);
     const raw = this.store.runRaw(runId);
     if (!r || !raw) return null;
+    if (r.mode !== 'real') throw r.mode === 'simulated' ? new RunReplayError('simulated_run', 'Esecuzione simulata: non può essere accodata con effetti reali') : new RunReplayError('unknown_mode', 'Modalità dell’esecuzione sconosciuta: scegli esplicitamente come rieseguirla');
+    const { actor, ref } = this.carriedIdentity(r.id, raw);
+    return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor, ref);
+  }
+
+  /**
+   * Passaggio esplicito agli effetti reali di un'esecuzione simulata o di modalità sconosciuta, già conclusa: nuova esecuzione
+   * indipendente nella coda dell'azione (versione attuale), con chiave, catena e decisioni proprie. `record` riceve l'id della nuova
+   * esecuzione nella stessa transazione che la crea: se fallisce non resta nulla e nulla parte.
+   */
+  runReal(runId: string, record: (newRunId: string) => void): string | null {
+    const r = this.store.run(runId, false);
+    const raw = this.store.runRaw(runId);
+    if (!r || !raw) return null;
+    if (r.mode === 'real') throw new RunReplayError('already_real', 'L’esecuzione aveva già effetti reali: usa Riesegui');
+    if (r.status === 'queued' || r.status === 'running') throw new RunReplayError('run_not_finished', 'Esecuzione non ancora conclusa');
+    const { actor, ref } = this.carriedIdentity(r.id, raw);
+    const id = this.store.transaction(() => {
+      const created = this.createDirect(r.actionId, r.args ?? {}, `run_real:${r.id}`, undefined, actor, ref);
+      if (!created) throw new RunReplayError('action_missing', 'Azione non più disponibile');
+      record(created);
+      return created;
+    });
+    this.pump();
+    return id;
+  }
+
+  /** Identità ed evento di avvio che una nuova esecuzione riprende da quella originaria. */
+  private carriedIdentity(id: string, raw: { source: string; args: Record<string, unknown> }): { actor: string; ref: EventRef | null } {
     const actor = ACTOR_ARG in raw.args ? encodeActor(decodeActor(raw.args[ACTOR_ARG])) : /^(manual|api|debug):/.test(raw.source) ? ACTOR_ADMIN : ACTOR_UNVERIFIED;
     // Anche l'evento di avvio resta quello della run originaria; se non è verificabile non lo diventa (e non diventa un avvio diretto).
     // Una run conclusa ha già la prima esecuzione nel riferimento; in una non conclusa gli argomenti sono ancora quelli del server.
     const key = EVENT_REF_ARG in raw.args ? raw.args[RUN_KEY_ARG] : undefined;
-    const ref = readEventRef(raw.args, raw.source, typeof key === 'string' && key ? key : r.id);
-    return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor, ref);
+    // Una sessione del debugger non ha mai un evento: un riferimento in una riga di una versione precedente non è del motore.
+    const ref = raw.source.startsWith('debug:') ? { eventId: null, runId: id } : readEventRef(raw.args, raw.source, typeof key === 'string' && key ? key : id);
+    return { actor, ref };
   }
 
   /**
@@ -852,12 +893,17 @@ export class AutomationEngine {
    * noti, altrimenti non verificabile. Mai preso dagli argomenti.
    */
   enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string, ref?: EventRef | null): string | null {
+    const id = this.createDirect(actionId, args, source, priority, actor, ref);
+    this.pump();
+    return id;
+  }
+
+  /** Riga di un avvio diretto, senza avviare le code. */
+  private createDirect(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string, ref?: EventRef | null): string | null {
     const a = this.store.action(actionId);
     if (!a) return null;
     // Avvio manuale o da API: catena nuova. Le chiavi riservate (`__chain`, `__root`, `__origin`) non arrivano dall'esterno.
-    const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: { ...stripReserved(args), [ACTOR_ARG]: validActor(actor) ? actor : ACTOR_ADMIN, ...(ref ? { [EVENT_REF_ARG]: ref } : {}) }, priority: priority ?? a.priority });
-    this.pump();
-    return id;
+    return this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: { ...stripReserved(args), [ACTOR_ARG]: validActor(actor) ? actor : ACTOR_ADMIN, ...(ref ? { [EVENT_REF_ARG]: ref } : {}) }, priority: priority ?? a.priority });
   }
 
   /** Tipi di trigger registrati dai moduli che corrispondono all'evento. */
@@ -916,9 +962,12 @@ export class AutomationEngine {
     return this.store.createRun(r);
   }
 
-  /** Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). */
-  createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string): string {
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: stripReserved(args), status: 'running', priority: a.priority });
+  /**
+   * Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). La modalità è nella riga da subito,
+   * così resta nota anche se il server si ferma prima della fine; senza `mode` la riga risulta di modalità sconosciuta.
+   */
+  createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string, mode?: 'simulated' | 'real'): string {
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: { ...stripReserved(args), ...(mode ? { [EXECUTION_MODE_ARG]: mode } : {}) }, status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -928,6 +977,7 @@ export class AutomationEngine {
   start(): void {
     this.running = true;
     for (const r of this.store.recoverInterrupted()) {
+      if (this.holdIfSimulated(r, true)) continue;
       const a = this.store.action(r.action_id);
       // Un'azione interrotta a metà viene ripetuta solo se prevede nuovi tentativi (azioni idempotenti).
       // Le sessioni del debugger non si ripetono mai da sole.
@@ -941,9 +991,35 @@ export class AutomationEngine {
         this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `retry:${r.id}`, args, attempt: r.attempt + 1, priority: a.priority });
       }
     }
+    // Prima della pulizia, che può eliminare l'esecuzione originale; vale anche per le code in pausa.
+    for (const r of this.store.queuedDerived()) this.holdIfSimulated(r);
     this.store.pruneRuns(HISTORY_MS, AUTOMATION_SUBSCRIBER);
     this.store.pruneDeletedVersions();
     this.pump();
+  }
+
+  /**
+   * Fino alla 0.3.0 Riesegui accodava una simulazione con effetti reali. Se una di quelle esecuzioni (o ciò che ne deriva) è ancora in
+   * coda, o è stata interrotta, dopo l'aggiornamento non parte e non riprende: resta nella cronologia come «interrotta», e solo una
+   * richiesta esplicita può avviarla. Il controllo è all'avvio e prima di ogni partenza, perché un evento già in viaggio può creare
+   * una riga dopo l'avvio. Vero se l'esecuzione è stata sospesa.
+   */
+  private holdIfSimulated(r: RunRow, started = false): boolean {
+    if (!/^(requeue|retry|action):/.test(r.source) && !r.args.includes('"__root":"run:')) return false;
+    const from = this.store.simulationOrigin(r.id);
+    if (!from) return false;
+    const why = from.mode === 'simulated' ? 'deriva dal Riesegui di una simulazione' : 'deriva dal Riesegui di una sessione del debugger di modalità sconosciuta';
+    this.store.holdRun(r.id, started ? `Interrotta dal riavvio del server e non ripresa: ${why}` : `Sospesa, mai avviata: ${why}. Per avviarla serve una richiesta esplicita`);
+    this.log.warn({ runId: r.id, actionId: r.action_id, originalRunId: from.runId, originalMode: from.mode }, 'Esecuzione derivata da una simulazione: sospesa');
+    try {
+      this.audit?.({ action: 'automation.simulation_held', target: r.id, details: { actionId: r.action_id, originalRunId: from.runId, originalMode: from.mode, started } });
+    } catch (err) {
+      // La sospensione vale comunque: senza audit resta nella cronologia e nel log.
+      this.log.error({ err, runId: r.id }, 'Audit della sospensione non scritto');
+    }
+    const dto = this.onRun ? this.store.run(r.id, false) : null;
+    if (dto) this.onRun?.(dto);
+    return true;
   }
 
   async stop(graceMs = 5000): Promise<void> {
@@ -961,14 +1037,19 @@ export class AutomationEngine {
     let l = this.lanes.get(queueId);
     if (l) return l;
     let cached: RunRow | undefined;
+    const ready = (next: () => RunRow | undefined): RunRow | undefined => {
+      let row = next();
+      while (row && this.holdIfSimulated(row)) row = next();
+      return row;
+    };
     const compute = (): RunRow | undefined => {
       const q = this.queueDefs.get(queueId);
       const t = Date.now();
       if (!q) return undefined;
-      if (!q.paused) return this.store.nextQueued(queueId, t);
+      if (!q.paused) return ready(() => this.store.nextQueued(queueId, t));
       // In pausa partono solo le azioni "Always Run".
       const always = this.store.actions().filter((a) => a.alwaysRun && a.queueId === queueId).map((a) => a.id);
-      return this.store.queuedAlwaysRun(queueId, t, always);
+      return ready(() => this.store.queuedAlwaysRun(queueId, t, always));
     };
     const backlog: Backlog<RunRow> = {
       size: () => this.store.pendingCount(queueId),
@@ -1152,6 +1233,9 @@ export class AutomationEngine {
     // La chiave resta solo se c'era all'avvio: una sotto-azione non può crearla, e senza chiave decide `source`.
     delete plainArgs[EVENT_REF_ARG];
     if (ctx.idem.eventRef && EVENT_REF_ARG in rawArgs) plainArgs[EVENT_REF_ARG] = ctx.idem.eventRef;
+    // La modalità è quella con cui il motore ha eseguito, qualunque cosa abbia scritto un'automazione negli argomenti.
+    delete plainArgs[EXECUTION_MODE_ARG];
+    if (debug) plainArgs[EXECUTION_MODE_ARG] = ctx.simulate ? 'simulated' : 'real';
     this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
@@ -1238,6 +1322,7 @@ export class AutomationEngine {
     args[ROOT_ARG] = parent.idem.chainRoot;
     delete args[RUN_KEY_ARG];
     delete args[DECISIONS_ARG];
+    delete args[EXECUTION_MODE_ARG];
     // Un'azione accodata da un'esecuzione di uno spettatore resta sua (nessun passaggio a «amministrativa»).
     args[ACTOR_ARG] = encodeActor(parent.idem.actor);
     // L'evento di avvio è quello fissato dal motore, non `eventId` (che il chiamante può aver riscritto); se non è verificabile, nemmeno qui.
