@@ -609,10 +609,89 @@ possono convivere: una aggiorna, l'altra al più legge.
 - **Limite.** Le automazioni ripartono prima del connettore Twitch. Un riscatto ancora in coda, o elaborato subito dopo il riavvio, si consegna ma può
   trovare Twitch non pronto: l'autorizzazione si consuma e l'intenzione resta aperta. È un esito prudente, da decidere prima dell'attivazione.
 
+### Fine improvvisa e recupero: che cosa è verificato
+
+Prove in `p4-channel-rewards-crash-recovery.test.ts` (Step 4.6.2c.2e). **StreamForge intero** (bus, motore, Community, inventario, D-86, connettore
+Twitch, SQLite in WAL) gira in un processo Node figlio, terminato con `SIGKILL`; un altro processo riapre lo stesso database. Twitch è simulato in un
+processo diverso, quindi il suo stato e il conteggio delle richieste sopravvivono all'arresto. Tra i due si controlla solo una copia dei file: è il
+nuovo StreamForge a recuperare il WAL. Fa eccezione l'operazione già riconosciuta, descritta sotto: lì il test modifica l'originale.
+Nel figlio alcuni metodi sono avvolti per fermarsi nel punto voluto; collegamenti e wrapper sono accesi solo nel database di prova.
+
+| Arresto | Subito dopo | Dopo il riavvio, senza interventi |
+|---|---|---|
+| evento salvato, esecuzione non ancora creata | nessuna consegna | il bus riprende l'evento: **prima** elaborazione, una consegna, al massimo un aggiornamento |
+| esecuzione avviata, prima della transazione | nessuna consegna | esecuzione interrotta, nulla di nuovo |
+| dentro la transazione: dopo registro, saldo, operazione, movimento, stato e intenzione, o subito prima del COMMIT | nessuna traccia, nemmeno con pagine non confermate già nel WAL | come sopra |
+| dopo il COMMIT; durante verifica del token o gestibilità; durante il rinnovo dopo un 401 e prima del secondo invio | una consegna, intenzione aperta | invariato, nessuna richiesta |
+| richiesta ricevuta da Twitch, applicata o no; risposta arrivata e non registrata | una consegna, intenzione aperta | invariato, nessuna richiesta |
+| esito registrato, prima dell'audit o della fine dell'esecuzione | intenzione chiusa | resta chiusa, nessuna rilettura |
+| durante una rilettura | intenzione com'era | invariato |
+| esecuzione ancora in coda | nessuna consegna | una consegna; aggiornamento trattenuto e **mai** inviato dopo la connessione |
+| annullamento già confermato all'utente | richiesta conservata | nessun nuovo tentativo, anche se l'azione ne prevede |
+
+Cinque recuperi diversi, da non confondere:
+
+- **prima elaborazione di un riscatto mai acquisito:** automatica se manca ancora l'esecuzione o se è in coda, altrimenti con Riesegui. Crea consegna,
+  intenzione e autorizzazione; D-86 vale come sempre;
+- **riscatto già acquisito:** la consegna è riconosciuta (`already_delivered`), nessuna operazione o movimento in più;
+- **intenzione già salvata:** nessuna nuova autorizzazione, solo la rilettura E8;
+- **Riesegui:** è una richiesta esplicita e segue le due regole precedenti;
+- **esecuzione in coda:** riparte da sola, prima che Twitch sia pronto.
+
+**Inventario.** Per ogni riscatto consegnato: una riga nel registro, un'operazione, un movimento, saldo di uno. Per ogni rifiuto: nessuna operazione. In ogni
+prova `integrity_check`, `foreign_key_check` e la verifica dell'inventario riescono sui file lasciati dal processo terminato.
+
+**Intenzioni.** Nascono solo con l'esito locale. Nessuna con l'opzione automatica spenta, con un impedimento temporaneo o con un'operazione già
+riconosciuta. Quest'ultimo stato è costruito a mano: la transazione unica impedisce a un arresto di produrlo.
+
+**E8 dopo il riavvio.** Una lettura al massimo per Riesegui, mai un aggiornamento.
+
+| Situazione | Lettura | Intenzione |
+|---|---|---|
+| stato voluto | una, poi più nessuna | chiusa |
+| stato opposto | una, poi più nessuna | chiusa e segnalata, inventario intatto |
+| `UNFULFILLED`, 404, risposta non conclusiva | una | aperta |
+| collegamento spento, wrapper alterato, altro account, sessione non valida | nessuna | aperta |
+
+**Riscatti contemporanei.** Più riscatti interrotti in momenti diversi conservano ognuno il proprio stato, e rielaborarne uno non tocca gli altri. La stessa
+notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
+
+**I due limiti provvisori, osservati.**
+
+- *Un'altra automazione consegna prima del wrapper.* L'oggetto arriva una volta, ma l'aggiornamento automatico non parte più: il wrapper può solo leggere,
+  anche dopo un riavvio. Il riscatto resta in sospeso su Twitch finché qualcuno non interviene.
+- *Recupero prima di Twitch.* Un'esecuzione già **in coda** riparte prima del connettore: consegna, aggiornamento trattenuto, intenzione aperta. Un
+  **evento** non ancora diventato esecuzione riparte insieme al connettore, e l'ordine non è garantito: nelle prove l'aggiornamento è sempre
+  partito, ma potrebbe essere trattenuto. In entrambi i casi è al massimo uno.
+
+**Quattro arresti diversi:**
+
+| Tipo | Stato |
+|---|---|
+| arresto ordinario | verificato in `p4-channel-rewards-operational.test.ts` |
+| `SIGKILL` del processo | verificato qui |
+| mancanza di corrente | **non verificata**: dipende anche da sistema operativo, filesystem e disco |
+| ripristino di un backup | **non protetto**: è D-93, non realizzata. Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
+
+**Audit.** Registro, operazione d'inventario e intenzione sono lo stato operativo e si salvano nella stessa transazione. La voce di audit è solo una traccia
+e si scrive **dopo** il COMMIT: un arresto in quell'istante può lasciarla mancante per sempre. Il recupero non la legge: senza quella voce non ripartono
+né la consegna né un aggiornamento, e non viene ricostruita.
+
+**Limiti di queste prove.**
+
+- Twitch è simulato, e nessuna prova è stata fatta su UmbrelOS reale.
+- Il limite locale di richieste al minuto viene azzerato tra le elaborazioni di prova: queste prove non verificano la limitazione delle richieste, né quella
+  locale né quella di Twitch.
+- L'impedimento temporaneo è provato con `busy`. `database_busy` non è stato combinato con un `SIGKILL`.
+
+Non è una garanzia di una sola applicazione su Twitch: se la risposta si perde, StreamForge non sa se la richiesta è stata applicata finché non rilegge.
+
 ### Prima di attivare i collegamenti
 
-Servono ancora: validazione integrata (Step 4.6.2c.2e), protezione dopo un ripristino (**D-93**), correzione della sveglia dei nuovi tentativi
-(obbligatoria prima dei tentativi Channel Points), wrapper operativi e attivazione (Step 4.6.2d), recupero amministrativo delle intenzioni aperte (Step 4.6.3).
+Servono ancora: protezione dopo un ripristino (**D-93**), decisione definitiva sui due limiti provvisori, correzione della sveglia dei nuovi tentativi
+(obbligatoria prima dei tentativi Channel Points), wrapper operativi coerenti con E7 e attivazione (Step 4.6.2d), collegamenti di tipo `action`
+(D-84, D-87), recupero amministrativo delle intenzioni aperte (Step 4.6.3), Dashboard e validazione finale Channel Points, registrazione in
+`DECISIONS.md` delle decisioni ancora mancanti (D-92, D-93, D-94).
 
 ## Conflitti prima dell'invio: controllo D-86 (in sviluppo per la 0.4.0)
 
@@ -1158,6 +1237,7 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   un trasporto ridotto verso il server simulato;
   percorso operativo della sotto-azione (E7, E8), attese, concorrenza e arresto: `p4-channel-rewards-operational.test.ts`, con chiusura
   e riapertura ordinate del server e nessun processo terminato con SIGKILL;
+  lo stesso percorso con il server intero terminato con SIGKILL e riaperto da un altro processo: `p4-channel-rewards-crash-recovery.test.ts`;
   identità, evento e idempotenza del debugger e delle esecuzioni: `p4-debugger-identity.test.ts`;
   simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`, nella Dashboard `run-replay.test.ts`;
   rami paralleli, annullamento anche dopo un riavvio, code, debugger e arresto: `automation-parallel-lifecycle.test.ts` (trasporti simulati);
