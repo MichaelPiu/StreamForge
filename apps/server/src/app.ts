@@ -30,6 +30,7 @@ import { bridgeModule, type BridgeModule } from './modules/bridge/module.ts';
 import { EXTAPI_MIGRATIONS } from './modules/extapi/migrations.ts';
 import { MODERATION_MIGRATIONS } from './modules/moderation/store.ts';
 import { COMMUNITY_MIGRATIONS } from './modules/community/store.ts';
+import { holdChannelRewards } from './modules/community/channel-rewards-restore.ts';
 import { SOUNDBOARD_MIGRATIONS } from './modules/soundboard/store.ts';
 import { CREATOR_MIGRATIONS } from './modules/creator/store.ts';
 import type { CreatorModule } from './modules/creator/module.ts';
@@ -210,6 +211,8 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
       // Revoca anche i dispositivi Desktop Bridge presenti nel backup: impedisce che un ripristino
       // riattivi dispositivi revocati dopo la creazione del backup.
       revokeBridgeDevices: () => db.run('UPDATE bridge_devices SET revoked_at = ? WHERE revoked_at IS NULL', [new Date().toISOString()]).changes,
+      // Anche con Community spento o Twitch non configurato: le tabelle esistono sempre.
+      hold: (restoreId, at) => holdChannelRewards(db, restoreId, at),
     });
   }
 

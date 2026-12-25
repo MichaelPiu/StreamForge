@@ -11,7 +11,7 @@
 | `core/0001_event_log` | `events` (dedup `UNIQUE(platform,type,source_id)`), `event_deliveries` (stato per sottoscrittore: `pending/processing/done/dead`, tentativi, prossimo tentativo, ultimo errore) | `apps/server/src/core/events/bus.ts` |
 | `core/0002_audit_log` | `audit_log` | `apps/server/src/core/audit.ts` |
 | `core/0003_key_state` (Sprint 1b) | `key_state` (riga unica): identificativo della master key, stato della recovery key (`none/pending/confirmed`), date di creazione, conferma, rotazione, ultimo backup. **Nessuna chiave**, nemmeno cifrata | `apps/server/src/core/security/keys.ts` |
-| `core/0011_restore_safety` (in sviluppo per la 0.4.0) | `restore_finalizations` (una riga per ripristino finalizzato), `restore_holds` (sospensioni dopo un ripristino; predisposta, **nessun codice la usa ancora**). Dettagli al §12 | `apps/server/src/core/restore-safety.ts` |
+| `core/0011_restore_safety` (in sviluppo per la 0.4.0) | `restore_finalizations` (una riga per ripristino finalizzato), `restore_holds` (sospensioni dopo un ripristino: scritta per collegamenti e riscatti Channel Points, **nessun percorso la consulta ancora**). Dettagli al §12 | `apps/server/src/core/restore-safety.ts` |
 | `auth/0001_users_sessions` | `users`, `sessions` (hash del token, CSRF, scadenze per inattività e assoluta) | `apps/server/src/modules/auth/service.ts` |
 | `overlays/0001_overlays` | `overlays`, `overlay_tokens` (hash + copia cifrata, ADR-026; dallo Sprint 1b la copia cifrata di un token revocato è svuotata), `overlay_messages` (seq `AUTOINCREMENT`, ack, base del resume) | `apps/server/src/modules/overlays/service.ts` |
 
@@ -501,7 +501,7 @@ Protocollo, ordine e limiti: [CHANNEL_POINTS_INTEGRATION.md](CHANNEL_POINTS_INTE
 | Colonna | Contenuto |
 |---|---|
 | `restore_id` | chiave primaria: UUID casuale dell'operazione di ripristino |
-| `protocol` | quali protezioni sono state applicate. `1` = revoca di sessioni e dispositivi Bridge, con audit, **e nient'altro** |
+| `protocol` | quali protezioni sono state applicate. `1` = revoca di sessioni e dispositivi Bridge, con audit, **e nient'altro**; `2` (attuale) = `1` più collegamenti Channel Points spenti e sospesi e riscatti aperti sospesi. Le righe esistenti non si convertono |
 | `binding` | impronta che lega marker e database |
 | `backup_created_at`, `finalized_at` | data del backup e della finalizzazione |
 | `sessions_revoked`, `bridge_devices_revoked` | conteggi |
@@ -514,9 +514,9 @@ Un ripristino sostituisce il database: restano le registrazioni contenute nel ba
 |---|---|
 | `id` | chiave primaria |
 | `restore_id` | ripristino d'origine (FK) |
-| `kind`, `ref` | `link`, `redemption`, `run` o `delivery`, e identificativo dell'elemento; unici per ripristino |
-| `reason` | motivo, al massimo 60 caratteri |
+| `kind`, `ref` | `link`, `redemption`, `run` o `delivery`, e identificativo dell'elemento; unici per ripristino. Oggi si scrivono solo `link` (ID del collegamento) e `redemption` (`twitch:<broadcaster_id>:<redemption_id>`) |
+| `reason` | motivo, al massimo 60 caratteri: `link_active` per i collegamenti; `incoherent`, `remote_pending`, `received` o `started` per i riscatti |
 | `previous` | JSON, al massimo 1000 caratteri: solo i valori precedenti indispensabili. Mai segreti né argomenti di automazioni |
 | `held_at`, `released_at`, `released_by` | sospensione e rilascio; data e autore del rilascio vanno insieme |
 
-Indice parziale `restore_holds_active(kind, ref)` sulle sospensioni attive.
+Indice parziale `restore_holds_active(kind, ref)` sulle sospensioni attive. Lo schema non impone una sola sospensione attiva per elemento: lo garantisce il codice, che conserva e segnala eventuali doppioni già presenti. Regole e matrici: [CHANNEL_POINTS_INTEGRATION.md](CHANNEL_POINTS_INTEGRATION.md#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040).

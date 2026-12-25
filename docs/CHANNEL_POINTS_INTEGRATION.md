@@ -417,12 +417,13 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 - Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, recupero manuale, interfaccia nella
   dashboard. Il servizio che aggiorna Twitch è collegato alla sotto-azione, ma agisce solo per un wrapper operativo
   legittimo: nessun percorso di produzione ne crea o ne accende uno.
-- **Ripristino di un backup: protezione non ancora realizzata.** Il registro può essere più vecchio delle
+- **Ripristino di un backup: protezione non completa.** Il registro può essere più vecchio delle
   consegne già fatte, e code ed eventi sospesi ripartono. Requisiti approvati (D-93), da realizzare **prima** di
   permettere l'attivazione: collegamenti spenti prima che le code ripartano; riscatti sospesi fermi fino a una
   riconciliazione amministrativa, senza affidarsi solo ad `active_since`; registro conservato; nessuna revoca e
   nessuna chiamata a Twitch automatiche; riattivazione esplicita con un nuovo `active_since`. L'assenza di una
-  riga non prova nulla sullo stato in Twitch. Esiste solo la base: [finalizzazione durevole](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040).
+  riga non prova nulla sullo stato in Twitch. Esistono la [finalizzazione durevole](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040)
+  e la [registrazione delle sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040): collegamenti spenti e riscatti aperti sospesi. Nessun percorso consulta ancora le sospensioni.
 - **Sostituzione manuale di `streamforge.db`: StreamForge non può accorgersene** e nessuna protezione automatica
   scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
   `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
@@ -671,7 +672,7 @@ notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
 | arresto ordinario | verificato in `p4-channel-rewards-operational.test.ts` |
 | `SIGKILL` del processo | verificato qui |
 | mancanza di corrente | **non verificata**: dipende anche da sistema operativo, filesystem e disco |
-| ripristino di un backup | **non protetto**: D-93 non è completa (oggi solo revoche di sessioni e Bridge). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
+| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti aperti sospesi ma sospensioni non ancora consultate). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
 
 **Audit.** Registro, operazione d'inventario e intenzione sono lo stato operativo e si salvano nella stessa transazione. La voce di audit è solo una traccia
 e si scrive **dopo** il COMMIT: un arresto in quell'istante può lasciarla mancante per sempre. Il recupero non la legge: senza quella voce non ripartono
@@ -1146,9 +1147,10 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 
 ## Ripristino di un backup: finalizzazione durevole (in sviluppo per la 0.4.0)
 
-> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1) garantisce che, dopo un ripristino, le revoche già previste (sessioni e
-> dispositivi Bridge) e l'audit avvengano sempre, prima che parta qualunque modulo. **Non** sospende collegamenti, riscatti, esecuzioni
-> o consegne: dopo un ripristino code ed eventi vecchi ripartono ancora. I collegamenti restano non attivabili.
+> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1 e .3.2b) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
+> Bridge), lo spegnimento dei collegamenti, le [sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040) e l'audit avvengano sempre, prima che
+> parta qualunque modulo. **Non** sospende esecuzioni o consegne: dopo un ripristino code ed eventi vecchi ripartono ancora. I collegamenti
+> restano non attivabili.
 
 ### Il difetto corretto
 
@@ -1187,18 +1189,42 @@ Non dipende dal modulo Community, da Twitch né dallo stato di blocco delle chia
 
 ### Finalizzazione
 
-Una sola transazione con `synchronous = FULL`: revoca delle sessioni, revoca dei dispositivi Bridge, audit `backup.restored`, riga in
-`restore_finalizations`. Il marker si toglie solo dopo aver riletto quella riga.
+Una sola transazione con `synchronous = FULL`, in quest'ordine: revoca delle sessioni, revoca dei dispositivi Bridge, riga in
+`restore_finalizations` (le sospensioni vi fanno riferimento), sospensione e spegnimento dei collegamenti, sospensione dei riscatti, audit
+`backup.restored`. Il marker si toglie solo dopo aver riletto la riga di finalizzazione.
 
-- **Idempotenza.** Un `restoreId` già registrato non ripete revoche né audit: resta da togliere il marker. Si guarda la registrazione, mai l'audit.
-- **Protocollo.** `protocol = 1` significa «sole revoche di sessioni e Bridge, con audit». Non attesta altro. Gli step successivi useranno un numero
-  maggiore, così una finalizzazione limitata resta distinguibile da una completa. Con un marker residuo la riga vale solo se il suo `protocol` è
+- **Idempotenza.** Un `restoreId` già registrato non ripete revoche, sospensioni né audit: resta da togliere il marker. Si guarda la registrazione, mai l'audit.
+- **Protocollo.** Dice che cosa ha scritto la transazione, non che cosa controlla il codice in esecuzione: i controlli di CP9, E7 ed E8 non saranno
+  attestati da questa riga, e il completamento di D-93 lo attesteranno la documentazione e la validazione integrata.
+
+  | `protocol` | Protezioni applicate |
+  |---|---|
+  | 1 | revoca di sessioni e dispositivi Bridge, con audit |
+  | 2 (attuale) | protocollo 1, più collegamenti spenti e sospesi e riscatti aperti sospesi |
+  | 3 | riservato alle future protezioni di Automation e bus: non esiste |
+
+  Le righe con protocollo 1 restano come sono: nessuna conversione e nessuna sospensione retroattiva. Con un marker residuo la riga vale solo se il suo `protocol` è
   **esattamente** quello della versione in uso: altrimenti l'avvio è bloccato, senza convertire o riscrivere la riga, senza nuove revoche né audit e
   con il marker conservato.
 - **Errore prima o durante il commit:** tutto annullato, marker conservato, avvio bloccato; il prossimo avvio ripete da capo.
 - **Errore dopo il commit:** la finalizzazione vale. Se il livello di SQLite non torna a `NORMAL` si resta a `FULL`; se il marker non si toglie si
   parte con un avviso e ci riprova il prossimo avvio. Finché quel marker esiste non si può preparare un altro ripristino.
   Il riavvio non tocca sessioni e dispositivi creati dopo la finalizzazione. Se la registrazione manca, o ha un'altra impronta, l'avvio è bloccato.
+
+**Compatibilità.**
+
+| Situazione | Esito |
+|---|---|
+| backup precedente a `core/0011`, compreso lo schema 0.3.0 | migrazioni, poi finalizzazione con protocollo 2 |
+| backup che contiene righe storiche con protocollo 1 | conservate; il nuovo ripristino ha la sua riga con protocollo 2 |
+| ripristino preparato da una versione precedente e non finalizzato | finalizzato con protocollo 2 |
+| marker residuo e riga di quel ripristino con protocollo 2 | si riprende la pulizia, senza ripetere nulla |
+| marker residuo e riga di quel ripristino con protocollo 1, 3 o sconosciuto | **avvio bloccato**, nulla cambia |
+| righe con protocollo 1 senza marker | avvio normale, nessuna azione retroattiva |
+
+Il quinto caso riguarda chi aggiorna mentre `finalize.json` di un ripristino già finalizzato con protocollo 1 non si è ancora potuto togliere (solo versioni
+di sviluppo: il protocollo 1 non è mai stato pubblicato). Non si completa da sé perché, a marker presente, quel server può aver già lavorato. **Prima
+della pubblicazione serve una procedura validata per gli aggiornamenti con marker residui incompatibili.**
 
 ### Marker non validi
 
@@ -1262,11 +1288,11 @@ e si riprova. Senza un ripristino da finalizzare non si pulisce nulla.
 
 ### Verificato
 
-`restore-safety.test.ts` (103 test), con StreamForge intero in un processo figlio e dati temporanei:
+`restore-safety.test.ts` (114 test), con StreamForge intero in un processo figlio e dati temporanei:
 
-- 17 punti di arresto con `SIGKILL` reale, da prima dell'applicazione a dopo la rimozione del marker finale, più arresti in sequenza e riavvii ripetuti;
+- i punti di arresto con `SIGKILL` reale, da prima dell'applicazione a dopo la rimozione del marker finale, più arresti in sequenza e riavvii ripetuti;
 - marker vuoti, danneggiati, alterati, incompatibili, database scambiato o mancante: file invariati e nessun modulo avviato;
-- riga di finalizzazione con protocollo successivo, sconosciuto o non numerico: bloccato, nulla cambia; con quello corrente, una sessione e un dispositivo
+- riga di finalizzazione con protocollo precedente, successivo, sconosciuto o non numerico: bloccato, nulla cambia; con quello corrente, una sessione e un dispositivo
   Bridge creati dopo la finalizzazione restano validi;
 - errore di sincronizzazione isolato e persistente in ognuna delle cinque cartelle, cartella che non si apre, errore dopo il commit;
 - `SIGKILL` reale durante la scrittura di `master.key` e `recovery.json`, durante la pulizia e durante la sostituzione di un ripristino già preparato.
@@ -1279,7 +1305,8 @@ e si riprova. Senza un ripristino da finalizzare non si pulisce nulla.
 - backup con lo schema della 0.3.0, `pending.json` del formato precedente, migrazione fallita, stesso backup ripristinato due volte, Community
   acceso e spento, nessun Twitch raggiungibile.
 
-Risultato: 103 test superati, il più lungo in circa 13 secondi con il Mac carico (media tra 15 e 55). Ogni test avvia più processi, quindi la durata dipende dal carico: con il Mac molto carico
+Risultato con il protocollo 2: 114 test superati, il più lungo in circa 5 secondi (media del Mac tra 25 e 44). In un'esecuzione precedente, con media tra 34 e 47,
+due test avevano superato i 20 secondi, senza altri tipi di errore. Ogni test avvia più processi, quindi la durata dipende dal carico: con il Mac molto carico
 (media 100) una esecuzione ha superato i 20 secondi in 44 test, senza altri tipi di errore; a codice invariato e carico minore sono passati tutti.
 
 In più, una volta e fuori dalla suite: backup creato dal codice server della 0.3.0, preparato sia da quella versione sia dalla nuova. Non provato su UmbrelOS reale.
@@ -1296,9 +1323,108 @@ In più, una volta e fuori dalla suite: backup creato dal codice server della 0.
 
 ### Mancano, per completare D-93
 
-Sospensione di collegamenti e riscatti (.3.2), di esecuzioni e consegne (.3.3), controlli in CP9, E7 ed E8 e su Riesegui e Riprova (.3.4), validazione
+Sospensione di esecuzioni e consegne (.3.3), controlli in CP9, E7 ed E8 e su Riesegui e Riprova (.3.4), validazione
 integrata (.3.5), recupero amministrativo e riattivazione (4.6.3). La politica per i riscatti assenti dal backup è **provvisoria**: il solo limite
-temporale non basta e serve una decisione prima dell'attivazione. `restore_holds` esiste ma nessun codice la usa.
+temporale non basta e serve una decisione prima dell'attivazione.
+
+## Sospensioni dopo un ripristino (in sviluppo per la 0.4.0)
+
+> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b, protocollo 2: D-93 resta incompleta e i collegamenti restano non attivabili.
+
+Un backup riporta collegamenti accesi e riscatti a metà che nel frattempo possono essere stati conclusi. Durante la finalizzazione,
+`channel-rewards-restore.ts` spegne i collegamenti e registra in `restore_holds` ciò che era aperto. Solo SQL sincrono: nessuna richiesta a Twitch,
+nessuna consegna, nessun oggetto dato o tolto. Vale anche con Community spento e Twitch non configurato, per tutti i canali presenti nel database. Il Core
+non conosce le tabelle di Community: riceve una funzione da `app.ts`.
+
+### Collegamenti
+
+| Stato nel backup | Sospensione | Riga del collegamento |
+|---|---|---|
+| acceso, Inventory o ad azione | sì, `link_active` | `enabled = 0`, `active_since` vuoto |
+| spento, ma con `active_since` | sì, `link_active` | `active_since` vuoto |
+| mai attivato | no | invariata |
+| archiviato | no | invariata |
+| wrapper mancante o modificato, configurazione non più valida | come sopra, secondo lo stato | come sopra; **nessuna riparazione** |
+| già sospeso e spento | resta l'originale | invariata |
+| già sospeso ma di nuovo acceso, o con `active_since` | resta l'originale, **nessuna seconda sospensione** | spento di nuovo; anomalia contata nell'audit |
+
+Cambia anche `updated_at`. Tutto il resto (ID, reward, canale, oggetto o azione, quantità, durata, `auto_fulfill`, `auto_cancel`, wrapper, trigger) resta
+com'era. `previous` conserva `enabled`, `activeSince` e `updatedAt`.
+
+### Riscatti
+
+La riga del riscatto **non cambia mai**: la sospensione esiste solo in `restore_holds`. Si sospende se lo stato locale è `received` o `started`, o se c'è
+un'intenzione remota (`remote_pending`). Il motivo segue questa precedenza:
+
+| Motivo | Quando |
+|---|---|
+| `incoherent` | intenzione remota che non corrisponde all'esito locale (`delivered` con `FULFILLED`, `rejected` con `CANCELED`), o con uno stato finale già osservato |
+| `remote_pending` | intenzione remota coerente |
+| `received`, `started` | nessuna intenzione remota, elaborazione locale non conclusa |
+
+`delivered` e `rejected` senza intenzione non si riaprono. Sulle 48 combinazioni di stato locale, intenzione e stato remoto: 40 sospese, di cui 28 incoerenti,
+e 8 no. Molte non dovrebbero esistere: si registrano, non si correggono. `previous` conserva stato locale, stato remoto, intenzione, data
+dell'osservazione, codice d'errore e `updatedAt`.
+
+### Identità e idempotenza
+
+- Collegamento: il suo ID. Riscatto: `twitch:<broadcaster_id>:<redemption_id>`, la stessa identità di inventario e audit (D-81). Non dipende dal
+  collegamento e separa i canali.
+- Una sola sospensione **attiva** per elemento: se c'è già, conserva ripristino, motivo, data e valori originali, anche se la riga è cambiata dopo.
+- Se la sospensione era stata rilasciata e l'elemento è di nuovo da sospendere, ne nasce una nuova con il nuovo `restoreId`; quella rilasciata resta.
+- Se il database contiene già più sospensioni attive per lo stesso elemento, si conservano tutte e si contano. Nessun consolidamento automatico.
+- Un valore che non entra nei limiti di `restore_holds` è un errore: finalizzazione annullata e avvio bloccato, mai un troncamento. Con i limiti
+  attuali di ID e codici d'errore non può accadere.
+
+### Audit
+
+Un solo `backup.restored` per ripristino, senza voci per riga, ID di riscatti o utenti:
+
+| Campo | Conteggio |
+|---|---|
+| `linksHeld`, `redemptionsHeld` | sospensioni nuove |
+| `linksDisabled` | collegamenti passati da acceso a spento, compresi quelli già sospesi |
+| `linkAnomalies` | collegamenti già sospesi ma di nuovo accesi o con `active_since` |
+| `redemptionAnomalies` | riscatti incoerenti tra le sospensioni nuove |
+| `holdsAlreadyActive` | collegamenti e riscatti che avevano già una sospensione attiva |
+| `duplicateActiveHolds` | tra questi, quelli con più di una sospensione attiva |
+
+### Prestazioni
+
+Misure sull'implementazione definitiva: una esecuzione per riga, 100 collegamenti accesi, transazione intera con sospensioni e rimozione del marker, su un Mac carico
+(media tra 51 e 68). Non sono misure su ARM64 con UmbrelOS né su dischi lenti.
+
+| Riscatti nel registro | Aperti | Durata | WAL |
+|---|---|---|---|
+| 1.000 | 1% / 100% | 26 / 65 ms | 0,1 / 0,5 MB |
+| 10.000 | 1% / 100% | 45 / 575 ms | 0,1 / 4,7 MB |
+| 100.000 | 1% / 100% | 160 ms / 9,0 s | 0,5 / 48 MB |
+
+La memoria residente del processo cresce di 2–4 MB in tutti i casi. L'ultimo caso è estremo: l'avvio aspetta, perché la finalizzazione non si divide. Un
+secondo ripristino con le sospensioni già attive ha richiesto al massimo 0,3 s. Nessun indice o migrazione in più.
+
+### Verificato
+
+- `channel-rewards-restore.test.ts` (34 test): SQLite vero con lo schema completo e la finalizzazione vera, senza avviare i moduli. Matrici dei collegamenti e delle 48
+  combinazioni, identità, sospensioni preesistenti, rilasciate e doppie, 10.000 riscatti; errori SQL veri in ogni fase e `COMMIT` rifiutato, con confronto di
+  **tutte** le tabelle; inventario, punti, azioni, trigger e riscatti invariati; nessuna chiamata di rete.
+- `restore-safety.test.ts`: `SIGKILL` reale dopo la riga di finalizzazione, tra sospensione e spegnimento dei collegamenti, tra collegamenti e riscatti, tra
+  riscatti e audit, tra audit e commit (nulla resta) e dopo il commit (tutto resta, senza duplicati; dispositivi e collegamenti successivi intatti).
+  Gli arresti cadono tra un'istruzione SQL e l'altra. Un'interruzione a metà dell'unica istruzione che sospende i riscatti è provata con un errore SQL vero,
+  non con `SIGKILL`.
+- 13 alterazioni volute del codice, in una copia esterna: tutte rilevate, nessuna per tempo scaduto.
+
+### Limiti
+
+- **Automation e bus ripartono ancora** dopo un ripristino: esecuzioni in coda e consegne di eventi non sono sospese (.3.3).
+- **Nessuno consulta le sospensioni**: né la consegna, né CP9, E7, E8, Riesegui o Riprova (.3.4). Oggi un riscatto ripristinato non si consegna perché il
+  suo collegamento è spento. Un'esecuzione ripristinata può però ancora modificare alcuni dati del riscatto (`error_code`, `updated_at`), o registrare
+  l'esito di una consegna già presente nell'inventario.
+- I wrapper ad azione hanno bisogno di protezioni proprie: spegnere il collegamento non spegne azione e trigger.
+- Non esistono recupero amministrativo, rilascio o riattivazione (4.6.3): una sospensione resta attiva.
+- **Riscatti assenti dal backup: politica provvisoria, non realizzata.** Una data non prova che un riscatto non sia già stato elaborato prima del ripristino.
+  Nessuna soglia, margine, confronto con i dati precedenti o recupero da Twitch: si decide nella progettazione di 4.6.3.
+- `SIGKILL` non equivale a una mancanza di corrente, che non è verificata.
 
 ## Collegamento Twitch: sessioni, rinnovi e disconnessione (in sviluppo per la 0.4.0)
 
@@ -1399,5 +1525,5 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   rami paralleli, annullamento anche dopo un riavvio, code, debugger e arresto: `automation-parallel-lifecycle.test.ts` (trasporti simulati);
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
   transazioni dello store: `integration-config-store.test.ts`;
-  finalizzazione di un ripristino, con SIGKILL: `restore-safety.test.ts`.
+  finalizzazione di un ripristino, con SIGKILL: `restore-safety.test.ts`; sospensioni di collegamenti e riscatti: `channel-rewards-restore.test.ts`.
 - **Non verificato con un account Twitch reale.**

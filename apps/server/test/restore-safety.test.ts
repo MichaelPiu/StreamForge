@@ -11,12 +11,13 @@ import { KeyManager, writeMasterKeyFile } from '../src/core/security/keys.ts';
 import { AutomationStore } from '../src/modules/automation/store.ts';
 import { ADMIN_PASSWORD, call, cleanup, login, startServer, tempDir, type Session } from './helpers.ts';
 
-// Step 4.6.2c.3.1 — finalizzazione durevole di un ripristino. StreamForge intero gira in un processo figlio che muore davvero con SIGKILL nel
+// Step 4.6.2c.3.1 e .3.2b — finalizzazione durevole di un ripristino. StreamForge intero gira in un processo figlio che muore davvero con SIGKILL nel
 // punto indicato; un altro processo riparte dalla stessa cartella. Dopo un arresto si esamina una COPIA dei file: è il nuovo StreamForge, non
 // il test, a riaprire il database originale. Il codice di produzione non cambia: nel figlio alcune funzioni sono avvolte per fermarsi o fallire.
 //
 // SIGKILL non è una mancanza di corrente: ciò che il processo ha già consegnato al sistema operativo sopravvive comunque. Gli errori di disco
-// sono simulati, salvo dove è detto. D-93 non è completa: collegamenti, riscatti, esecuzioni e consegne NON sono ancora sospesi.
+// sono simulati, salvo dove è detto. D-93 non è completa: collegamenti e riscatti sono sospesi, esecuzioni e consegne NON ancora.
+// Regole e casi delle sospensioni: channel-rewards-restore.test.ts.
 
 interface Rule { on: 'open' | 'rename' | 'rm' | 'fsync' | 'run' | 'exec' | 'commit'; match: string; when?: 'before' | 'after'; error?: string; /** L'errore si presenta una volta sola. */ once?: boolean; /** Quante corrispondenze lasciar passare. */ skip?: number }
 /** `stage`: quante volte il server, una volta partito, prepara un ripristino dal backup di prova. */
@@ -182,17 +183,17 @@ function expectProtected(dir: string, activeBridges = 1) {
   if (s && !s.replaced) expect(s).toMatchObject({ ...UNTOUCHED, activeBridges });
 }
 /** Avvio riuscito: protezioni confermate prima dei moduli, una sola registrazione e un solo audit, nessun file residuo. */
-async function expectCompleted(dir: string, b: Boot = {}, opts: { already?: boolean; bridges?: number } = {}) {
+async function expectCompleted(dir: string, b: Boot = {}, opts: { already?: boolean; bridges?: number; holds?: number } = {}) {
   const r = await boot(dir, b);
   expect(r.ready, r.out.slice(-3000)).not.toBeNull();
   expect(r.exit).toBe(0);
   expect(r.ready!.old).toBe(401);
   expect(r.steps.filter((x) => x !== 'errore')).toEqual([...(opts.already ? [] : ['finalizzato']), 'init', 'moduli', 'bus', 'integrazioni']);
   const s = state(dir)!;
-  expect(s).toMatchObject({ sessions: 0, activeBridges: 0, replaced: false, audits: 1, holds: 0, run: 'done', integrity: 'ok' });
+  expect(s).toMatchObject({ sessions: 0, activeBridges: 0, replaced: false, audits: 1, holds: opts.holds ?? 0, run: 'done', integrity: 'ok' });
   expect(s.finalizations).toHaveLength(1);
-  expect(s.finalizations[0]).toMatchObject({ protocol: 1, sessions_revoked: 1, bridge_devices_revoked: opts.bridges ?? 1 });
-  expect(s.details[0]).toMatchObject({ restoreId: s.finalizations[0]!.restore_id, protocol: 1, sessionsRevoked: 1, bridgeDevicesRevoked: opts.bridges ?? 1 });
+  expect(s.finalizations[0]).toMatchObject({ protocol: 2, sessions_revoked: 1, bridge_devices_revoked: opts.bridges ?? 1 });
+  expect(s.details[0]).toMatchObject({ restoreId: s.finalizations[0]!.restore_id, protocol: 2, sessionsRevoked: 1, bridgeDevicesRevoked: opts.bridges ?? 1 });
   expect(readdirSync(join(dir, 'restore'))).toEqual([]);
   return { r, s };
 }
@@ -263,15 +264,15 @@ describe('ripristino ordinario', () => {
     expect(state(dir)).toMatchObject({ sessions: 1, activeBridges: 2, replaced: true, audits: 0, finalizations: [], holds: 0 });
   });
 
-  it('con Community acceso: stesse revoche, e la sospensione dei collegamenti NON è ancora realizzata', async () => {
+  it('con Community acceso: stesse revoche, e il collegamento attivo è spento e sospeso', async () => {
     const dir = fresh();
     sql(file(dir, 'pending.db'), (db) => {
       db.exec("INSERT INTO module_settings (id, enabled, updated_at) VALUES ('community', 1, '2026-01-01')");
       db.exec("INSERT INTO community_reward_links (id, platform, action_id, broadcaster_id, reward_id, reward_title, kind, item_id, quantity, enabled, active_since, created_at, updated_at) VALUES ('l', 'twitch', 'w', '1', 'r', 'x', 'inventory', 'i', 1, 1, 1, 1, 1)");
     });
-    const { r, s } = await expectCompleted(dir);
+    const { r, s } = await expectCompleted(dir, {}, { holds: 1 });
     expect(r.out).toContain('"community"');
-    expect(s.links).toBe(1); // lo farà lo Step .3.2
+    expect(s.links).toBe(0);
   });
 
   it('il marker finale non contiene chiavi e nessun segreto finisce nei log', async () => {
@@ -300,8 +301,8 @@ const points: [string, Rule, { already?: boolean; pending?: boolean; finalize?: 
   ['dopo la revoca delle sessioni', { on: 'run', match: '^DELETE FROM sessions ""$', when: 'after' }, { pending: false, finalize: true }],
   ['dopo la revoca dei Bridge', { on: 'run', match: '^UPDATE bridge_devices SET revoked_at', when: 'after' }, { pending: false, finalize: true }],
   ['prima dell’audit', { on: 'run', match: 'backup\\.restored', when: 'before' }, { pending: false, finalize: true }],
-  ['dopo l’audit', { on: 'run', match: 'backup\\.restored', when: 'after' }, { pending: false, finalize: true }],
-  ['prima del commit', { on: 'run', match: FINAL, when: 'after' }, { pending: false, finalize: true }],
+  ['dopo l’audit, prima del commit', { on: 'run', match: 'backup\\.restored', when: 'after' }, { pending: false, finalize: true }],
+  ['dopo la registrazione della finalizzazione, prima delle sospensioni', { on: 'run', match: FINAL, when: 'after' }, { pending: false, finalize: true }],
   ['dopo il commit', { on: 'commit', match: '' }, { pending: false, finalize: true, already: true }],
   ['prima di rimuovere il marker finale', { on: 'rm', match: 'finalize\\.json$', when: 'before' }, { pending: false, finalize: true, already: true }],
 ];
@@ -338,7 +339,7 @@ describe('arresti uno dopo l’altro sullo stesso ripristino, poi riavvii ripetu
     dir = fresh();
     id = readJson(dir, 'pending.json').restoreId;
   });
-  const chain: [string, number, number][] = [['durante l’installazione e con entrambi i marker', 2, 5], ['con il solo marker finale e durante la transazione', 7, 10], ['a un passo dal commit e prima di togliere il marker', 13, 15]];
+  const chain: [string, number, number][] = [['durante l’installazione e con entrambi i marker', 2, 5], ['con il solo marker finale e durante la transazione', 7, 10], ['a un passo dal commit e prima di togliere il marker', 12, 15]];
   chain.forEach(([name, a, b], n) => {
     it(`${n + 1}. ${name}`, async () => {
       expect(reached).toBe(n);
@@ -565,7 +566,7 @@ describe.concurrent('marker residuo dopo il commit', () => {
     await killed(residual, { on: 'rm', match: 'finalize\\.json$', when: 'before' });
   }, 30_000);
 
-  for (const [name, value] of [['un protocollo successivo', '2'], ['un protocollo sconosciuto', '99'], ['un valore che non è un numero', "'x'"]] as const) {
+  for (const [name, value] of [['il protocollo 1, di una versione precedente', '1'], ['un protocollo successivo', '3'], ['un protocollo sconosciuto', '99'], ['un valore che non è un numero', "'x'"]] as const) {
     it(`registrazione con ${name}: bloccato, marker conservato, nessuna revoca né audit`, async () => {
       const dir = fresh(residual);
       sql(live(dir), (db) => db.exec(`UPDATE restore_finalizations SET protocol = ${value}; ${DEVICE('nuovo')}`));
@@ -577,7 +578,7 @@ describe.concurrent('marker residuo dopo il commit', () => {
       expect(state(dir)).toEqual(was);
       expect(was).toMatchObject({ activeBridges: 1, audits: 1 });
       // Era davvero il protocollo a fermarlo.
-      sql(live(dir), (db) => db.exec('UPDATE restore_finalizations SET protocol = 1'));
+      sql(live(dir), (db) => db.exec('UPDATE restore_finalizations SET protocol = 2'));
       const again = await boot(dir);
       expect(again.steps).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
       expect(state(dir)).toMatchObject({ activeBridges: 1, audits: 1 });
@@ -599,6 +600,127 @@ describe.concurrent('marker residuo dopo il commit', () => {
     expect(r.steps).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
     expect(state(dir)).toMatchObject({ sessions: 1, activeBridges: 1, audits: 1 });
     expect(has(dir, 'finalize.json')).toBe(false);
+  });
+});
+
+describe.concurrent('sospensioni Channel Points', () => {
+  const LINK = (id: string, more = '1, 1000, NULL') => `INSERT INTO community_reward_links (id, platform, action_id, broadcaster_id, reward_id, reward_title, kind, item_id, quantity, enabled, active_since, archived_at, created_at, updated_at) VALUES ('${id}', 'twitch', 'w-${id}', '1', 'r-${id}', 'x', 'inventory', 'i', 1, ${more}, 1, 1)`;
+  const REDEMPTION = (id: string, status: string, op: string, pending: string) => `INSERT INTO community_reward_redemptions (platform, broadcaster_id, redemption_id, reward_id, link_id, user, redeemed_at, applied, local_status, op_id, remote_pending, error_code, created_at, updated_at) VALUES ('twitch', '1', '${id}', 'r-l1', 'l1', 'twitch:u', 5, '{}', '${status}', ${op}, ${pending}, 'busy', 1, 1)`;
+  /** Tre collegamenti (due accesi, uno mai attivato) e quattro riscatti (tre aperti, uno concluso): cinque sospensioni attese. */
+  const seed = (db: DatabaseSync) => db.exec([LINK('l1'), LINK('l2'), LINK('l3', '0, NULL, NULL'), REDEMPTION('a', 'received', 'NULL', 'NULL'), REDEMPTION('b', 'started', 'NULL', 'NULL'), REDEMPTION('c', 'delivered', "'op'", "'FULFILLED'"), REDEMPTION('d', 'delivered', "'op'", 'NULL')].join(';'));
+  const loaded = () => {
+    const dir = fresh();
+    sql(file(dir, 'pending.db'), seed);
+    return dir;
+  };
+  /** Righe lette da una copia, come in `state`. */
+  function rows(dir: string) {
+    const copy = join(root, `r${++seq}`);
+    mkdirSync(copy);
+    for (const x of ['', '-wal', '-shm']) if (existsSync(live(dir) + x)) cpSync(live(dir) + x, live(copy) + x);
+    return sql(live(copy), (db) => {
+      const all = (q: string) => db.prepare(q).all().map((r) => ({ ...r }) as Record<string, unknown>);
+      return { holds: all('SELECT * FROM restore_holds ORDER BY kind, ref'), links: all('SELECT id, enabled, active_since FROM community_reward_links ORDER BY id'), redemptions: all('SELECT * FROM community_reward_redemptions ORDER BY redemption_id') };
+    });
+  }
+  const COUNTS = { linksHeld: 2, linksDisabled: 2, linkAnomalies: 0, redemptionsHeld: 3, redemptionAnomalies: 0, holdsAlreadyActive: 0, duplicateActiveHolds: 0 };
+  const OFF = ['l1', 'l2', 'l3'].map((id) => ({ id, enabled: 0, active_since: null }));
+  function expectHeld(dir: string) {
+    const [r, s] = [rows(dir), state(dir)!];
+    expect(r.holds.map((h) => [h.kind, h.ref, h.reason])).toEqual([['link', 'l1', 'link_active'], ['link', 'l2', 'link_active'], ['redemption', 'twitch:1:a', 'received'], ['redemption', 'twitch:1:b', 'started'], ['redemption', 'twitch:1:c', 'remote_pending']]);
+    expect(new Set(r.holds.map((h) => h.restore_id))).toEqual(new Set([s.finalizations[0]!.restore_id]));
+    expect(r.links).toEqual(OFF);
+    expect(s.details[0]).toMatchObject(COUNTS);
+    return r;
+  }
+
+  const stops: [string, Rule][] = [
+    ['dopo la registrazione della finalizzazione, prima delle sospensioni', { on: 'run', match: FINAL, when: 'after' }],
+    ['collegamenti sospesi ma non ancora spenti', { on: 'run', match: "INTO restore_holds [^]*'link_active'", when: 'after' }],
+    ['collegamenti spenti, riscatti non ancora sospesi', { on: 'run', match: '^UPDATE community_reward_links', when: 'after' }],
+    ['riscatti sospesi, prima dell’audit', { on: 'run', match: "INTO restore_holds [^]*'redemption'", when: 'after' }],
+    ['dopo l’audit, prima del commit', { on: 'run', match: 'backup\\.restored', when: 'after' }],
+  ];
+  for (const [name, rule] of stops) {
+    it(`SIGKILL reale — ${name}: tutto annullato, il riavvio completa una volta sola`, async () => {
+      const dir = loaded();
+      const id = readJson(dir, 'pending.json').restoreId;
+      await killed(dir, rule);
+      expect(state(dir)).toMatchObject({ ...UNTOUCHED, holds: 0, links: 2 });
+      const before = rows(dir).redemptions;
+      expect(has(dir, 'finalize.json')).toBe(true);
+      const { s } = await expectCompleted(dir, {}, { holds: 5 });
+      expect(s.finalizations[0]!.restore_id).toBe(id);
+      expect(expectHeld(dir).redemptions).toEqual(before);
+    });
+  }
+
+  it('SIGKILL reale dopo il commit: tutto persistente, il riavvio pulisce senza ripetere e senza toccare ciò che è nuovo', async () => {
+    const dir = loaded();
+    await killed(dir, { on: 'commit', match: '' });
+    const was = expectHeld(dir);
+    // Nel frattempo: un dispositivo, un collegamento e un riscatto nuovi, creati dopo la finalizzazione.
+    sql(live(dir), (db) => db.exec([DEVICE('nuovo'), LINK('l9'), REDEMPTION('z', 'received', 'NULL', 'NULL')].join(';')));
+    for (let i = 0; i < 2; i++) {
+      const r = await boot(dir);
+      expect(r.steps, r.out.slice(-2000)).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
+      expect(state(dir)).toMatchObject({ audits: 1, activeBridges: 1, holds: 5, links: 1 });
+      expect(rows(dir).holds).toEqual(was.holds);
+      expect(has(dir, 'finalize.json')).toBe(false);
+    }
+  });
+
+  it('istruzione rifiutata durante le sospensioni: tutto annullato, marker conservato, poi si riprende', async () => {
+    const dir = loaded();
+    sql(file(dir, 'pending.db'), (db) => db.exec("CREATE TRIGGER guasto BEFORE INSERT ON restore_holds WHEN NEW.ref = 'twitch:1:b' BEGIN SELECT RAISE(ABORT, 'guasto'); END"));
+    const r = await boot(dir);
+    expect(r.blocked!.message).toContain('guasto');
+    expect(r.steps).toEqual([]);
+    expect(state(dir)).toMatchObject({ ...UNTOUCHED, holds: 0, links: 2 });
+    expect(has(dir, 'finalize.json')).toBe(true);
+    sql(live(dir), (db) => db.exec('DROP TRIGGER guasto'));
+    await expectCompleted(dir, {}, { holds: 5 });
+    expectHeld(dir);
+  });
+
+  it('protocollo 1 nel backup: registrazione conservata, nuova finalizzazione a 2; una sospensione attiva resta l’originale', async () => {
+    const dir = loaded();
+    const OLD = { id: 'h', restore_id: 'vecchio', kind: 'redemption', ref: 'twitch:1:a', reason: 'originale', previous: '{"a":1}', held_at: '2026-01-01', released_at: null, released_by: null };
+    sql(file(dir, 'pending.db'), (db) => {
+      db.exec("INSERT INTO restore_finalizations VALUES ('vecchio', 1, 'b', '2026-01-01', '2026-01-02', 3, 4)");
+      db.exec("INSERT INTO restore_holds VALUES ('h', 'vecchio', 'redemption', 'twitch:1:a', 'originale', '{\"a\":1}', '2026-01-01', NULL, NULL)");
+    });
+    const r = await boot(dir);
+    expect(r.steps, r.out.slice(-2000)).toEqual(['finalizzato', 'init', 'moduli', 'bus', 'integrazioni']);
+    const s = state(dir)!;
+    expect(s.finalizations.map((f) => [f.restore_id === 'vecchio', f.protocol, f.sessions_revoked]).sort()).toEqual([[false, 2, 1], [true, 1, 3]]);
+    expect(rows(dir).holds.filter((h) => h.ref === 'twitch:1:a')).toEqual([OLD]);
+    expect(s).toMatchObject({ holds: 5, audits: 1 });
+    expect(s.details[0]).toMatchObject({ ...COUNTS, redemptionsHeld: 2, holdsAlreadyActive: 1 });
+  });
+
+  it('protocollo 1 già registrato e nessun marker: avvio normale, niente di retroattivo', async () => {
+    const dir = fresh();
+    cancelRestore(dir);
+    sql(live(dir), (db) => {
+      seed(db);
+      db.exec("INSERT INTO restore_finalizations VALUES ('vecchio', 1, 'b', '2026-01-01', '2026-01-02', 3, 4)");
+    });
+    const r = await boot(dir);
+    expect(r.ready, r.out.slice(-2000)).toMatchObject({ old: 200 });
+    expect(state(dir)).toMatchObject({ holds: 0, links: 2, audits: 0, sessions: 1 });
+    expect(state(dir)!.finalizations).toMatchObject([{ restore_id: 'vecchio', protocol: 1 }]);
+  });
+
+  it('ripristino applicato da una versione precedente ma non finalizzato: si completa con il protocollo 2', async () => {
+    const dir = loaded();
+    // Lo stesso `pending.json` delle versioni senza identità, interrotto dopo l’installazione del database.
+    const p = readJson(dir, 'pending.json');
+    for (const k of ['restoreId', 'binding', 'migrations']) delete p[k];
+    writeJson(dir, 'pending.json', p);
+    await killed(dir, { on: 'rm', match: 'pending\\.json$', when: 'after' });
+    await expectCompleted(dir, {}, { holds: 5 });
+    expectHeld(dir);
   });
 });
 

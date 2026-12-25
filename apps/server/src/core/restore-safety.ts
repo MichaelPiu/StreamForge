@@ -9,16 +9,18 @@ import type { Migration } from './db/migrate.ts';
 import type { Logger } from './logger.ts';
 
 /**
- * Finalizzazione durevole di un ripristino (D-93, Step 4.6.2c.3.1).
+ * Finalizzazione durevole di un ripristino (D-93, Step 4.6.2c.3.1 e .3.2b).
  *
  * Dopo un ripristino alcune protezioni vanno applicate prima che parta qualunque modulo. Finché non sono confermate su disco esiste
  * sempre almeno un marker nella cartella `restore/`: `pending.json` (ripristino da applicare), poi `finalize.json` (applicato, da
  * finalizzare). Un marker illeggibile, sconosciuto o che non corrisponde al database blocca l'avvio: non si indovina.
  *
- * Il protocollo 1 copre SOLO le revoche già previste (sessioni e dispositivi Bridge) e l'audit. Non sospende collegamenti, riscatti,
- * esecuzioni o consegne: D-93 non è completa. Chi in futuro aggiungerà protezioni dovrà usare un numero di protocollo maggiore.
+ * Il protocollo dice che cosa ha scritto la transazione, non che cosa controlla il codice in esecuzione:
+ * 1 = revoca di sessioni e dispositivi Bridge, con audit; 2 = protocollo 1, più collegamenti Channel Points spenti e sospesi e riscatti
+ * aperti sospesi. Esecuzioni e consegne non sono sospese e nessuno consulta ancora le sospensioni: D-93 non è completa. Chi in futuro
+ * aggiungerà protezioni dovrà usare un numero maggiore; le righe già scritte non si convertono.
  */
-export const RESTORE_PROTOCOL = 1;
+export const RESTORE_PROTOCOL = 2;
 
 export const RESTORE_SAFETY_MIGRATIONS: Migration[] = [
   {
@@ -366,38 +368,43 @@ function durably(db: Database, log: Logger, write: () => void): void {
 /**
  * Applica le protezioni del protocollo corrente in una sola transazione, poi toglie il marker. Va chiamata dopo migrazioni e
  * `keys.open()`, prima di `host.init()`. Se lancia, il server non deve partire: il marker resta e il prossimo avvio ripete tutto.
+ * `hold` registra le sospensioni in `restore_holds` e restituisce solo conteggi: quali tabelle guardi lo sa chi la fornisce.
  */
 export function finalizeRestore(
   db: Database,
   dataDir: string,
   m: RestoreIdentity,
-  deps: { log: Logger; audit: AuditLog; revokeSessions: () => number; revokeBridgeDevices: () => number },
+  deps: { log: Logger; audit: AuditLog; revokeSessions: () => number; revokeBridgeDevices: () => number; hold: (restoreId: string, at: string) => object },
 ): void {
   const { log } = deps;
   if (isFinalized(db, m)) log.info({ restoreId: m.restoreId }, 'Ripristino già finalizzato: resta solo da togliere il marker');
   else {
+    let held: object = {};
     durably(db, log, () =>
       db.transaction(() => {
         const sessionsRevoked = deps.revokeSessions();
         const bridgeDevicesRevoked = deps.revokeBridgeDevices();
-        deps.audit.record({
-          actorType: 'system',
-          action: 'backup.restored',
-          details: { restoreId: m.restoreId, protocol: RESTORE_PROTOCOL, backupCreatedAt: m.backupCreatedAt, preRestoreDir: m.preRestoreDir, sessionsRevoked, bridgeDevicesRevoked },
-        });
+        const at = new Date().toISOString();
+        // Prima delle sospensioni, che vi fanno riferimento; l'audit per ultimo, con i conteggi. Fino al commit nulla di tutto questo esiste.
         db.run('INSERT INTO restore_finalizations (restore_id, protocol, binding, backup_created_at, finalized_at, sessions_revoked, bridge_devices_revoked) VALUES (?, ?, ?, ?, ?, ?, ?)', [
           m.restoreId,
           RESTORE_PROTOCOL,
           m.binding,
           m.backupCreatedAt,
-          new Date().toISOString(),
+          at,
           sessionsRevoked,
           bridgeDevicesRevoked,
         ]);
+        held = deps.hold(m.restoreId, at);
+        deps.audit.record({
+          actorType: 'system',
+          action: 'backup.restored',
+          details: { restoreId: m.restoreId, protocol: RESTORE_PROTOCOL, backupCreatedAt: m.backupCreatedAt, preRestoreDir: m.preRestoreDir, sessionsRevoked, bridgeDevicesRevoked, ...held },
+        });
       }),
     );
     if (!isFinalized(db, m)) throw new RestoreSafetyError('not_confirmed', 'La finalizzazione del ripristino non risulta registrata');
-    log.warn({ restoreId: m.restoreId, protocol: RESTORE_PROTOCOL }, 'Ripristino finalizzato: sessioni e dispositivi Bridge revocati');
+    log.warn({ restoreId: m.restoreId, protocol: RESTORE_PROTOCOL, ...held }, 'Ripristino finalizzato: sessioni e dispositivi Bridge revocati, collegamenti e riscatti Channel Points sospesi');
   }
   // Il marker si toglie per ultimo: finché resta un temporaneo o una cartella non è sincronizzata, o se ci si ferma a metà, il prossimo avvio
   // riprende da qui.
