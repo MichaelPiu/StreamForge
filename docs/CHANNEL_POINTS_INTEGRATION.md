@@ -362,7 +362,9 @@ riga `delivered`, `errorCode` può contenere un codice `remote_…`; su una riga
 ### Sotto-azione `community.channel_reward`
 
 Nessun parametro. Un esito negativo si legge dagli argomenti e non fa fallire il nodo; un errore imprevisto
-lo fa fallire e nulla è stato scritto. Richiede la 0.4.0 anche nei file esportati.
+lo fa fallire e nulla è stato scritto. Richiede la 0.4.0 anche nei file esportati. Quando la esegue il wrapper
+legittimo di un collegamento può anche aggiornare o rileggere il riscatto su Twitch: vedi «Percorso operativo».
+Gli argomenti descrivono sempre e solo l'esito locale.
 
 | `%channelRewardStatus%` | Significato | `%channelRewardError%` |
 |---|---|---|
@@ -413,7 +415,8 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 ### Limiti attuali
 
 - Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, recupero manuale, interfaccia nella
-  dashboard. Il servizio che aggiorna Twitch per conto di Community esiste, ma nulla lo usa.
+  dashboard. Il servizio che aggiorna Twitch è collegato alla sotto-azione, ma agisce solo per un wrapper operativo
+  legittimo: nessun percorso di produzione ne crea o ne accende uno.
 - **Ripristino di un backup: protezione non ancora realizzata.** Il registro può essere più vecchio delle
   consegne già fatte, e code ed eventi sospesi ripartono. Requisiti approvati (D-93), da realizzare **prima** di
   permettere l'attivazione: collegamenti spenti prima che le code ripartano; riscatti sospesi fermi fino a una
@@ -427,8 +430,8 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 
 ## Intenzione remota e riconciliazione (in sviluppo per la 0.4.0)
 
-> Componente interno, **non operativo**: nessuna rotta, sotto-azione, ascoltatore o timer usa il servizio remoto, e
-> nessun collegamento si può attivare. Provato solo con un server Twitch simulato.
+> **Collegato ma inerte.** Lo usa solo la sotto-azione `community.channel_reward` eseguita dal wrapper legittimo di un
+> collegamento attivo; nessun collegamento si può attivare. Nessuna rotta, ascoltatore o timer. Provato solo con un server Twitch simulato.
 
 ### Ciclo dell'intenzione
 
@@ -463,15 +466,14 @@ Uno stato finale già presente nella notifica autentica del riscatto si registra
 3. L'aggiornamento avviene fuori da ogni transazione.
 4. Una seconda transazione, breve, salva l'esito partendo dallo stato registrato in quel momento.
 
-Un'intenzione letta dal database **non autorizza nulla**. La sotto-azione `community.channel_reward` salva l'intenzione
-ma scarta l'autorizzazione: il collegamento al percorso operativo è dello Step 4.6.2c.2d.
+Un'intenzione letta dal database **non autorizza nulla**. Chi può usare l'autorizzazione è descritto in «Percorso operativo».
 
 ### Controlli prima dell'invio
 
 Si ripetono all'inizio, dopo la verifica della gestibilità e subito prima di **ogni** richiesta: intenzione ancora aperta,
 nessuno stato finale, esito locale confermato dall'inventario, configurazione fissata e attuale, controllo D-86. La
-ricompensa deve risultare gestibile (R5). Il controllo D-86 esiste ma **non è ancora collegato** (vedi «Conflitti prima
-dell'invio»): se manca, non sa rispondere o trova un conflitto, non si invia. Una richiesta già partita non si può richiamare.
+ricompensa deve risultare gestibile (R5). Se il controllo D-86 (vedi «Conflitti prima dell'invio») non sa rispondere o trova
+un conflitto, non si invia. Una richiesta già partita non si può richiamare.
 
 ### Esiti (S2, S3)
 
@@ -489,7 +491,7 @@ Nessun esito fa ripartire un aggiornamento. L'unico secondo invio è quello inte
 ### Riconciliazione
 
 Rilegge un riscatto con l'intenzione aperta, anche dopo un riavvio. **Legge soltanto** (R6): non ottiene mai
-un'autorizzazione all'invio. Nessun ciclo automatico la avvia.
+un'autorizzazione all'invio. Nessun ciclo automatico la avvia: succede solo se il wrapper legittimo rielabora il riscatto (E8).
 
 | Letto | Effetto |
 |---|---|
@@ -525,13 +527,96 @@ In nessun caso si ripete la consegna, si ricrea l'intenzione o parte un nuovo ag
 - Un'intenzione rimasta aperta senza invio attende un operatore: il recupero amministrativo è dello Step 4.6.3.
 - Uno stato opposto o contraddittorio si segnala, non si corregge: nessuna revoca di oggetti, nessun rifiuto riaperto.
 - Lo schema conserva un solo stato remoto: di una contraddizione resta il primo, l'altro è solo nell'audit.
-- Prima di attivare i collegamenti servono l'integrazione operativa del controllo D-86 (Step 4.6.2c.2d.3) e la protezione
-  dopo un ripristino (**D-93**). Ripristinare il database non riporta indietro Twitch: un'intenzione ripristinata non va
-  considerata valida.
+- Prima di attivare i collegamenti serve la protezione dopo un ripristino (**D-93**). Ripristinare il database non riporta
+  indietro Twitch: un'intenzione ripristinata non va considerata valida.
+
+## Percorso operativo: consegna, primo invio e rilettura (in sviluppo per la 0.4.0)
+
+> Step 4.6.2c.2d.3, decisioni E7 ed E8. Il codice è collegato, ma **nessun collegamento si può attivare** e il wrapper generato resta
+> provvisorio. Provato con motore, inventario, connettore e SQLite reali, un server Twitch simulato e collegamenti accesi solo nel database di prova.
+
+### Che cosa fa la sotto-azione
+
+1. Ricava la provenienza dal riferimento riservato dell'esecuzione, mai dagli argomenti.
+2. Consegna o rifiuta, e salva l'eventuale intenzione, in una sola transazione. Gli argomenti di esito si scrivono qui e non cambiano più.
+3. Se **questa** elaborazione ha creato l'intenzione, controlla di essere il wrapper legittimo e prova il primo e unico invio (E7).
+4. Se invece trova una consegna o un rifiuto già registrati, con l'intenzione aperta, il wrapper legittimo rilegge il riscatto una volta (E8).
+
+Il nodo attende la fine dell'operazione su Twitch, quindi l'esecuzione dura di più. Un errore remoto non fa fallire il nodo, non cambia gli
+argomenti e non tocca l'inventario: si trova nel registro (`remote_status`, `errorCode`) e nell'audit.
+
+### Il wrapper legittimo (E7)
+
+Tutte le condizioni devono valere insieme:
+
+- l'azione che il motore **sta eseguendo** è quella indicata da `link.actionId`, come azione principale dell'esecuzione;
+- la sua definizione in memoria **e** quella salvata adesso hanno la forma prevista: azione normale, un tentativo, si ferma al primo errore,
+  nessuna scelta casuale, nessun ramo parallelo, non parte con la coda in pausa, un solo nodo `community.channel_reward` acceso, senza
+  parametri né figli;
+- l'azione salvata è accesa e ha un solo trigger, acceso, sui punti canale di Twitch e su quella ricompensa, senza altri filtri;
+- il collegamento è all'inventario, acceso, non archiviato e riguarda lo stesso canale e la stessa ricompensa del riscatto autentico;
+- i moduli Community e Twitch sono attivi, e l'esecuzione non è stata annullata o fermata.
+
+Nome, gruppo, coda, priorità, cooldown, disposizione e durata massima si possono cambiare. Il wrapper accodato da un'altra azione vale come
+gli altri: conta l'azione eseguita. Se invece un'altra azione lo chiama **in linea** («Esegui azione» con attesa), l'esecuzione appartiene a quella
+e non può aggiornare Twitch.
+
+Il contenuto generato oggi (un nodo che fallisce) non ha questa forma. Lo Step 4.6.2d, che creerà il wrapper operativo e il suo
+fallimento voluto con `temporary`, dovrà aggiornare insieme la forma generata e quella riconosciuta.
+
+### Consegna da un'altra automazione
+
+Un'azione dell'utente con la stessa sotto-azione, avviata da un riscatto autentico, **consegna come prima** (D-81): stesso servizio, stessa
+chiave, una sola consegna. Non può però aggiornare Twitch. Se arriva prima del wrapper crea lei l'intenzione e la sua autorizzazione va persa:
+non passa al wrapper, non si ricrea, e il wrapper può soltanto rileggere. Il riscatto resta quindi in sospeso su Twitch, con l'intenzione aperta,
+finché qualcuno non lo conclude. L'ordine tra due azioni avviate dallo stesso riscatto non è garantito: **chi vuole l'aggiornamento
+automatico non deve usare `community.channel_reward` in altre azioni sulla stessa ricompensa.**
+
+### Vita dell'autorizzazione
+
+Nasce a transazione confermata, vive solo in memoria nell'elaborazione che ha creato l'intenzione e si consuma al primo uso, qualunque cosa
+accada dopo. Non sopravvive alla fine del nodo, a un riavvio, a un nuovo tentativo o a Riesegui. Un riscatto rimasto `received` è diverso:
+non ha ancora un'intenzione, quindi chi lo conclude crea la prima.
+
+### Controlli ripetuti
+
+Identità del wrapper, collegamento, moduli ed esecuzione si ricontrollano, senza memoria, all'inizio, prima di avviare l'aggiornamento e subito
+prima di **ogni** richiesta, compresa la seconda dopo un 401. D-86 si ripete negli stessi punti e usa l'evento autentico di **quella** esecuzione:
+due riscatti elaborati insieme non condividono nulla. Se un controllo fallisce l'aggiornamento non parte e l'intenzione resta aperta.
+
+| Cambia durante l'attesa | Effetto |
+|---|---|
+| collegamento spento o archiviato, opzione automatica spenta, wrapper o trigger modificati, nuovo conflitto D-86 | nessun nuovo invio |
+| modulo Community o Twitch disattivato, anche prima del riavvio che segue | nessun nuovo invio |
+| account scollegato o sostituito, nuova sessione dello stesso account | nessun nuovo invio: le operazioni restano legate alla sessione iniziale |
+
+Una richiesta già partita non si annulla: se la risposta arriva, si registra. D-86 ferma gli aggiornamenti, non le riletture; D-93 dovrà fermare entrambi.
+
+### Rilettura (E8)
+
+Una sola lettura esatta per elaborazione, solo dal wrapper legittimo e solo con un'intenzione aperta; mai un aggiornamento, nemmeno se Twitch
+risponde `UNFULFILLED`. Con uno spettatore bloccato dopo la consegna l'esito resta nascosto e non si legge. Due esecuzioni dello stesso riscatto
+possono convivere: una aggiorna, l'altra al più legge.
+
+### Tempo scaduto, annullamento e arresto
+
+- Prima dell'invio: nessuna richiesta di modifica. La consegna resta. L'audit riporta `withheld`, il motivo preciso è nel log.
+- Dopo l'invio: la risposta certa si registra anche se l'esecuzione è scaduta o annullata; non ne seguono altre richieste di modifica. Se la
+  risposta è un 404 può seguire la sola lettura prevista.
+- Arresto del server: da quel momento nessun nuovo invio. Una risposta arrivata entro i 5 secondi concessi alle automazioni si registra; oltre,
+  l'intenzione resta aperta e l'esecuzione risulta interrotta.
+- Al riavvio nulla si rilegge e nulla si invia da solo.
+- **Limite.** Le automazioni ripartono prima del connettore Twitch. Un riscatto ancora in coda, o elaborato subito dopo il riavvio, si consegna ma può
+  trovare Twitch non pronto: l'autorizzazione si consuma e l'intenzione resta aperta. È un esito prudente, da decidere prima dell'attivazione.
+
+### Prima di attivare i collegamenti
+
+Servono ancora: validazione integrata (Step 4.6.2c.2e), protezione dopo un ripristino (**D-93**), correzione della sveglia dei nuovi tentativi
+(obbligatoria prima dei tentativi Channel Points), wrapper operativi e attivazione (Step 4.6.2d), recupero amministrativo delle intenzioni aperte (Step 4.6.3).
 
 ## Conflitti prima dell'invio: controllo D-86 (in sviluppo per la 0.4.0)
 
-> Componente interno, **non operativo**: esiste e si può passare al servizio remoto, ma nessun percorso lo fa ancora.
+> Collegato al percorso operativo (Step 4.6.2c.2d.3), inerte finché nessun collegamento si può attivare.
 
 Subito prima di un aggiornamento chiede: tra ciò che si può analizzare adesso, qualcun altro può aggiornare questo riscatto?
 
@@ -554,8 +639,8 @@ va ripetuto prima di ogni invio. Restituisce fino a 20 motivi (codice, azione, e
 | E4 | avvii diretti: stesso riscatto conflitto, ogni altro caso `unknown` | realizzato |
 | E5 | esecuzione in corso con definizione non verificabile: `unknown` | realizzato, con la prova di E10 |
 | E6 | si seguono le azioni disattivate che il motore può eseguire o riattivare | realizzato |
-| E7 | solo il wrapper coerente del collegamento può usare l'autorizzazione | approvato, Step 4.6.2c.2d.3 |
-| E8 | una sola lettura nel rielaborare un'intenzione aperta, mai un nuovo invio | approvato, Step 4.6.2c.2d.3 |
+| E7 | solo il wrapper coerente del collegamento può usare l'autorizzazione | realizzato, vedi «Percorso operativo» |
+| E8 | una sola lettura nel rielaborare un'intenzione aperta, mai un nuovo invio | realizzato, vedi «Percorso operativo» |
 | E9 | un solo metodo di lettura circoscritto nell'archivio delle automazioni | realizzato; esteso per E10 al solo ordine delle modifiche, in memoria |
 | E10 | la stabilità di una definizione si prova con l'ordine delle modifiche, mai con date e orologi | realizzato |
 
@@ -708,6 +793,7 @@ le due esecuzioni possono procedere insieme.
 
 **Ripresa di un'esecuzione ritardata.** Se la scadenza di un nuovo tentativo cade nell'istante tra la ricerca in coda e il calcolo della prossima
 sveglia, la sveglia non viene impostata: l'esecuzione resta in coda, senza perdersi, fino alla successiva attività del motore.
+Va corretto **prima** di introdurre i nuovi tentativi dei Channel Points.
 
 **«Annullata» nella Dashboard** può comparire anche se l'esecuzione era già conclusa: la pagina non guarda l'esito restituito dall'API.
 
@@ -970,11 +1056,11 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 - **Nessuna garanzia di una sola richiesta**: nuovi tentativi e Riesegui possono ripetere l'aggiornamento dello
   stesso riscatto. Dopo un timeout l'esito su Twitch resta ignoto e non viene registrato.
 - Questa sotto-azione non registra le richieste incerte: l'intenzione persistente riguarda solo i collegamenti di
-  Community, e il servizio che la usa non è ancora operativo.
+  Community.
 - L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti. Nella configurazione dei collegamenti non
-  vede le azioni senza trigger né le esecuzioni vive; il controllo prima dell'invio le vede, ma non è ancora collegato.
+  vede le azioni senza trigger né le esecuzioni vive; il controllo prima dell'invio le vede.
 - Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** conserva
-  le richieste incerte dei collegamenti (non operativo); **D-93** fermerà le esecuzioni ripristinate e non esiste ancora.
+  le richieste incerte dei collegamenti (inerte finché non si possono attivare); **D-93** fermerà le esecuzioni ripristinate e non esiste ancora.
 - **CP9 non è la protezione dopo un ripristino (D-93).** Un'esecuzione ripristinata da un backup ha una
   provenienza autentica: può ripetere l'aggiornamento del proprio riscatto. CP9 garantisce *quale* riscatto e
   *quale* account, non *se* sia ancora opportuno aggiornarlo.
@@ -1070,6 +1156,8 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   intenzione remota, riconciliazione, guasti e arresti: `p4-channel-rewards-remote.test.ts`. I guasti SQL sono simulati; la
   riapertura del database è reale; quattro arresti sono un processo terminato con SIGKILL, che al posto del connettore usa
   un trasporto ridotto verso il server simulato;
+  percorso operativo della sotto-azione (E7, E8), attese, concorrenza e arresto: `p4-channel-rewards-operational.test.ts`, con chiusura
+  e riapertura ordinate del server e nessun processo terminato con SIGKILL;
   identità, evento e idempotenza del debugger e delle esecuzioni: `p4-debugger-identity.test.ts`;
   simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`, nella Dashboard `run-replay.test.ts`;
   rami paralleli, annullamento anche dopo un riavvio, code, debugger e arresto: `automation-parallel-lifecycle.test.ts` (trasporti simulati);

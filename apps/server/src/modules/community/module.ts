@@ -23,7 +23,10 @@ import {
   type QuestDef,
   type ShopGrant,
   type ShopItem,
+  type ActionDef,
+  type ChannelRewardLink,
   type SubActionNode,
+  type TriggerDef,
 } from '@streamforge/shared';
 import type { FastifyRequest } from 'fastify';
 import type { AppModule } from '../../core/modules.ts';
@@ -32,14 +35,18 @@ import { HttpError } from '../../api/http.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
 import { ulid } from '../../core/ids.ts';
 import type { TwitchConnector } from '../../integrations/twitch/connector.ts';
+import type { TwitchRedemptions } from '../../integrations/twitch/redemptions.ts';
 import type { AutomationModule } from '../automation/module.ts';
 import { ACTOR_ADMIN, ACTOR_UNVERIFIED, subActionKey, type RunCtx } from '../automation/engine.ts';
+import type { EventProvenance } from '../automation/provenance.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
 import { registerChannelRewardRoutes } from './channel-rewards-api.ts';
-import { ChannelRewardDelivery } from './channel-rewards-delivery.ts';
-import { ChannelRewardsStore } from './channel-rewards-store.ts';
-import { ChannelRewardsService, type TwitchReward } from './channel-rewards.ts';
+import { ChannelRewardDelivery, redemptionRef, type DeliveryOutcome, type FirstSend } from './channel-rewards-delivery.ts';
+import { ChannelRewardExclusivity } from './channel-rewards-exclusivity.ts';
+import { ChannelRewardRemote } from './channel-rewards-remote.ts';
+import { ChannelRewardsStore, type RewardRedemptionKey } from './channel-rewards-store.ts';
+import { ChannelRewardsService, buildWrapper, type TwitchReward } from './channel-rewards.ts';
 import { InventoryExpirySweeper } from './inventory-expiry.ts';
 import { InventoryService, adminContext, automationContext, viewerContext, normalizeUser, type GrantResult, type HeldItem, type RevokeResult, type UseProvenance, type UseResult } from './inventory-service.ts';
 import { InventoryStore, InventoryStoreError } from './inventory-store.ts';
@@ -65,6 +72,23 @@ export interface CommunityModule extends AppModule {
 }
 
 export const COMMUNITY_SUBSCRIBER = 'community';
+
+/** Ciò che determina il comportamento di un wrapper. Nome, gruppo, coda, priorità, disposizione e durata massima si possono cambiare. */
+const wrapperBehaviour = (a: ActionDef) =>
+  JSON.stringify([a.id, a.enabled, a.kind === 'macro', a.random, a.concurrent, a.alwaysRun, a.maxAttempts, a.onError, a.subActions.map((n) => [n.type, n.enabled, Object.keys(n.params).length, n.children?.length ?? 0, n.elseChildren?.length ?? 0])]);
+const triggerBehaviour = (t: Omit<TriggerDef, 'id'>) => JSON.stringify([t.actionId, t.type, t.enabled, Object.entries(t.criteria).sort(([x], [y]) => (x < y ? -1 : 1))]);
+
+/**
+ * Il wrapper legittimo e operativo di un collegamento (E7): la struttura generata da `buildWrapper`, accesa, con la sola consegna come
+ * contenuto e un solo trigger, sulla sua ricompensa. Conta che cosa fa, non come si chiama. Nessun percorso di produzione lo crea ancora:
+ * quello generato oggi è spento e contiene solo un errore, quindi qui non è mai coerente. Va aggiornato insieme allo Step 4.6.2d.
+ */
+function isLinkWrapper(link: ChannelRewardLink, a: ActionDef, triggers?: TriggerDef[]): boolean {
+  const w = buildWrapper(link);
+  const node: SubActionNode = { id: 'channel-reward', type: 'community.channel_reward', enabled: true, params: {} };
+  if (wrapperBehaviour(a) !== wrapperBehaviour({ ...w.action, enabled: true, subActions: [node] })) return false;
+  return !triggers || (triggers.length === 1 && triggerBehaviour(triggers[0]!) === triggerBehaviour({ ...w.trigger, enabled: true }));
+}
 
 /** Prefisso degli argomenti di `community.get_inventory`: nessuna cifra finale (`inventory1` + `1` non si confonde con `inventory11`). */
 const INVENTORY_PREFIX = /^[A-Za-z](?:[A-Za-z0-9_]{0,30}[A-Za-z_])?$/;
@@ -308,6 +332,67 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     blocked: ports.blocked,
     report: (reason, key) => ctx.log.warn({ reason, ...key }, reason === 'configuration_error' ? 'Channel Points: configurazione non valida per l’inventario, riscatto in attesa e nessuna consegna' : 'Channel Points: riscatto e inventario non coerenti, nessuna consegna e nessuna correzione automatica'),
   });
+  // Aggiornamento su Twitch (Step 4.6.2c.2d.3). Il controllo D-86 non ha stato: ogni elaborazione ne usa uno legato al proprio evento.
+  const channelRewardExclusivity = new ChannelRewardExclusivity(deps.automation.store, { event: (id) => ctx.bus.getEvent(id) });
+  let stopped = false;
+
+  /**
+   * Perché questa esecuzione non può (più) agire su Twitch per il riscatto; `null` se può. Sincrono e senza memoria: rilegge tutto, e si
+   * ripete prima di ogni invio, perché durante un'attesa possono cambiare wrapper, collegamento, modulo ed esecuzione.
+   */
+  const remoteDenied = (c: RunCtx, key: RewardRedemptionKey, rewardId: string): string | null => {
+    try {
+      if (c.signal.aborted) return 'run_aborted';
+      if (stopped || !ctx.modules.isEnabled('community') || !ctx.modules.isEnabled('twitch')) return 'module_disabled';
+      const row = channelRewardsStore.redemption(key);
+      const link = row && channelRewardsStore.link(row.linkId);
+      if (!row || !link) return 'link_missing';
+      // `c.action` è la definizione che il motore sta eseguendo. Un wrapper chiamato in linea da un'altra azione appartiene all'esecuzione di quella.
+      if (c.simulate || c.depth !== 0 || c.action.id !== link.actionId) return 'foreign_action';
+      if (link.archivedAt !== null || !link.enabled || link.activeSince === null) return 'link_unavailable';
+      if (link.kind !== 'inventory' || link.platform !== key.platform || link.broadcasterId !== key.broadcasterId || link.rewardId !== rewardId || row.rewardId !== rewardId) return 'link_mismatch';
+      const saved = deps.automation.store.action(link.actionId);
+      // Accensione a parte, contano sia ciò che è in esecuzione sia ciò che è salvato adesso: un'azione già in coda parte anche da spenta.
+      return saved && isLinkWrapper(link, { ...c.action, enabled: true }) && isLinkWrapper(link, saved, deps.automation.store.triggers(link.actionId)) ? null : 'wrapper_altered';
+    } catch {
+      return 'check_failed';
+    }
+  };
+
+  /**
+   * Dopo la consegna locale, già conclusa: il primo e unico invio, se questa elaborazione ha creato l'intenzione (E7), oppure una sola
+   * lettura di un'intenzione rimasta aperta (E8). L'esito resta nel registro e nell'audit: non cambia mai quello locale né il nodo.
+   */
+  const channelRewardRemote = async (c: RunCtx, prov: EventProvenance, outcome: DeliveryOutcome, firstSend: FirstSend | null): Promise<void> => {
+    if (prov.status !== 'event' || !prov.redemption || prov.redemption.broadcasterId === null) return;
+    const { rewardId, redemptionId, broadcasterId } = prov.redemption;
+    const key: RewardRedemptionKey = { platform: 'twitch', broadcasterId, redemptionId };
+    const eventId = prov.event.id;
+    try {
+      if (!firstSend && ((outcome.status !== 'already_delivered' && outcome.status !== 'rejected') || !channelRewardsStore.redemption(key)?.remotePending)) return;
+      let denied = remoteDenied(c, key, rewardId);
+      if (!denied) {
+        const allowed = () => (denied = remoteDenied(c, key, rewardId)) === null;
+        const remote = new ChannelRewardRemote(channelRewardsStore, channelRewardDelivery, {
+          now: ports.now,
+          exclusivity: channelRewardExclusivity.check(eventId),
+          redemptions: (id) => {
+            const ops = (ctx.integrations.get('twitch') as TwitchConnector | null)?.redemptions(id);
+            if (!ops) return null;
+            const update: TwitchRedemptions['update'] = async (reward, redemption, status, beforeSend) =>
+              allowed() ? ops.update(reward, redemption, status, () => allowed() && beforeSend()) : { outcome: 'not_sent', certainty: 'not_sent', reason: 'withheld' };
+            return { manageability: (reward) => ops.manageability(reward), read: (reward, redemption) => ops.read(reward, redemption), update };
+          },
+          warn: (what, e) => ctx.log.warn({ err: e, what, ...key }, 'Channel Points: esito dell’aggiornamento su Twitch non registrato'),
+        });
+        await (firstSend ? remote.firstSend(firstSend) : remote.reconcile(key));
+      }
+      // Senza invio l'intenzione resta aperta e l'autorizzazione è persa: non passa a un'altra esecuzione.
+      if (denied) ctx.log.info({ reason: denied, runId: c.runId, actionId: c.action.id, target: redemptionRef(key) }, 'Channel Points: nessuna modifica su Twitch da questa esecuzione');
+    } catch (e) {
+      ctx.log.warn({ err: e, ...key }, 'Channel Points: aggiornamento su Twitch interrotto da un errore, consegna locale invariata');
+    }
+  };
   const OWNER = 'community';
 
   const who = (req: FastifyRequest) => req.session!.user.username;
@@ -586,17 +671,22 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       });
       // Riscatto autentico → oggetto del collegamento (Step 4.6.2b). Nessun parametro e nessuna chiave di nodo: identità e idempotenza
       // sono quelle canoniche del riscatto. Come le altre sotto-azioni dell'inventario, un esito negativo si legge dagli argomenti e
-      // non fa fallire il nodo; un errore imprevisto sì, e in quel caso nulla è stato scritto.
-      auto.register('community.channel_reward', (c) => {
+      // non fa fallire il nodo; un errore imprevisto sì, e in quel caso nulla è stato scritto. Gli argomenti sono definitivi prima di ogni
+      // attesa: ciò che accade su Twitch riguarda solo il wrapper del collegamento (E7, E8) e non li tocca.
+      auto.register('community.channel_reward', async (c) => {
         c.args.set('channelRewardStatus', '');
         c.args.set('channelRewardError', '');
         c.args.set('channelRewardItem', '');
         c.args.set('channelRewardQuantity', 0);
-        const r = channelRewardDelivery.fromProvenance(auto.provenance(c));
+        const prov = auto.provenance(c);
+        const { outcome: r, firstSend } = channelRewardDelivery.deliver(prov);
         c.args.set('channelRewardStatus', r.status);
-        if ('error' in r) return void c.args.set('channelRewardError', r.error);
-        c.args.set('channelRewardItem', r.itemName);
-        c.args.set('channelRewardQuantity', r.quantity);
+        if ('error' in r) c.args.set('channelRewardError', r.error);
+        else {
+          c.args.set('channelRewardItem', r.itemName);
+          c.args.set('channelRewardQuantity', r.quantity);
+        }
+        await channelRewardRemote(c, prov, r, firstSend);
       });
       auto.register('community.use_item', (c, p, node) => {
         c.args.set('useOk', false);
@@ -1055,6 +1145,8 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       void inventorySweeper.start();
     },
     async stop() {
+      // Prima di ogni attesa: da qui nessun nuovo invio a Twitch. Una risposta in arrivo si registra finché il database è aperto.
+      stopped = true;
       await inventorySweeper.stop();
       ctx.scheduler.cancelOwner(OWNER);
       if (ports.ledger.xp) ports.ledger.xp = null;
