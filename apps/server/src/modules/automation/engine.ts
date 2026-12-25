@@ -1,7 +1,7 @@
 import { SUBACTION_CATALOG, TRIGGER_CATALOG, subActionEffect, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
-import { EXECUTION_MODE_ARG, type AutomationStore } from './store.ts';
+import { CANCEL_ARG, EXECUTION_MODE_ARG, type AutomationStore } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
@@ -60,7 +60,7 @@ export interface RunCtx {
   /** Debug: chiamata prima di ogni nodo (punti di interruzione, passo-passo). */
   beforeNode?: (ctx: RunCtx, node: SubActionNode) => Promise<void>;
   /** Tempo trascorso in pausa nel debugger (condiviso): non conta nei tempi della traccia. */
-  clock: { paused: number };
+  clock: PauseClock;
   /** Blocchi "Prova" aperti: dentro un blocco gli errori risalgono al blocco anche con onError=continue. */
   tryDepth: number;
   /**
@@ -179,12 +179,13 @@ function runArgs(values: Record<string, unknown>, chain: number, root: string): 
   return args;
 }
 
-/** Toglie lo stato di un'esecuzione (chiave e decisioni) dagli argomenti di un'esecuzione nuova. */
+/** Toglie lo stato di un'esecuzione (chiave, decisioni, richiesta di annullamento) dagli argomenti di un'esecuzione nuova. */
 function withoutRunState(args: Record<string, unknown>): Record<string, unknown> {
-  if (!(RUN_KEY_ARG in args) && !(DECISIONS_ARG in args)) return args;
+  if (!(RUN_KEY_ARG in args) && !(DECISIONS_ARG in args) && !(CANCEL_ARG in args)) return args;
   const out = { ...args };
   delete out[RUN_KEY_ARG];
   delete out[DECISIONS_ARG];
+  delete out[CANCEL_ARG];
   return out;
 }
 
@@ -353,6 +354,21 @@ export function subActionKey(ctx: RunCtx, node: SubActionNode): string {
 export type SubActionHandler = (ctx: RunCtx, params: Record<string, unknown>, node: SubActionNode) => Promise<Flow> | Flow;
 
 export class BreakSignal extends Error {}
+
+/** Arresto cooperativo di un ramo perché un altro ramo dello stesso blocco parallelo è terminato: non è un annullamento dell'utente né un timeout. */
+export class BranchStopped extends Error {
+  constructor() {
+    super('Ramo interrotto: un altro ramo parallelo è terminato');
+  }
+}
+
+/** Tempo passato in pausa nel debugger. Le pause di rami paralleli si sovrappongono: conta la loro unione, non la somma. */
+interface PauseClock {
+  paused: number;
+  active: number;
+  since: number;
+}
+const pausedMs = (c: PauseClock, now: number): number => c.paused + (c.active > 0 ? now - c.since : 0);
 
 /** Richiesta di rieseguire rifiutata dal motore: nulla è stato avviato. */
 export class RunReplayError extends Error {
@@ -551,6 +567,10 @@ export class AutomationEngine {
   private readonly rejectLog = new Map<string, { at: number; since: number }>();
   private readonly tempGlobals = new Map<string, unknown>();
   private readonly controllers = new Map<string, AbortController>();
+  /** Esecuzioni in corso di cui l'utente ha chiesto l'annullamento, qualunque sia poi l'esito: nessun nuovo tentativo automatico. */
+  private readonly cancelRequested = new Set<string>();
+  /** Sessioni del debugger in corso: non si ripetono mai, quindi l'annullamento non va registrato nella riga. */
+  private readonly debugRuns = new Set<string>();
   /** Identità (valore persistito) delle esecuzioni in corso: gli eventi che producono la portano ai trigger derivati. */
   private readonly actors = new Map<string, string>();
   /**
@@ -978,6 +998,11 @@ export class AutomationEngine {
     this.running = true;
     for (const r of this.store.recoverInterrupted()) {
       if (this.holdIfSimulated(r, true)) continue;
+      // Annullata dall'utente prima che il server si fermasse: nessun nuovo tentativo (P14). La prova resta nella riga.
+      if (r.args.includes(CANCEL_ARG) && (JSON.parse(r.args) as Record<string, unknown>)[CANCEL_ARG] === true) {
+        this.store.holdRun(r.id, 'Interrotta dal riavvio del server e non ripresa: annullamento già richiesto dall’utente');
+        continue;
+      }
       const a = this.store.action(r.action_id);
       // Un'azione interrotta a metà viene ripetuta solo se prevede nuovi tentativi (azioni idempotenti).
       // Le sessioni del debugger non si ripetono mai da sole.
@@ -1120,15 +1145,22 @@ export class AutomationEngine {
     }
   }
 
+  /**
+   * Annullamento chiesto dall'utente. Prima si registra nella riga, poi si ferma il lavoro, infine si conferma: `true` vale anche dopo un
+   * riavvio (P14). Se la registrazione non riesce lancia e l'esecuzione prosegue come prima. La riga si chiude solo a lavoro finito.
+   */
   cancel(runId: string): boolean {
     const c = this.controllers.get(runId);
     if (c) {
+      // Le sessioni del debugger si annullano così anche all'arresto del server: non è una richiesta dell'utente da ricordare.
+      if (!this.debugRuns.has(runId) && !this.store.requestCancel(runId)) return false;
+      this.cancelRequested.add(runId);
       c.abort(new Error('Annullata dall’utente'));
       return true;
     }
     const r = this.store.run(runId, false);
     if (r?.status === 'queued') {
-      this.store.finishRun(runId, 'cancelled', { steps: 0, log: [] });
+      this.store.cancelQueued(runId);
       return true;
     }
     return false;
@@ -1151,6 +1183,7 @@ export class AutomationEngine {
     const rawArgs = debug ? stripReserved(initialArgs) : initialArgs;
     const ctl = new AbortController();
     this.controllers.set(runId, ctl);
+    if (debug) this.debugRuns.add(runId);
     const timeout = debug ? undefined : setTimeout(() => ctl.abort(new Error(`Timeout dopo ${action.timeoutMs} ms`)), Math.max(1000, action.timeoutMs));
     // Catena e radice dalla riga scritta dal motore; un valore non valido vale «inizio catena».
     const rawChain = Number(rawArgs[CHAIN_ARG]);
@@ -1190,6 +1223,7 @@ export class AutomationEngine {
     }
     let status: 'done' | 'failed' | 'cancelled' = 'done';
     let error: string | null = null;
+    let cancelRequested: boolean;
     const origin: StreamForgeOrigin = {
       kind: 'streamforge',
       source: 'action',
@@ -1221,6 +1255,8 @@ export class AutomationEngine {
       clearTimeout(timeout);
       this.controllers.delete(runId);
       this.actors.delete(runId);
+      this.debugRuns.delete(runId);
+      cancelRequested = this.cancelRequested.delete(runId);
     }
     const plainArgs: Record<string, unknown> = {};
     for (const [k, v] of args) if (k !== 'data' || typeof v !== 'object') plainArgs[k] = v;
@@ -1236,12 +1272,17 @@ export class AutomationEngine {
     // La modalità è quella con cui il motore ha eseguito, qualunque cosa abbia scritto un'automazione negli argomenti.
     delete plainArgs[EXECUTION_MODE_ARG];
     if (debug) plainArgs[EXECUTION_MODE_ARG] = ctx.simulate ? 'simulated' : 'real';
+    // La richiesta di annullamento già registrata resta nella riga conclusa; quella scritta da un'automazione no.
+    delete plainArgs[CANCEL_ARG];
+    if (cancelRequested && !debug) plainArgs[CANCEL_ARG] = true;
     this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
-      if (attempt < action.maxAttempts && !debug) {
+      // Un annullamento accettato prima di qui vale anche se l'esito è un altro (un errore proprio del nodo, o un timeout già scattato).
+      if (attempt < action.maxAttempts && !debug && !cancelRequested) {
         const delay = Math.min(action.retryDelayMs * 2 ** (attempt - 1), 300_000);
         const next: Record<string, unknown> = { ...rawArgs, [RUN_KEY_ARG]: ctx.idem.runKey, ...(ctx.idem.eventRef ? { [EVENT_REF_ARG]: ctx.idem.eventRef } : {}) };
+        delete next[CANCEL_ARG];
         // Le decisioni già prese passano al nuovo tentativo; un registro non valido resta com'è.
         if (!brokenDecisions) {
           delete next[DECISIONS_ARG];
@@ -1323,6 +1364,7 @@ export class AutomationEngine {
     delete args[RUN_KEY_ARG];
     delete args[DECISIONS_ARG];
     delete args[EXECUTION_MODE_ARG];
+    delete args[CANCEL_ARG];
     // Un'azione accodata da un'esecuzione di uno spettatore resta sua (nessun passaggio a «amministrativa»).
     args[ACTOR_ARG] = encodeActor(parent.idem.actor);
     // L'evento di avvio è quello fissato dal motore, non `eventId` (che il chiamante può aver riscritto); se non è verificabile, nemmeno qui.
@@ -1354,7 +1396,7 @@ export class AutomationEngine {
       traceIndex: parent?.traceIndex ?? new Map(),
       t0: parent?.t0 ?? Date.now(),
       beforeNode: parent?.beforeNode,
-      clock: parent?.clock ?? { paused: 0 },
+      clock: parent?.clock ?? { paused: 0, active: 0, since: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
       idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null, eventId: null, eventRef: null, chain: 0, chainRoot: `run:${runId}` },
@@ -1379,10 +1421,47 @@ export class AutomationEngine {
       return;
     }
     if (ctx.action.concurrent) {
-      await Promise.all(list.map((n) => this.execNode(ctx, n)));
+      await this.runParallel(ctx, list);
       return;
     }
     await this.execList(ctx, list);
+  }
+
+  /**
+   * Esegue i nodi insieme, un ramo per nodo, e termina solo quando **tutti** i rami avviati sono finiti: finché un ramo può
+   * ancora fare qualcosa l'esecuzione resta in corso (riga, corsia della coda, identità, catena, nuovi tentativi).
+   *
+   * Il primo errore o `logic.break` decide l'esito e ferma gli altri rami in modo cooperativo: nessun nodo nuovo parte, quelli già
+   * avviati si attendono. Il segnale è del solo blocco: chi lo contiene (una macro, «Prova») prosegue secondo le proprie regole.
+   * Se intanto l'intera esecuzione è stata annullata o è scaduta, vale quel motivo; l'errore originale resta nel log e nella traccia.
+   */
+  async runParallel(ctx: RunCtx, nodes: SubActionNode[]): Promise<void> {
+    const block = new AbortController();
+    const fromParent = () => block.abort(ctx.signal.reason);
+    if (ctx.signal.aborted) fromParent();
+    else ctx.signal.addEventListener('abort', fromParent, { once: true });
+    const ends: unknown[] = [];
+    try {
+      await Promise.all(
+        nodes.map(async (n) => {
+          // Un contesto per ramo: segnale del blocco e profondità di «Prova» propri, tutto il resto condiviso.
+          const branch = this.makeCtx(ctx.runId, ctx.action, ctx.args, ctx.depth, block.signal, ctx);
+          branch.tryDepth = ctx.tryDepth;
+          try {
+            await this.execNode(branch, n);
+          } catch (e) {
+            ends.push(e);
+            // Senza effetto se il blocco è già fermo: il primo motivo resta quello.
+            block.abort(new BranchStopped());
+          }
+        }),
+      );
+    } finally {
+      ctx.signal.removeEventListener('abort', fromParent);
+    }
+    if (!ends.length) return;
+    const outer: unknown = ctx.signal.aborted ? ctx.signal.reason : null;
+    throw outer instanceof Error && !(outer instanceof BranchStopped) ? outer : ends[0];
   }
 
   async execList(ctx: RunCtx, nodes: SubActionNode[]): Promise<Flow> {
@@ -1416,15 +1495,19 @@ export class AutomationEngine {
     if (ctx.steps >= MAX_STEPS) throw new Error(`Limite di ${MAX_STEPS} passi superato`);
     ctx.steps++;
     if (ctx.beforeNode) {
-      const p0 = Date.now();
-      await ctx.beforeNode(ctx, node);
-      ctx.clock.paused += Date.now() - p0;
+      const clock = ctx.clock;
+      if (clock.active++ === 0) clock.since = Date.now();
+      try {
+        await ctx.beforeNode(ctx, node);
+      } finally {
+        if (--clock.active === 0) clock.paused += Date.now() - clock.since;
+      }
       // "Ferma" durante una pausa del debugger: il nodo non deve partire.
       if (ctx.signal.aborted) throw ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Esecuzione annullata');
     }
     const h = this.handlers.get(node.type);
     const start = Date.now();
-    const pausedAtStart = ctx.clock.paused;
+    const pausedAtStart = pausedMs(ctx.clock, start);
     // Traccia: una voce per nodo (e profondità), completata all'uscita; le ripetizioni nei cicli si
     // sommano nella stessa voce. I contenitori durano quanto i figli; tempi al netto delle pause del debugger.
     const key = `${ctx.depth}:${node.id}`;
@@ -1453,6 +1536,15 @@ export class AutomationEngine {
         if (entry) setOutcome(entry, 'flow');
         throw e;
       }
+      if (e instanceof BranchStopped) {
+        // Fermato, non fallito: l'errore che conta è quello dell'altro ramo.
+        if (entry) {
+          setOutcome(entry, 'flow');
+          entry.error ??= e.message;
+        }
+        ctx.log.push(`■ ${node.type}: ${e.message}`);
+        throw e;
+      }
       const msg = e instanceof Error ? e.message : String(e);
       if (e instanceof Error && !failedNodeType.has(e)) failedNodeType.set(e, node.type);
       if (entry) {
@@ -1464,7 +1556,8 @@ export class AutomationEngine {
       if (ctx.action.onError === 'continue' && ctx.tryDepth === 0 && !ctx.signal.aborted) return;
       throw e instanceof Error ? e : new Error(msg);
     } finally {
-      if (entry) entry.ms += Date.now() - start - (ctx.clock.paused - pausedAtStart);
+      const end = Date.now();
+      if (entry) entry.ms += end - start - (pausedMs(ctx.clock, end) - pausedAtStart);
     }
   }
 

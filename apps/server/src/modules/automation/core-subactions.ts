@@ -117,7 +117,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
       return pick ? engine.execNode(ctx, pick) : undefined;
     }
     if (p.concurrent === true) {
-      await Promise.all(kids.map((k) => engine.execNode(ctx, k)));
+      await engine.runParallel(ctx, kids);
       return;
     }
     return ctx.exec(kids);
@@ -139,11 +139,15 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
     const b = p.maxMs !== undefined && String(p.maxMs).trim() !== '' ? Math.max(a, ctx.num(p.maxMs, a)) : a;
     const ms = Math.min(a + Math.random() * (b - a), 600_000);
     await new Promise<void>((res, rej) => {
-      const t = setTimeout(res, ms);
-      ctx.signal.addEventListener('abort', () => {
+      const stop = () => {
         clearTimeout(t);
         rej(ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('Annullata'));
-      }, { once: true });
+      };
+      const t = setTimeout(() => {
+        ctx.signal.removeEventListener('abort', stop);
+        res();
+      }, ms);
+      ctx.signal.addEventListener('abort', stop, { once: true });
     });
   });
   r('core.fail', (ctx, p) => {

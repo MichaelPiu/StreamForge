@@ -13,6 +13,10 @@ import type { AutomationEngine, RunCtx } from './engine.ts';
  * chiama `beforeNode`: se il nodo ha un punto di interruzione o si sta procedendo passo-passo,
  * l'esecuzione si ferma finché arriva un comando (continua, passo, ferma).
  *
+ * Rami paralleli: una pausa visibile alla volta, ed è quella su cui agisce il comando; gli altri rami attendono il turno e
+ * poi ricontrollano se devono ancora fermarsi. Un ramo annullato (dall'utente, o perché il suo blocco è terminato) lascia
+ * subito la pausa: il motore non ne avvia il nodo.
+ *
  * Limiti: al massimo MAX_SESSIONS sessioni aperte; una pausa senza comandi per PAUSE_LIMIT_MS
  * ferma la sessione; lo stato finale resta leggibile per KEEP_FINISHED_MS.
  */
@@ -27,6 +31,8 @@ interface Session {
   ctx: RunCtx | null;
   resume: (() => void) | null;
   pauseTimer: { cancel(): void } | null;
+  /** Rami paralleli che aspettano la fine della pausa visibile. */
+  waiting: Set<() => void>;
 }
 
 export class DebugError extends Error {
@@ -78,6 +84,7 @@ export class AutomationDebugger {
       ctx: null,
       resume: null,
       pauseTimer: null,
+      waiting: new Set(),
     };
     this.sessions.set(runId, s);
     void this.engine
@@ -90,15 +97,36 @@ export class AutomationDebugger {
     return this.state(runId);
   }
 
-  private beforeNode(s: Session, ctx: RunCtx, node: SubActionNode): Promise<void> {
-    if (!s.dto.stepping && !s.dto.breakpoints.includes(node.id)) return Promise.resolve();
+  private async beforeNode(s: Session, ctx: RunCtx, node: SubActionNode): Promise<void> {
+    const { signal } = ctx;
+    const mustPause = () => !signal.aborted && (s.dto.stepping || s.dto.breakpoints.includes(node.id));
+    while (s.resume && mustPause()) {
+      await new Promise<void>((resolve) => {
+        const go = () => {
+          signal.removeEventListener('abort', go);
+          s.waiting.delete(go);
+          resolve();
+        };
+        s.waiting.add(go);
+        signal.addEventListener('abort', go, { once: true });
+      });
+    }
+    if (!mustPause()) return;
     s.dto.status = 'paused';
     s.dto.pausedAt = { nodeId: node.id, type: node.type, depth: ctx.depth };
     s.dto.args = snapshot(ctx.args);
     s.dto.trace = [...ctx.trace];
     this.publish(this.copy(s));
-    return new Promise<void>((resolve) => {
-      s.resume = resolve;
+    await new Promise<void>((resolve) => {
+      const aborted = () => {
+        this.wake(s);
+        this.publish(this.copy(s));
+      };
+      s.resume = () => {
+        signal.removeEventListener('abort', aborted);
+        resolve();
+      };
+      signal.addEventListener('abort', aborted, { once: true });
       s.pauseTimer = this.tasks.after('automation-debug', `pause:${s.dto.runId}`, this.pauseLimitMs, () => {
         s.dto.error = 'Pausa troppo lunga: sessione fermata';
         this.engine.cancel(s.dto.runId);
@@ -115,6 +143,7 @@ export class AutomationDebugger {
     if (s.dto.status === 'paused') s.dto.status = 'running';
     s.dto.pausedAt = null;
     r?.();
+    for (const go of [...s.waiting]) go();
   }
 
   /** continue: fino al prossimo punto di interruzione; step: un nodo; stop: annulla l'esecuzione. */

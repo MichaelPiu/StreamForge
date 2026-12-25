@@ -213,6 +213,11 @@ const iso = () => new Date().toISOString();
  * della riga e di nuovo alla conclusione. Vale solo con `source` `debug:`: ogni altra esecuzione avviata ha effetti reali.
  */
 export const EXECUTION_MODE_ARG = '__executionMode';
+/**
+ * Argomento riservato: l'utente ha chiesto di annullare questa esecuzione mentre era in corso (P14). Lo scrive solo il motore e non dice
+ * che sia finita: la riga resta `running` finché c'è lavoro locale. Dopo un riavvio impedisce il nuovo tentativo.
+ */
+export const CANCEL_ARG = '__cancelRequested';
 /** Audit dell'avvio di una sessione del debugger (dalla 0.3.0): il target è l'id dell'esecuzione. */
 const DEBUG_AUDIT: Record<string, 'simulated' | 'real'> = { 'automation.debug_started': 'simulated', 'automation.debug_started_real_effects': 'real' };
 /**
@@ -228,14 +233,15 @@ function ulidTime(id: string): number {
   return t;
 }
 
-/** Argomenti di un'esecuzione per le API: decisioni casuali, identità, evento di avvio e modalità restano interni. */
+/** Argomenti di un'esecuzione per le API: decisioni casuali, identità, evento di avvio, modalità e richiesta di annullamento restano interni. */
 function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
-  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a) && !(EXECUTION_MODE_ARG in a)) return a;
+  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a) && !(EXECUTION_MODE_ARG in a) && !(CANCEL_ARG in a)) return a;
   const out = { ...a };
   delete out.__decisions;
   delete out.__actor;
   delete out.__eventRef;
   delete out[EXECUTION_MODE_ARG];
+  delete out[CANCEL_ARG];
   return out;
 }
 
@@ -347,11 +353,30 @@ function withDefaults(a: ActionDef): ActionDef {
   return a.priority === undefined ? { ...a, priority: DEFAULT_ACTION_PRIORITY } : a;
 }
 
+/** `PRAGMA synchronous`: 0 OFF, 1 NORMAL, 2 FULL, 3 EXTRA. */
+const SYNC_FULL = 2;
+const CANCEL_WARNINGS = {
+  SYNC_FULL: 'non registrato: impossibile impostare synchronous = FULL',
+  WRITE: 'non registrato: scrittura non riuscita',
+  RESTORE_AFTER_WRITE: 'scrittura completata, ma il livello di synchronous non è stato ripristinato: resta FULL',
+  RESTORE_AFTER_FAILURE: 'dopo l’errore precedente, nemmeno il livello di synchronous è stato ripristinato',
+};
+/** Avviso nei log del processo: solo id dell'esecuzione, fase ed errore di SQLite, mai gli argomenti. Non cambia l'esito dell'annullamento. */
+function warnCancel(id: string, step: keyof typeof CANCEL_WARNINGS, e: unknown): void {
+  try {
+    process.emitWarning(`Annullamento di ${id}: ${CANCEL_WARNINGS[step]} (${e instanceof Error ? e.message : String(e)})`, { type: 'StreamForgeWarning', code: `SF_CANCEL_${step}` });
+  } catch {
+    /* la diagnostica non decide nulla */
+  }
+}
+
 export class AutomationStore {
   private readonly db: Database;
   /** Registro dei punti (M4): ogni variazione passa da qui. */
   readonly ledger: PointsLedger;
   private readonly order = new DefinitionOrder();
+  /** Livello di `synchronous` che una scrittura durevole non è riuscita a ripristinare: il FULL attuale è un residuo, non una scelta. */
+  private syncToRestore: number | null = null;
   constructor(db: Database, now: () => number = Date.now) {
     this.db = db;
     this.ledger = new PointsLedger(db, now);
@@ -531,6 +556,54 @@ export class AutomationStore {
    */
   saveDecisions(id: string, json: string): boolean {
     return this.db.run("UPDATE automation_runs SET args = json_set(args, '$.__decisions', json(?)) WHERE id = ? AND status = 'running'", [json, id]).changes === 1;
+  }
+  /**
+   * Registra la richiesta di annullamento nella riga di un'esecuzione in corso, senza toccare altro (`json_set`, come le decisioni).
+   * Al ritorno la richiesta è su disco. `false` se la riga non è più "running"; se la scrittura non riesce lancia, e nulla è registrato.
+   */
+  requestCancel(id: string): boolean {
+    return this.durably(id, () => this.db.run(`UPDATE automation_runs SET args = json_set(args, '$.${CANCEL_ARG}', json('true')) WHERE id = ? AND status = 'running'`, [id]).changes === 1);
+  }
+  /** Annulla un'esecuzione ancora in coda, con la stessa garanzia. */
+  cancelQueued(id: string): void {
+    this.durably(id, () => this.finishRun(id, 'cancelled', { steps: 0, log: [] }));
+  }
+  /**
+   * Scrittura che può essere confermata a chi l'ha chiesta. In una transazione un rollback la toglierebbe: rifiutata. Con il normale
+   * `synchronous = NORMAL` una mancanza di corrente può perdere le ultime scritture confermate: qui si attende il disco.
+   *
+   * L'esito è solo quello della scrittura (P15). Se poi non si riesce a ripristinare il livello di prima, la connessione resta a FULL,
+   * più lenta ma non meno sicura, e ci riprova la scrittura durevole successiva. Un livello già pari o superiore a FULL non si tocca.
+   */
+  private durably<T>(id: string, write: () => T): T {
+    if (this.db.health.depth > 0) throw new Error('Annullamento non registrabile dentro una transazione');
+    let restore: number | null = null;
+    let step: 'SYNC_FULL' | 'WRITE' = 'SYNC_FULL';
+    let out: T;
+    try {
+      const level = this.db.get<{ synchronous: number }>('PRAGMA synchronous')!.synchronous;
+      restore = level < SYNC_FULL ? level : level === SYNC_FULL ? this.syncToRestore : null;
+      this.syncToRestore = restore;
+      if (level < SYNC_FULL) this.db.exec('PRAGMA synchronous = FULL');
+      step = 'WRITE';
+      out = write();
+    } catch (e) {
+      warnCancel(id, step, e);
+      this.restoreSync(id, restore, false);
+      throw e;
+    }
+    this.restoreSync(id, restore, true);
+    return out;
+  }
+  /** Non lancia mai: la scrittura è già riuscita, o ha già il proprio errore. */
+  private restoreSync(id: string, level: number | null, written: boolean): void {
+    if (level === null) return;
+    try {
+      this.db.exec(`PRAGMA synchronous = ${level}`);
+      this.syncToRestore = null;
+    } catch (e) {
+      warnCancel(id, written ? 'RESTORE_AFTER_WRITE' : 'RESTORE_AFTER_FAILURE', e);
+    }
   }
   pendingCount(queueId: string): number {
     return this.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM automation_runs WHERE queue_id = ? AND status = 'queued'", [queueId])?.n ?? 0;

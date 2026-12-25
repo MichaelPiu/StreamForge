@@ -682,8 +682,6 @@ tracciamento non cambia in modo misurabile il salvataggio di un'azione e aggiung
 - Tra il controllo e la richiesta, e mentre la richiesta è in viaggio, può partire un'altra esecuzione o un amministratore può
   avviare un'azione. Il controllo riduce la finestra, non la elimina.
 - Un'esecuzione già conclusa può aver lasciato una richiesta in viaggio verso Twitch (per esempio dopo un tempo scaduto).
-- **Un ramo parallelo può sopravvivere alla propria esecuzione** (vedi «Difetti del motore»): il controllo può rispondere `clear`
-  mentre quel ramo sta per aggiornare il riscatto.
 - Non si vedono il pannello di Twitch, altre applicazioni, altre installazioni di StreamForge, né i moduli che aggiornassero
   riscatti senza passare dalle automazioni.
 - Un trigger o un'azione spenti e non richiamati non contano: se vengono riaccesi, lo vede il controllo successivo.
@@ -697,11 +695,171 @@ Sono precedenti a questo lavoro e vanno decisi a parte.
 stesso: il motore controlla lo stato solo per i trigger e per le chiamate in linea. Riguarda tutte le automazioni. Il controllo ne
 tiene conto; il comportamento del motore resta invariato.
 
-**Rami paralleli.** In un'azione, o in un gruppo, con nodi in parallelo, se un ramo fallisce l'esecuzione si chiude
-subito, ma gli altri rami continuano fino in fondo, anche con «Completa/rimborsa riscatto». La riga risulta conclusa, quindi il
-controllo **non** ne tiene conto: da qui un `clear` sbagliato, riprodotto con il motore reale. Resta coperto il caso in cui
-l'automazione sia ancora raggiungibile da un trigger della ricompensa, perché allora la segnala l'analisi delle definizioni.
-Va risolto prima di attivare i collegamenti.
+**Coda bloccante ricreata.** Eliminando una coda bloccante con un'esecuzione in corso e ricreandola con lo stesso identificativo,
+le due esecuzioni possono procedere insieme.
+
+**«Esci dal ciclo» e «Prossima iterazione» in un gruppo parallelo** sono ignorati: il ciclo continua.
+
+**Annullamento in sequenza.** Se si annulla un'azione mentre un nodo non interrompibile sta per fallire da solo, la riga risulta
+`failed` con l'errore del nodo, non `cancelled`. Il nuovo tentativo automatico, invece, non parte più: né subito (P13) né dopo un riavvio (P14).
+
+**Debugger all'arresto del server.** L'arresto annulla le sessioni ma non attende quelle ferme su un nodo non interrompibile: la riga resta
+`running`, il motore prova a scriverla a database chiuso e al riavvio diventa `interrupted`. Nessun nodo nuovo parte.
+
+**Ripresa di un'esecuzione ritardata.** Se la scadenza di un nuovo tentativo cade nell'istante tra la ricerca in coda e il calcolo della prossima
+sveglia, la sveglia non viene impostata: l'esecuzione resta in coda, senza perdersi, fino alla successiva attività del motore.
+
+**«Annullata» nella Dashboard** può comparire anche se l'esecuzione era già conclusa: la pagina non guarda l'esito restituito dall'API.
+
+Il difetto dei rami paralleli è invece corretto: vedi la sezione seguente.
+
+## Rami paralleli: quando un'esecuzione è davvero finita (in sviluppo per la 0.4.0)
+
+> La validazione e il commit di questa correzione sono **prerequisiti dello Step 4.6.2c.2d.3** (integrazione operativa del
+> controllo D-86), non soltanto dell'attivazione dei collegamenti.
+
+### Il difetto corretto
+
+In un'azione o in un gruppo con nodi in parallelo, l'esecuzione si chiudeva appena **un** ramo terminava prima degli altri, in due casi:
+
+- un ramo **falliva**: riga `failed`;
+- un ramo eseguiva **«Interrompi azione»** (`logic.break`): riga `done`.
+
+Gli altri rami continuavano, anche con «Completa/rimborsa riscatto». La riga era già conclusa, quindi il controllo D-86 poteva
+rispondere `clear`, la coda si liberava, un nuovo tentativo partiva mentre il precedente agiva ancora, e l'arresto non li attendeva. Un
+evento prodotto da un ramo rimasto indietro perdeva l'origine: ripartiva come amministrativo, a inizio catena, fuori dalla protezione dai cicli.
+
+### Regole
+
+| | Regola |
+|---|---|
+| P1 | l'esecuzione si conclude solo quando sono conclusi tutti i suoi rami |
+| P2 | `logic.break` ferma gli altri rami del blocco e li attende; interrompe l'azione, la macro o la figlia che lo contiene |
+| P3 | il primo errore, in ordine di tempo, decide l'esito |
+| P4 | gli errori successivi restano nel log e nella traccia |
+| P5 | nei rami fermati non parte nessun nodo nuovo; quello già avviato si attende |
+| P6 | il segnale di arresto è del solo blocco parallelo: «Prova», macro e rami esterni seguono le proprie regole |
+| P7 | un nodo non interrompibile si attende fino al suo limite, anche oltre il tempo massimo dell'azione |
+| P8 | il posto nella coda si libera solo alla conclusione effettiva |
+| P9 | un nuovo tentativo si crea solo dopo l'ultimo ramo del precedente |
+| P10 | la prova dell'ordine delle modifiche (E10) dura quanto l'esecuzione |
+| P11 | all'arresto del server i rami si fermano e si attendono entro i cinque secondi già previsti |
+| P12 | nel debugger è visibile una pausa alla volta; gli altri rami attendono il turno |
+| P13 | l'arresto di un ramo, l'annullamento dell'utente e il tempo scaduto sono motivi distinti |
+| P14 | l'annullamento dell'utente è registrato su disco prima di essere confermato, e vale anche dopo un riavvio |
+| P15 | decide solo l'esito della registrazione: un errore nel ripristinare la configurazione di SQLite non la invalida |
+
+L'invariante per D-86: un'esecuzione non diventa conclusa mentre un suo ramo può ancora avviare nodi o ha lavoro locale non finito. Il
+controllo, E10 e CP9 non sono stati modificati e non esistono eccezioni per i collegamenti. Per tutta la durata effettiva restano validi
+identità, provenienza, catena, radice, chiavi di idempotenza, contatori e decisioni casuali.
+
+### Arresto cooperativo
+
+Si interrompono davvero «Attendi», le richieste web e Discord. Le richieste a Twitch, YouTube, OBS e Bridge e gli script finiscono
+da soli, entro i loro limiti. Nel log un ramo fermato compare con `■`, un errore con `✗`. «Continua dopo un errore» non ferma nessun ramo.
+
+Se più motivi si sovrappongono prima della conclusione:
+
+| Prima | Poi | Esito | Nuovo tentativo automatico |
+|---|---|---|---|
+| errore o `logic.break` | annullamento dell'utente | `cancelled` | no |
+| errore o `logic.break` | tempo scaduto | `failed`, «Timeout» | secondo la politica dell'azione |
+| tempo scaduto | annullamento dell'utente | `failed`, «Timeout» | no |
+| annullamento dell'utente | errore del nodo in corso | `cancelled` | no |
+| errore | arresto degli altri rami | `failed`, errore originale | secondo la politica dell'azione |
+
+L'errore originale resta sempre nel log. Se dopo l'annullamento tutti i nodi già avviati riescono e non ne restano altri, la riga è `done`,
+come già accade in sequenza.
+
+### Annullamento durevole (P14)
+
+**Il difetto.** L'annullamento era ricordato solo in memoria. Se il server si fermava prima della fine del nodo in corso, la riga restava
+`running`; al riavvio diventava `interrupted` e, se l'azione prevedeva altri tentativi, ne partiva uno nuovo.
+
+| | Arresto ordinario | Fine improvvisa del processo (`SIGKILL`) |
+|---|---|---|
+| in sequenza | difetto preesistente | difetto preesistente |
+| in parallelo | **regressione** di questa correzione, trovata prima del commit: attendendo tutti i rami, la riga resta `running` più a lungo | difetto preesistente |
+
+**L'ordine.** Quando l'utente annulla un'esecuzione in corso, il motore:
+
+1. scrive `__cancelRequested` negli argomenti della riga, senza toccare gli altri, e attende il disco;
+2. ferma il lavoro in modo cooperativo;
+3. conferma;
+4. chiude la riga solo quando il lavoro locale è finito. Fino ad allora l'esecuzione resta `running` e visibile al controllo D-86.
+
+| Il server si ferma | Al riavvio |
+|---|---|
+| prima della registrazione | nessuna conferma è stata data: vale la ripresa ordinaria |
+| dopo la registrazione, anche senza conferma | `interrupted`, nessun nuovo tentativo |
+| dopo la conferma o durante la conclusione | `interrupted`, nessun nuovo tentativo |
+| a riga conclusa | l'esito resta quello registrato |
+
+**La configurazione di SQLite.** Di norma la connessione usa `synchronous = NORMAL`. Per questa sola scrittura, e per l'annullamento di
+un'esecuzione in coda, il motore passa a `synchronous = FULL` e subito dopo ripristina il livello di prima, senza che altro possa inserirsi nel
+mezzo. Se il livello è già `FULL` o `EXTRA` per scelta dell'applicazione, non lo tocca.
+
+**Registrazione e ripristino sono due esiti distinti (P15).** Conta solo il primo:
+
+| `FULL` | Scrittura | Ripristino | Risultato |
+|---|---|---|---|
+| riuscito | riuscita | riuscito | annullamento accettato |
+| fallito | non eseguita | tentato | errore di `FULL` |
+| riuscito | fallita | riuscito | errore della scrittura |
+| riuscito | riuscita | **fallito** | annullamento accettato, con avviso |
+| riuscito | fallita | fallito | errore della scrittura, con un secondo avviso |
+
+Prima di P15 il quarto caso rispondeva con un errore senza fermare l'esecuzione: se poi il nodo in corso falliva, la richiesta già registrata
+andava persa e partiva un nuovo tentativo.
+
+Dopo un ripristino fallito la connessione resta a `FULL`: scritture più lente, garanzie non inferiori. Il motore ricorda il livello da
+ripristinare e ci riprova al successivo annullamento, senza timer né ripetizioni automatiche; un riavvio riparte comunque da `NORMAL`. Il
+ricordo si perde se nel frattempo il livello è cambiato; un `FULL` impostato di nuovo a mano dopo il guasto non sarebbe invece distinguibile,
+ma l'applicazione non lo fa in nessun punto.
+
+**Diagnostica.** Ogni guasto produce un avviso nei log del processo, con l'id dell'esecuzione e l'errore di SQLite, mai gli argomenti:
+`SF_CANCEL_SYNC_FULL`, `SF_CANCEL_WRITE`, `SF_CANCEL_RESTORE_AFTER_WRITE`, `SF_CANCEL_RESTORE_AFTER_FAILURE`. Sono avvisi di Node sullo
+standard error: non compaiono nella pagina Diagnostica. Un guasto della diagnostica non cambia l'esito.
+
+**Se la registrazione non riesce** la richiesta non è accettata: l'API risponde con un errore, l'esecuzione prosegue e si può riprovare.
+Lo stesso vale per una richiesta fatta dentro una transazione aperta, che un rollback toglierebbe, e per le esecuzioni ancora in coda.
+
+**Che cosa non è un annullamento dell'utente.** Il tempo scaduto, l'arresto degli altri rami, l'arresto del server e la fine improvvisa del
+processo non scrivono la chiave: resta la politica dell'azione. Le sessioni del debugger non la scrivono perché non si ripetono mai, e l'arresto
+del server le annulla con lo stesso comando.
+
+**La chiave è del motore.** Non si imposta né si toglie da argomenti, eventi, API, debugger, macro o nodi, e non compare nelle API.
+«Riesegui», i nuovi tentativi e le azioni accodate partono senza. Resta nella riga conclusa, come prova.
+
+**Compatibilità.** Nessuna migrazione. Le righe senza la chiave si riprendono come prima. Un annullamento chiesto con una versione precedente e non
+concluso prima dell'aggiornamento non è riconoscibile: può ancora dare un nuovo tentativo.
+
+### Debugger
+
+Con due rami in pausa la seconda sostituiva la prima, che non riceveva più comandi: la sessione poteva restare aperta fino al riavvio.
+Ora ogni comando agisce sulla pausa visibile; poi tocca al ramo successivo, se deve ancora fermarsi. «Ferma», il limite di pausa e la fine
+del blocco liberano tutte le pause interessate. L'API e la Dashboard non cambiano.
+
+### Differenze dalla 0.3.0
+
+- I rami ancora attivi dopo un errore o un'interruzione **non proseguono più**. Chi vuole che finiscano usa «Continua dopo un errore».
+- Un'esecuzione può restare `running` più a lungo, e con lei una coda bloccante; durata e fine comprendono l'ultimo ramo.
+- «Prova» in un ramo non toglie più «Continua dopo un errore» agli altri.
+- Dopo un annullamento confermato all'utente non parte un nuovo tentativo automatico di quell'esecuzione, in sequenza o in parallelo, nemmeno
+  se il server si riavvia prima della conclusione (P14). «Riesegui» resta possibile.
+- Schema, API, automazioni salvate e azioni in sequenza restano compatibili.
+
+### Limiti
+
+- Fermare un ramo non revoca un effetto già inviato. Dopo un tempo scaduto o un'interruzione, l'esito remoto può essere ignoto: la fine
+  dell'attesa non dice che cosa ha fatto il servizio, e D-86 non può stabilirlo.
+- L'annullamento durevole riguarda i nuovi tentativi, non gli effetti remoti: una richiesta già inviata può compiersi. La garanzia è provata
+  terminando davvero il processo (`SIGKILL`), che non equivale a una mancanza di corrente: lì dipende anche da filesystem e disco, e non è
+  stata provata. I guasti di SQLite della tabella P15 sono simulati, su motore e database veri.
+- Un nodo che non terminasse mai terrebbe occupato il posto in coda, come già in sequenza.
+- Se l'arresto supera i cinque secondi la riga non viene chiusa ad arte: al riavvio diventa `interrupted`. Una richiesta già partita può
+  comunque compiersi. Lo stesso vale per un arresto improvviso.
+- «Riesegui» su un'esecuzione reale resta una richiesta esplicita, possibile anche mentre l'originale è in corso: crea un'esecuzione distinta.
 
 ## Aggiornamento dello stato su Twitch: «Completa/rimborsa riscatto» (in sviluppo per la 0.4.0)
 
@@ -914,6 +1072,7 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   un trasporto ridotto verso il server simulato;
   identità, evento e idempotenza del debugger e delle esecuzioni: `p4-debugger-identity.test.ts`;
   simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`, nella Dashboard `run-replay.test.ts`;
+  rami paralleli, annullamento anche dopo un riavvio, code, debugger e arresto: `automation-parallel-lifecycle.test.ts` (trasporti simulati);
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
   transazioni dello store: `integration-config-store.test.ts`.
 - **Non verificato con un account Twitch reale.**
