@@ -73,12 +73,17 @@ sudo chown 1000:1000 streamforge.db && sudo chmod 600 streamforge.db
 # 2. Avvia l'app con l'immagine precedente
 ```
 
+- **Prima controlla `restore/`:** se contiene `pending.json` o `finalize.json`, fermati e leggi la sezione [F5](#f5-marker-di-ripristino-nella-cartella-restore).
 - **Non tocca le chiavi:** la cartella `keys/` resta com'è, perché la copia pre-migration è cifrata con la stessa master key.
 - **Nulla viene cancellato:** il database sostituito resta in `backups/rollback-<ora>/`.
 
 ## C. Un ripristino di backup ha dato un risultato sbagliato
 
-Il database e le chiavi in uso prima del ripristino sono in `data/backups/pre-restore-<data>/`. Per tornare indietro:
+Il database e le chiavi in uso prima del ripristino sono in `data/backups/pre-restore-<data>/`.
+
+**Dalla 0.4.0, prima controlla `data/restore/`:** se contiene `pending.json` o `finalize.json` il ripristino non è concluso e questa procedura non va usata (sezione [F5](#f5-marker-di-ripristino-nella-cartella-restore)).
+
+Per tornare indietro:
 
 ```bash
 # App ferma. Dalla cartella data/:
@@ -176,14 +181,14 @@ I passi di «Prima di ogni aggiornamento», tutti e quattro: backup `.sfbak`, re
 
 > La 0.4.0 **non è pubblicata**: la sezione prepara la pubblicazione (D-74). «0.3.0 vera» indica il codice del tag `v0.3.0` eseguito in locale su un database temporaneo, **non** l'immagine Docker né un'installazione su Umbrel: su quelle il rollback non è stato provato.
 
-**Regola:** servono l'immagine 0.3.0 **e** i dati di prima dell'aggiornamento. Cambiare solo l'immagine non basta: la 0.4.0 aggiunge cinque migrazioni e la 0.3.0 si rifiuta di avviarsi, anche con Community spento.
+**Regola:** servono l'immagine 0.3.0 **e** i dati di prima dell'aggiornamento. Cambiare solo l'immagine non basta: la 0.4.0 aggiunge sette migrazioni e la 0.3.0 si rifiuta di avviarsi, anche con Community spento.
 
 ### F1. Prima dell'aggiornamento
 Come in E1: scarica un `.sfbak`, verifica di avere la recovery key e copia `keys/`.
 
 ### F2. Dopo l'aggiornamento, per tornare indietro
 1. Esporta ciò che vuoi conservare. Le automazioni che usano l'inventario richiedono la 0.4.0 e non si possono importare nella 0.3.0.
-2. Ferma l'app e rimetti l'immagine 0.3.0 con il suo digest (sezione A).
+2. Ferma l'app. Se `data/restore/` contiene `pending.json` o `finalize.json`, **non proseguire** (F5). Altrimenti rimetti l'immagine 0.3.0 con il suo digest (sezione A).
 3. Rimetti la copia `backups/pre-migration-<data>.db` creata dall'aggiornamento (sezione B, strada manuale), oppure ripristina il `.sfbak` di F1.
 4. Avvia e controlla come in E2, punto 6; la versione mostrata deve essere `0.3.0`.
 
@@ -202,7 +207,27 @@ Tutto ciò che è stato fatto dopo l'aggiornamento, compresi catalogo, inventari
 ### F4. Vietato
 Non cancellare righe da `schema_migrations` per far partire la 0.3.0: addebiterebbe i premi «oggetti» senza consegnarli e, salvandoli, ne perderebbe la configurazione.
 
+### F5. Marker di ripristino nella cartella `restore/`
+
+Dalla 0.4.0 un ripristino si conclude in due tempi: `pending.json` indica un backup da applicare, `finalize.json` un backup applicato a cui mancano
+le revoche di sessioni e dispositivi Bridge, oppure solo la rimozione del file. Con l'app ferma, controlla la cartella **prima di ogni downgrade**.
+
+- **Le versioni precedenti non riconoscono `finalize.json`:** lo ignorano, senza avvisare e senza applicare le revoche mancanti.
+- **Se una versione precedente si avvia, il ripristino non è per questo concluso.** Di norma la 0.3.0 rifiuta un database della 0.4.0 (D-74, invariata).
+  Un backup della 0.3.0 appena ripristinato e non ancora migrato, però, ha uno schema che la 0.3.0 accetta: partirebbe con le vecchie sessioni e i
+  vecchi dispositivi ancora validi.
+- **Se c'è un marker, rimanda il downgrade:** riavvia la stessa versione che ha preparato il ripristino e lascia che lo concluda. Prosegui solo quando
+  l'app è partita e i due file non ci sono più.
+- **Rimettere a mano un altro database** (sezioni B e C) con un marker presente può bloccare l'avvio: il marker appartiene a un altro ripristino.
+- **Un marker danneggiato o incoerente blocca l'avvio di proposito.** Non è un guasto da aggirare.
+- **Non eliminare, svuotare o modificare i marker.** Il server partirebbe senza le protezioni.
+- **Non esiste ancora una procedura amministrativa validata** per un marker danneggiato o che non corrisponde. In quel caso tieni l'app ferma e conserva
+  l'intera cartella `data/`.
+
+Questi punti derivano dal codice e dai test della 0.4.0 in sviluppo. L'avvio della 0.3.0 con un `finalize.json` presente non è stato provato.
+
 ## Cosa NON fare
 
 - Non cancellare `data/keys/`: senza master key, e senza recovery key, i segreti cifrati non sono recuperabili.
+- Non eliminare i file nella cartella `data/restore/` per far partire l'app: vedi [F5](#f5-marker-di-ripristino-nella-cartella-restore).
 - Non copiare un database di un'altra installazione senza le sue chiavi: usa il ripristino da `.sfbak`.

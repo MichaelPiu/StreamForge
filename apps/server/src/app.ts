@@ -11,6 +11,7 @@ import { type Logger, LogRing, createLogger } from './core/logger.ts';
 import { ModuleHost } from './core/modules.ts';
 import { KEY_MIGRATIONS, KeyManager } from './core/security/keys.ts';
 import { applyPendingRestore } from './core/backup.ts';
+import { RESTORE_SAFETY_MIGRATIONS, finalizeRestore, restoreToFinalize, verifyRestoredDatabase } from './core/restore-safety.ts';
 import { createHttp, type App } from './api/http.ts';
 import { AdminHub } from './api/admin-hub.ts';
 import type { AppContext } from './app-context.ts';
@@ -61,8 +62,11 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
 
   mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
   // Un ripristino preparato si applica qui, prima di aprire il database.
-  const restore = applyPendingRestore(config.dataDir, log);
+  applyPendingRestore(config.dataDir, log);
+  // Letto dal disco, non dal risultato qui sopra: il ripristino può essere stato applicato da un avvio precedente, poi interrotto.
+  const toFinalize = restoreToFinalize(config.dataDir);
   const db = new Database(join(config.dataDir, 'streamforge.db'));
+  if (toFinalize) verifyRestoredDatabase(db, toFinalize);
   const keys = new KeyManager({ dataDir: config.dataDir, db, log });
   let restartReason: (r: string) => void = () => {};
   const restartRequested = new Promise<string>((resolve) => (restartReason = resolve));
@@ -125,7 +129,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   // Schema di tutti i moduli, anche di quelli disattivati: il database resta coerente e i dati di
   // un modulo spento tornano disponibili quando lo si riattiva.
   const optionalMigrations = [...EFFECTS_MIGRATIONS, ...EXTAPI_MIGRATIONS, ...MODERATION_MIGRATIONS, ...COMMUNITY_MIGRATIONS, ...SOUNDBOARD_MIGRATIONS, ...CREATOR_MIGRATIONS];
-  const allMigrations = () => [...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...MODULE_REGISTRY_MIGRATIONS, ...host.migrations(), ...optionalMigrations];
+  const allMigrations = () => [...EVENT_BUS_MIGRATIONS, ...AUDIT_MIGRATIONS, ...KEY_MIGRATIONS, ...MODULE_REGISTRY_MIGRATIONS, ...RESTORE_SAFETY_MIGRATIONS, ...host.migrations(), ...optionalMigrations];
   host.add(securityModule(ctx, { knownMigrations: () => new Set(allMigrations().map((m) => m.id)) }));
 
   const result = await migrate(db, allMigrations(), join(config.dataDir, 'backups'));
@@ -197,12 +201,16 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
 
   // Dopo le migrazioni (key_state) e dopo che i moduli hanno registrato i propri campi cifrati.
   keys.open();
-  if (restore.restored) {
-    const revoked = auth.revokeAllSessions();
-    // Revoca anche i dispositivi Desktop Bridge presenti nel backup: impedisce che un ripristino
-    // riattivi dispositivi revocati dopo la creazione del backup.
-    const bridgeDevicesRevoked = db.run('UPDATE bridge_devices SET revoked_at = ? WHERE revoked_at IS NULL', [new Date().toISOString()]).changes;
-    audit.record({ actorType: 'system', action: 'backup.restored', details: { backupCreatedAt: restore.backupCreatedAt, preRestoreDir: restore.preRestoreDir, sessionsRevoked: revoked, bridgeDevicesRevoked } });
+  // Le protezioni dopo un ripristino vanno confermate prima di avviare qualunque modulo: se falliscono, il server non parte.
+  if (toFinalize) {
+    finalizeRestore(db, config.dataDir, toFinalize, {
+      log,
+      audit,
+      revokeSessions: () => auth.revokeAllSessions(),
+      // Revoca anche i dispositivi Desktop Bridge presenti nel backup: impedisce che un ripristino
+      // riattivi dispositivi revocati dopo la creazione del backup.
+      revokeBridgeDevices: () => db.run('UPDATE bridge_devices SET revoked_at = ? WHERE revoked_at IS NULL', [new Date().toISOString()]).changes,
+    });
   }
 
   await host.init();

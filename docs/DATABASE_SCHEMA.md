@@ -11,10 +11,11 @@
 | `core/0001_event_log` | `events` (dedup `UNIQUE(platform,type,source_id)`), `event_deliveries` (stato per sottoscrittore: `pending/processing/done/dead`, tentativi, prossimo tentativo, ultimo errore) | `apps/server/src/core/events/bus.ts` |
 | `core/0002_audit_log` | `audit_log` | `apps/server/src/core/audit.ts` |
 | `core/0003_key_state` (Sprint 1b) | `key_state` (riga unica): identificativo della master key, stato della recovery key (`none/pending/confirmed`), date di creazione, conferma, rotazione, ultimo backup. **Nessuna chiave**, nemmeno cifrata | `apps/server/src/core/security/keys.ts` |
+| `core/0011_restore_safety` (in sviluppo per la 0.4.0) | `restore_finalizations` (una riga per ripristino finalizzato), `restore_holds` (sospensioni dopo un ripristino; predisposta, **nessun codice la usa ancora**). Dettagli al §12 | `apps/server/src/core/restore-safety.ts` |
 | `auth/0001_users_sessions` | `users`, `sessions` (hash del token, CSRF, scadenze per inattività e assoluta) | `apps/server/src/modules/auth/service.ts` |
 | `overlays/0001_overlays` | `overlays`, `overlay_tokens` (hash + copia cifrata, ADR-026; dallo Sprint 1b la copia cifrata di un token revocato è svuotata), `overlay_messages` (seq `AUTOINCREMENT`, ack, base del resume) | `apps/server/src/modules/overlays/service.ts` |
 
-File fuori dal database, nella cartella dati: `keys/master.key` e `keys/recovery.json` (ADR-028), `backups/pre-migration-*.db` (copia prima di ogni migrazione), `backups/pre-restore-*/` (dati sostituiti da un ripristino), `restore/` (ripristino preparato, applicato al riavvio).
+File fuori dal database, nella cartella dati: `keys/master.key` e `keys/recovery.json` (ADR-028), `backups/pre-migration-*.db` (copia prima di ogni migrazione), `backups/pre-restore-*/` (dati sostituiti da un ripristino), `restore/` (ripristino preparato, applicato al riavvio: `pending.json`, poi `finalize.json` fino alla finalizzazione).
 
 Differenze rispetto allo schema di riferimento qui sotto: nello Sprint 1 `events` non ha ancora le FK verso `viewers` e `stream_sessions` (arriveranno con le integrazioni), le date di scheduling sono millisecondi `INTEGER`, e `event_deliveries` sostituisce la tabella generica `jobs` per la consegna degli eventi. Le altre tabelle (automazioni, alert, chat, plugin, variabili) sono ancora **solo progetto**.
 
@@ -490,3 +491,32 @@ CREATE TABLE plugin_storage (
 - La chiave di cifratura **non** è inclusa di default: il backup è utilizzabile su una nuova installazione solo fornendo la *recovery key* mostrata alla prima configurazione (vedi `SECURITY_PLAN.md`), oppure scegliendo esplicitamente "includi chiave" con una password di esportazione.
 - Restore: validazione del manifest, backup del DB corrente, sostituzione, applicazione delle migrazioni mancanti, riavvio dei moduli.
 - Un restore da versione più nuova verso più vecchia viene rifiutato.
+
+### Finalizzazione di un ripristino (`core/0011_restore_safety`)
+
+Protocollo, ordine e limiti: [CHANNEL_POINTS_INTEGRATION.md](CHANNEL_POINTS_INTEGRATION.md#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040). Migrazione solo additiva; le date sono testo ISO 8601 UTC, come nelle altre tabelle del Core. Per il downgrade vale D-74.
+
+**`restore_finalizations`** — scritta nella stessa transazione delle protezioni applicate.
+
+| Colonna | Contenuto |
+|---|---|
+| `restore_id` | chiave primaria: UUID casuale dell'operazione di ripristino |
+| `protocol` | quali protezioni sono state applicate. `1` = revoca di sessioni e dispositivi Bridge, con audit, **e nient'altro** |
+| `binding` | impronta che lega marker e database |
+| `backup_created_at`, `finalized_at` | data del backup e della finalizzazione |
+| `sessions_revoked`, `bridge_devices_revoked` | conteggi |
+
+Un ripristino sostituisce il database: restano le registrazioni contenute nel backup più quella nuova.
+
+**`restore_holds`** — una riga per elemento sospeso. Attiva finché `released_at` è vuoto.
+
+| Colonna | Contenuto |
+|---|---|
+| `id` | chiave primaria |
+| `restore_id` | ripristino d'origine (FK) |
+| `kind`, `ref` | `link`, `redemption`, `run` o `delivery`, e identificativo dell'elemento; unici per ripristino |
+| `reason` | motivo, al massimo 60 caratteri |
+| `previous` | JSON, al massimo 1000 caratteri: solo i valori precedenti indispensabili. Mai segreti né argomenti di automazioni |
+| `held_at`, `released_at`, `released_by` | sospensione e rilascio; data e autore del rilascio vanno insieme |
+
+Indice parziale `restore_holds_active(kind, ref)` sulle sospensioni attive.

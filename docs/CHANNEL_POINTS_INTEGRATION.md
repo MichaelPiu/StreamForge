@@ -422,7 +422,7 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
   permettere l'attivazione: collegamenti spenti prima che le code ripartano; riscatti sospesi fermi fino a una
   riconciliazione amministrativa, senza affidarsi solo ad `active_since`; registro conservato; nessuna revoca e
   nessuna chiamata a Twitch automatiche; riattivazione esplicita con un nuovo `active_since`. L'assenza di una
-  riga non prova nulla sullo stato in Twitch. Il protocollo tecnico è da definire e verificare.
+  riga non prova nulla sullo stato in Twitch. Esiste solo la base: [finalizzazione durevole](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040).
 - **Sostituzione manuale di `streamforge.db`: StreamForge non può accorgersene** e nessuna protezione automatica
   scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
   `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
@@ -671,7 +671,7 @@ notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
 | arresto ordinario | verificato in `p4-channel-rewards-operational.test.ts` |
 | `SIGKILL` del processo | verificato qui |
 | mancanza di corrente | **non verificata**: dipende anche da sistema operativo, filesystem e disco |
-| ripristino di un backup | **non protetto**: è D-93, non realizzata. Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
+| ripristino di un backup | **non protetto**: D-93 non è completa (oggi solo revoche di sessioni e Bridge). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
 
 **Audit.** Registro, operazione d'inventario e intenzione sono lo stato operativo e si salvano nella stessa transazione. La voce di audit è solo una traccia
 e si scrive **dopo** il COMMIT: un arresto in quell'istante può lasciarla mancante per sempre. Il recupero non la legge: senza quella voce non ripartono
@@ -1139,10 +1139,166 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 - L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti. Nella configurazione dei collegamenti non
   vede le azioni senza trigger né le esecuzioni vive; il controllo prima dell'invio le vede.
 - Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** conserva
-  le richieste incerte dei collegamenti (inerte finché non si possono attivare); **D-93** fermerà le esecuzioni ripristinate e non esiste ancora.
+  le richieste incerte dei collegamenti (inerte finché non si possono attivare); **D-93** fermerà le esecuzioni ripristinate, ma quella parte non esiste ancora.
 - **CP9 non è la protezione dopo un ripristino (D-93).** Un'esecuzione ripristinata da un backup ha una
   provenienza autentica: può ripetere l'aggiornamento del proprio riscatto. CP9 garantisce *quale* riscatto e
   *quale* account, non *se* sia ancora opportuno aggiornarlo.
+
+## Ripristino di un backup: finalizzazione durevole (in sviluppo per la 0.4.0)
+
+> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1) garantisce che, dopo un ripristino, le revoche già previste (sessioni e
+> dispositivi Bridge) e l'audit avvengano sempre, prima che parta qualunque modulo. **Non** sospende collegamenti, riscatti, esecuzioni
+> o consegne: dopo un ripristino code ed eventi vecchi ripartono ancora. I collegamenti restano non attivabili.
+
+### Il difetto corretto
+
+`pending.json` veniva tolto prima delle revoche, e l'avvio successivo non sapeva più del ripristino. Un arresto o un errore in quell'intervallo
+lasciava valide per sempre le vecchie sessioni e i dispositivi Bridge del backup, senza audit. Inoltre le revoche e l'audit erano tre scritture separate.
+
+### Marker
+
+Nella cartella `restore/` dei dati. Dall'inizio dell'applicazione alla finalizzazione confermata ne esiste sempre almeno uno.
+
+| File | Significato | Contenuto |
+|---|---|---|
+| `pending.json` | ripristino preparato, da applicare | come prima, più identità; può contenere la master key d'origine |
+| `finalize.json` | ripristino applicato, da finalizzare | `v`, `restoreId`, `stagedAt`, `backupCreatedAt`, `preRestoreDir`, `migrations`, `binding`; **nessuna chiave** |
+
+- `restoreId` è casuale (UUID), non deriva dall'orologio: due ripristini dello stesso backup sono operazioni diverse.
+- `binding` è uno SHA-256 che lega l'identità al database: migrazioni del backup con checksum e data, id della master key, numero e ultimo id
+  dell'audit. Non cambia con le migrazioni applicate dopo. È un'impronta di **metadati, non un'identità
+  univoca del database**. Verificato: due copie con dati applicativi diversi, o con una voce di audit riscritta, ma con gli stessi metadati risultano
+  uguali. Distingue invece una voce di audit in più o in meno, un'altra master key e una migrazione diversa. Due backup scaricati in momenti diversi
+  dalla stessa installazione risultano diversi, perché ogni download aggiunge una voce di audit. Uno scambio non rilevato richiede di sostituire i
+  file a mano; anche allora la finalizzazione revoca sessioni e Bridge del database presente. L'integrità del contenuto è verificata alla preparazione.
+- Un `pending.json` preparato da una versione precedente non ha identità: al primo avvio la riceve e la salva prima di toccare qualunque altro file.
+
+### Ordine
+
+1. Lettura e controllo dei marker; verifica che il database preparato sia quello di `pending.json`. Nessun file è ancora cambiato.
+2. Vecchi file in `backups/pre-restore-*`, database installato, chiavi.
+3. Sincronizzazione delle cartelle, scrittura di `finalize.json` (temporaneo, fsync, rename, fsync della cartella).
+4. Rimozione di `pending.json` e fsync della cartella.
+5. Apertura del database, verifica che corrisponda al marker, migrazioni, `keys.open()`.
+6. **Finalizzazione**, pulizia dei temporanei, sincronizzazione di `restore/` e `keys/`, infine rimozione di `finalize.json`.
+7. Solo ora `host.init()`, connettori, motore Automation, bus e integrazioni.
+
+Non dipende dal modulo Community, da Twitch né dallo stato di blocco delle chiavi. Senza marker l'avvio è quello di sempre.
+
+### Finalizzazione
+
+Una sola transazione con `synchronous = FULL`: revoca delle sessioni, revoca dei dispositivi Bridge, audit `backup.restored`, riga in
+`restore_finalizations`. Il marker si toglie solo dopo aver riletto quella riga.
+
+- **Idempotenza.** Un `restoreId` già registrato non ripete revoche né audit: resta da togliere il marker. Si guarda la registrazione, mai l'audit.
+- **Protocollo.** `protocol = 1` significa «sole revoche di sessioni e Bridge, con audit». Non attesta altro. Gli step successivi useranno un numero
+  maggiore, così una finalizzazione limitata resta distinguibile da una completa. Con un marker residuo la riga vale solo se il suo `protocol` è
+  **esattamente** quello della versione in uso: altrimenti l'avvio è bloccato, senza convertire o riscrivere la riga, senza nuove revoche né audit e
+  con il marker conservato.
+- **Errore prima o durante il commit:** tutto annullato, marker conservato, avvio bloccato; il prossimo avvio ripete da capo.
+- **Errore dopo il commit:** la finalizzazione vale. Se il livello di SQLite non torna a `NORMAL` si resta a `FULL`; se il marker non si toglie si
+  parte con un avviso e ci riprova il prossimo avvio. Finché quel marker esiste non si può preparare un altro ripristino.
+  Il riavvio non tocca sessioni e dispositivi creati dopo la finalizzazione. Se la registrazione manca, o ha un'altra impronta, l'avvio è bloccato.
+
+### Marker non validi
+
+Avvio bloccato con `RestoreSafetyError`, senza modificare i file e senza citarne il contenuto, se un marker è vuoto, danneggiato, illeggibile, di
+versione sconosciuta o con campi mancanti o in più (`finalize.json`); se i due marker sono di operazioni diverse; se il database manca o non è
+quello del marker. Nessun identificativo viene inventato.
+
+**Non esiste ancora una procedura di recupero dei marker**: ne servirà una esplicita e validata. Nel frattempo non eliminare i file in `restore/`:
+senza marker il server partirebbe con le protezioni non applicate. Vale anche per il ritorno manuale ai dati di `backups/pre-restore-*`: con un
+`finalize.json` ancora presente il database vecchio non corrisponde e l'avvio resta bloccato.
+
+### Durabilità
+
+- Prima della finalizzazione un errore vero di scrittura o sincronizzazione (I/O, spazio, permessi) blocca l'avvio **anche se si presenta una volta
+  sola**: ogni file e ogni cartella toccati (`restore/`, cartella dei dati, `keys/`, `backups/`, `backups/pre-restore-*`) passano solo dal controllo
+  severo, senza una sincronizzazione precedente che ignori l'errore. I marker restano e l'avvio seguente riprende. Gli errori di disco sono stati simulati.
+- Dopo un errore su una rinomina già avvenuta, il nuovo tentativo sincronizza di nuovo la cartella ma non ripete la rinomina: che un filesystem renda
+  persistente al secondo tentativo ciò che ha rifiutato al primo dipende dal filesystem.
+- La preparazione usa la stessa scrittura severa: se fallisce, la richiesta è rifiutata e i file preparati vengono tolti.
+- Se il filesystem non prevede la sincronizzazione delle cartelle (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`; su Windows anche `EPERM`, `EISDIR`,
+  `EACCES`) si prosegue con un avviso: lì, dopo una mancanza di corrente, la presenza del marker non è garantita.
+  Vale solo per la sincronizzazione: una cartella che non si apre è un errore (tranne che su Windows, dove non è prevista già l'apertura).
+- `fsyncDir` di `keys.ts` non è cambiata: chi la usa altrove continua a ignorare gli errori.
+- `SIGKILL` è verificato; la **mancanza di corrente non lo è**, su nessun filesystem.
+
+### Sostituire un ripristino preparato
+
+Prepararne un altro prima del riavvio **sostituisce** quello preparato e non ancora applicato. Il vecchio marker si toglie prima di installare il nuovo
+database, così non possono mai trovarsi insieme. La sostituzione **non è atomica** rispetto alla preparazione precedente:
+
+- se la nuova preparazione fallisce, o il processo si ferma, dopo aver tolto il vecchio marker, può non restare **nessun** ripristino preparato;
+- il database attivo non cambia: il server continua, o riparte, con i dati in uso;
+- l'operatore deve preparare di nuovo il backup desiderato. L'errore restituito non dice che anche la preparazione precedente è decaduta.
+
+Un ripristino **già applicato**, con `finalize.json` ancora presente, non può essere sostituito: la richiesta è rifiutata.
+
+### File temporanei
+
+Un arresto può lasciare temporanei con la master key o i dati del backup (permessi `0600`). Si eliminano solo i nomi esatti qui sotto, senza leggerli,
+in due momenti diversi:
+
+- **Temporanei dei marker, anche prima della finalizzazione** (eccezione approvata): `pending.json.tmp-<pid>` e `finalize.json.tmp-<pid>` in `restore/`.
+  Sono scritture interrotte che il recupero non legge mai, e quello di `pending.json` può contenere la master key: si tolgono mentre il ripristino
+  viene applicato, senza aspettare. Se ne resta uno, ci riprova la pulizia finale.
+- **Tutti gli altri, solo a finalizzazione confermata** e prima di togliere `finalize.json`: `pending.db.tmp`, `pending.db.tmp-wal`, `pending.db.tmp-shm` e
+  `pending.db.tmp.tmp-<pid>` in `restore/`; `master.key.tmp-<pid>` e `recovery.json.tmp-<pid>` in `keys/`.
+
+**La pulizia finale è conclusa solo quando `restore/` e `keys/` sono sincronizzate**, anche se non c'era nulla da eliminare. Un avvio precedente può
+aver tolto un file senza riuscire a sincronizzare la cartella: che il file non ci sia più non dice se l'eliminazione sia su disco. Per questo ogni avvio
+con il marker ripete le due sincronizzazioni, e il marker si toglie solo dopo.
+
+Restano, con un avviso che riporta solo il nome: collegamenti simbolici, cartelle e file di un processo ancora attivo. Tutti gli altri file non
+vengono toccati, compresi `upload.sfbak` (il file cifrato caricato dall'utente) e i file di rotazione delle chiavi.
+
+**Se la pulizia non riesce** (eliminazione o sincronizzazione fallita, cartella che non si apre, processo attivo) la finalizzazione resta valida: il server parte con un avviso,
+`finalize.json` resta e il prossimo avvio riprova senza ripetere revoche né audit; sessioni e Bridge creati nel frattempo restano validi. Lo stesso dopo un arresto a metà pulizia. Intanto non si può preparare un
+altro ripristino. I collegamenti e le cartelle non fanno ritentare: non sono riconoscibili come nostri.
+
+Limiti: è una normale eliminazione, non una cancellazione sicura dal supporto. Il PID è un indizio: se è stato riassegnato a un altro processo, il file resta
+e si riprova. Senza un ripristino da finalizzare non si pulisce nulla.
+
+### Verificato
+
+`restore-safety.test.ts` (103 test), con StreamForge intero in un processo figlio e dati temporanei:
+
+- 17 punti di arresto con `SIGKILL` reale, da prima dell'applicazione a dopo la rimozione del marker finale, più arresti in sequenza e riavvii ripetuti;
+- marker vuoti, danneggiati, alterati, incompatibili, database scambiato o mancante: file invariati e nessun modulo avviato;
+- riga di finalizzazione con protocollo successivo, sconosciuto o non numerico: bloccato, nulla cambia; con quello corrente, una sessione e un dispositivo
+  Bridge creati dopo la finalizzazione restano validi;
+- errore di sincronizzazione isolato e persistente in ognuna delle cinque cartelle, cartella che non si apre, errore dopo il commit;
+- `SIGKILL` reale durante la scrittura di `master.key` e `recovery.json`, durante la pulizia e durante la sostituzione di un ripristino già preparato.
+  Gli altri temporanei (compresi quelli di `pending.db.tmp`) sono provati con file sintetici, che non equivalgono a un arresto reale;
+- pulizia finale, in ordine e per entrambe le cartelle: con e senza temporanei, errore isolato dopo un'eliminazione, errore che persiste a ogni riavvio,
+  cartella che non si apre, `SIGKILL` reale tra eliminazione e sincronizzazione. Gli errori di sincronizzazione sono simulati;
+- gli arresti in sequenza sullo stesso ripristino e sulla stessa cartella sono divisi in cinque test da eseguire in ordine: due arresti ciascuno nei primi
+  tre, poi il primo avvio completo e due riavvii. Punti, database e controlli sono gli stessi del test unico precedente, che superava i 20 secondi;
+- errori di disco simulati; errori SQL e `COMMIT` rifiutato veri, prodotti da trigger e vincoli nel database di prova;
+- backup con lo schema della 0.3.0, `pending.json` del formato precedente, migrazione fallita, stesso backup ripristinato due volte, Community
+  acceso e spento, nessun Twitch raggiungibile.
+
+Risultato: 103 test superati, il più lungo in circa 13 secondi con il Mac carico (media tra 15 e 55). Ogni test avvia più processi, quindi la durata dipende dal carico: con il Mac molto carico
+(media 100) una esecuzione ha superato i 20 secondi in 44 test, senza altri tipi di errore; a codice invariato e carico minore sono passati tutti.
+
+In più, una volta e fuori dalla suite: backup creato dal codice server della 0.3.0, preparato sia da quella versione sia dalla nuova. Non provato su UmbrelOS reale.
+
+### Limiti
+
+- La sostituzione manuale di `streamforge.db` senza marker resta invisibile.
+- Se, con `finalize.json` ancora presente, si avvia un'immagine precedente, quella versione lo ignora e parte senza revoche (sempre che accetti lo schema: D-74).
+- **Chiavi API esterne: problema separato, non risolto.** Un ripristino riporta la tabella `api_keys` del backup, quindi una chiave revocata o eliminata
+  dopo il backup torna valida. Rilevato leggendo il codice, da valutare prima della release 0.4.0. Qui nessuna chiave viene revocata.
+
+- Se dopo una mancanza di corrente `pending.json` ricompare a finalizzazione avvenuta, l'avvio si blocca: le revoche restano valide, ma manca la procedura
+  di recupero.
+
+### Mancano, per completare D-93
+
+Sospensione di collegamenti e riscatti (.3.2), di esecuzioni e consegne (.3.3), controlli in CP9, E7 ed E8 e su Riesegui e Riprova (.3.4), validazione
+integrata (.3.5), recupero amministrativo e riattivazione (4.6.3). La politica per i riscatti assenti dal backup è **provvisoria**: il solo limite
+temporale non basta e serve una decisione prima dell'attivazione. `restore_holds` esiste ma nessun codice la usa.
 
 ## Collegamento Twitch: sessioni, rinnovi e disconnessione (in sviluppo per la 0.4.0)
 
@@ -1242,5 +1398,6 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   simulazioni, Riesegui ed effetti reali: `p4-execution-mode.test.ts`, nella Dashboard `run-replay.test.ts`;
   rami paralleli, annullamento anche dopo un riavvio, code, debugger e arresto: `automation-parallel-lifecycle.test.ts` (trasporti simulati);
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
-  transazioni dello store: `integration-config-store.test.ts`.
+  transazioni dello store: `integration-config-store.test.ts`;
+  finalizzazione di un ripristino, con SIGKILL: `restore-safety.test.ts`.
 - **Non verificato con un account Twitch reale.**

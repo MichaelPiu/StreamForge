@@ -11,12 +11,10 @@ import {
   RecoveryKeyError,
   backupKeyFromMaster,
   GCM,
-  fsyncDir,
   masterKeyId,
   unwrapMasterKey,
-  writeFileAtomic,
-  writeMasterKeyFile,
 } from './security/keys.ts';
+import { type RestoreIdentity, RestoreSafetyError, clearMarkerTemporaries, identifyRestore, isIdentity, readFinalizeMarker, readMarker, sameRestore, syncDir, verifyRestoreFile, writeDurably, writeFinalizeMarker } from './restore-safety.ts';
 
 /**
  * Backup cifrato dell'intera installazione (database), ripristinabile su un altro server
@@ -184,7 +182,8 @@ export function describeBackup(buf: Buffer, keys: KeyManager, knownMigrations: S
   };
 }
 
-interface PendingRestore {
+/** `restoreId`, `migrations` e `binding` mancano nei file preparati da una versione precedente: si aggiungono al primo avvio. */
+interface PendingRestore extends Partial<RestoreIdentity> {
   v: 1;
   stagedAt: string;
   backupCreatedAt: string;
@@ -198,6 +197,31 @@ interface PendingRestore {
 
 const restoreDir = (dataDir: string) => join(dataDir, 'restore');
 
+/** `pending.json` verificato campo per campo; null se non c'è. Gli errori non ne citano mai il contenuto (può avere la master key). */
+function readPending(dataDir: string): PendingRestore | null {
+  const p = readMarker(join(restoreDir(dataDir), 'pending.json'), 'pending_invalid') as PendingRestore | undefined;
+  if (!p) return null;
+  const invalid = new RestoreSafetyError('pending_invalid', 'Il file restore/pending.json non è valido');
+  const r = p.recovery;
+  if (p.v !== 1 || !isStr(p.stagedAt) || !isStr(p.backupCreatedAt) || !isStr(p.masterKeyId) || !isStr(p.preRestoreDir) || !/^backups[\\/]pre-restore-[\w-]+$/.test(p.preRestoreDir)) throw invalid;
+  if (r !== null && (typeof r !== 'object' || ![r.recoveryId, r.masterKeyId, r.salt, r.nonce, r.ct, r.tag].every(isStr))) throw invalid;
+  if (p.masterKey !== null && (b64len(p.masterKey) !== 32 || masterKeyId(Buffer.from(p.masterKey, 'base64url')) !== p.masterKeyId)) throw invalid;
+  const old = p.restoreId === undefined && p.migrations === undefined && p.binding === undefined;
+  if (!old && !isIdentity(p)) throw invalid;
+  return p;
+}
+
+/** Errore di scrittura mentre il server è in funzione: il testo di RestoreSafetyError parla di un avvio bloccato, che qui non c'è. */
+function writing(fn: () => void): void {
+  try {
+    fn();
+  } catch (e) {
+    const err = new BackupError('invalid_db', 'Ripristino non preparato: scrittura su disco non riuscita. I dati in uso non sono cambiati');
+    err.cause = e;
+    throw err;
+  }
+}
+
 /**
  * Decifra e verifica il backup, poi lo prepara per l'avvio successivo: il database in uso
  * non viene toccato finché il server non si riavvia (applyPendingRestore). Ogni errore
@@ -207,6 +231,8 @@ export function stageRestore(opts: { dataDir: string; buf: Buffer; recoveryKey?:
   const now = opts.now ?? Date.now;
   const info = describeBackup(opts.buf, opts.keys, opts.knownMigrations);
   const p = parseBackup(opts.buf);
+  // Il server è partito, quindi quella finalizzazione è registrata: il file va tolto dal prossimo avvio, non sovrascritto da un altro ripristino.
+  if (existsSync(join(restoreDir(opts.dataDir), 'finalize.json'))) throw new BackupError('invalid_db', 'Il marker del ripristino precedente non è stato ancora rimosso: riavvia StreamForge e riprova');
   if (p.header.migrations.some((m) => !opts.knownMigrations.has(m))) throw new BackupError('newer_version', info.problem!);
   const salt = Buffer.from(p.header.cipher.salt, 'base64url');
   let key: Buffer;
@@ -232,9 +258,9 @@ export function stageRestore(opts: { dataDir: string; buf: Buffer; recoveryKey?:
   const dir = restoreDir(opts.dataDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmpDb = join(dir, 'pending.db.tmp');
-  writeFileAtomic(tmpDb, plain);
-  plain.fill(0);
   try {
+    writing(() => writeDurably(tmpDb, plain, null));
+    plain.fill(0);
     const check = new DatabaseSync(tmpDb, { readOnly: true });
     try {
       const ok = check.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
@@ -251,29 +277,48 @@ export function stageRestore(opts: { dataDir: string; buf: Buffer; recoveryKey?:
   }
   // La verifica apre il database (in modalità WAL): i file -wal/-shm, vuoti, non vanno lasciati in giro.
   for (const f of [`${tmpDb}-wal`, `${tmpDb}-shm`]) rmSync(f, { force: true });
-  renameSync(tmpDb, join(dir, 'pending.db'));
   const stamp = new Date(now()).toISOString().replace(/[:.]/g, '-');
+  const op = { stagedAt: new Date(now()).toISOString(), backupCreatedAt: p.header.createdAt, preRestoreDir: join('backups', `pre-restore-${stamp}`) };
   const pending: PendingRestore = {
     v: 1,
-    stagedAt: new Date(now()).toISOString(),
-    backupCreatedAt: p.header.createdAt,
+    ...identifyRestore(tmpDb, op, p.header.masterKeyId),
     appVersion: p.header.appVersion,
     masterKeyId: p.header.masterKeyId,
     masterKey: mk ? mk.toString('base64url') : null,
     recovery: p.header.recovery,
-    preRestoreDir: join('backups', `pre-restore-${stamp}`),
   };
   mk?.fill(0);
-  // pending.json è scritto per ultimo: è il segnale che il ripristino è pronto.
-  writeFileAtomic(join(dir, 'pending.json'), JSON.stringify(pending) + '\n');
+  const marker = join(dir, 'pending.json');
+  try {
+    writing(() => {
+      // Un ripristino preparato prima e non ancora applicato decade qui: il suo marker non deve mai trovarsi accanto al nuovo database.
+      if (existsSync(marker)) {
+        rmSync(marker);
+        syncDir(dir, null);
+      }
+      renameSync(tmpDb, join(dir, 'pending.db'));
+      syncDir(dir, null);
+      // pending.json è scritto per ultimo: è il segnale che il ripristino è pronto.
+      writeDurably(marker, JSON.stringify(pending) + '\n', null);
+    });
+  } catch (e) {
+    // Errore dichiarato a chi ha chiesto il ripristino: il prossimo avvio non deve applicarlo lo stesso.
+    for (const f of [marker, join(dir, 'pending.db'), tmpDb]) {
+      try {
+        rmSync(f, { force: true });
+      } catch {
+        /* conta l'errore iniziale */
+      }
+    }
+    throw e;
+  }
   rmSync(join(dir, 'upload.sfbak'), { force: true });
   return info;
 }
 
 export function pendingRestore(dataDir: string): { backupCreatedAt: string; stagedAt: string } | null {
-  const f = join(restoreDir(dataDir), 'pending.json');
-  if (!existsSync(f)) return null;
-  const p = JSON.parse(readFileSync(f, 'utf8')) as PendingRestore;
+  const p = readPending(dataDir);
+  if (!p) return null;
   return { backupCreatedAt: p.backupCreatedAt, stagedAt: p.stagedAt };
 }
 
@@ -291,8 +336,11 @@ const move = (from: string, to: string) => {
  * I passi sono idempotenti: se il processo si interrompe a metà, il riavvio successivo
  * riprende da dove era arrivato. Il database e le chiavi sostituiti restano in
  * backups/pre-restore-<data>/ per poter tornare indietro a mano.
+ *
+ * Prima di toccare qualunque file si verifica che il database preparato sia quello del marker. `pending.json` si toglie solo quando
+ * tutto è su disco e `finalize.json` dice che manca la finalizzazione (restore-safety.ts), che buildApp esegue prima dei moduli.
  */
-export type RestoreStep = 'old_moved' | 'db_installed' | 'master_key' | 'recovery' | 'done';
+export type RestoreStep = 'old_moved' | 'db_installed' | 'master_key' | 'recovery' | 'finalize_marker' | 'done';
 
 export function applyPendingRestore(
   dataDir: string,
@@ -303,36 +351,53 @@ export function applyPendingRestore(
   const step = opts.onStep ?? (() => {});
   const dir = restoreDir(dataDir);
   const marker = join(dir, 'pending.json');
-  if (!existsSync(marker)) return { restored: false };
-  const p = JSON.parse(readFileSync(marker, 'utf8')) as PendingRestore;
+  const finalize = readFinalizeMarker(dataDir);
+  const p = readPending(dataDir);
+  if (!p) return { restored: false };
   const pre = join(dataDir, p.preRestoreDir);
   const pendingDb = join(dir, 'pending.db');
   const live = join(dataDir, 'streamforge.db');
   const keysDir = join(dataDir, 'keys');
+  if (finalize && !(isIdentity(p) && sameRestore(p, finalize))) throw new RestoreSafetyError('marker_mismatch', 'I due marker di ripristino appartengono a operazioni diverse');
+  const restored = existsSync(pendingDb) ? pendingDb : live;
+  if (isIdentity(p)) verifyRestoreFile(restored, p);
+  else {
+    // Preparato da una versione precedente: l'identità si salva subito, così resta la stessa a ogni riavvio.
+    Object.assign(p, identifyRestore(restored, p, p.masterKeyId));
+    clearMarkerTemporaries(dataDir, log);
+    writeDurably(marker, JSON.stringify(p) + '\n', log);
+  }
+  if (!isIdentity(p)) throw new RestoreSafetyError('pending_invalid', 'Il file restore/pending.json non è valido');
   mkdirSync(pre, { recursive: true, mode: 0o700 });
 
   if (existsSync(pendingDb)) {
     for (const suffix of ['', '-wal', '-shm']) move(live + suffix, join(pre, `streamforge.db${suffix}`));
     if (!existsSync(join(pre, 'master.key'))) move(join(keysDir, 'master.key'), join(pre, 'master.key'));
     if (!existsSync(join(pre, 'recovery.json'))) move(join(keysDir, 'recovery.json'), join(pre, 'recovery.json'));
-    fsyncDir(pre);
+    syncDir(pre, log);
     step('old_moved');
     renameSync(pendingDb, live);
-    fsyncDir(dataDir);
+    syncDir(dataDir, log);
     step('db_installed');
   }
   mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-  if (p.masterKey) writeMasterKeyFile(dataDir, Buffer.from(p.masterKey, 'base64url'), p.stagedAt);
+  // Stesso formato di writeMasterKeyFile (keys.ts), che però ignora gli errori di sincronizzazione della cartella.
+  if (p.masterKey) writeDurably(join(keysDir, 'master.key'), JSON.stringify({ v: 1, id: p.masterKeyId, key: Buffer.from(p.masterKey, 'base64url').toString('base64url'), createdAt: p.stagedAt }) + '\n', log);
   else if (!existsSync(join(keysDir, 'master.key')) && existsSync(join(pre, 'master.key'))) {
     // Stessa installazione: la master key resta quella di prima.
     renameSync(join(pre, 'master.key'), join(keysDir, 'master.key'));
-    fsyncDir(keysDir);
+    syncDir(keysDir, log);
   }
   step('master_key');
-  if (p.recovery) writeFileAtomic(join(keysDir, 'recovery.json'), JSON.stringify(p.recovery, null, 2) + '\n');
+  if (p.recovery) writeDurably(join(keysDir, 'recovery.json'), JSON.stringify(p.recovery, null, 2) + '\n', log);
   step('recovery');
+  // Da qui in poi `pending.json` non serve più solo se tutto il resto è davvero su disco. Come sopra, un errore di sincronizzazione blocca.
+  for (const d of [pre, join(dataDir, 'backups'), keysDir, dataDir]) syncDir(d, log);
+  writeFinalizeMarker(dataDir, p, log);
+  step('finalize_marker');
+  clearMarkerTemporaries(dataDir, log);
   rmSync(marker);
-  fsyncDir(dir);
+  syncDir(dir, log);
   step('done');
   log.warn({ backupCreatedAt: p.backupCreatedAt, preRestoreDir: p.preRestoreDir }, 'Backup ripristinato');
   return { restored: true, backupCreatedAt: p.backupCreatedAt, preRestoreDir: p.preRestoreDir };
