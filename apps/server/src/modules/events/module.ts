@@ -4,6 +4,7 @@ import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { EventValidationError } from '../../core/events/bus.ts';
 import { HttpError } from '../../api/http.ts';
+import { RestoreHoldError } from '../../core/restore-holds.ts';
 
 /**
  * API dell'Event Engine: consultazione dell'event log, consegne fallite e
@@ -73,8 +74,22 @@ export function eventsModule(ctx: AppContext): AppModule {
         { preHandler: guards.mutate, schema: { body: Type.Object({ eventId: Type.String({ maxLength: 40 }), subscriber: Type.String({ maxLength: 64 }) }, { additionalProperties: false }) } },
         async (req) => {
           const { eventId, subscriber } = req.body as { eventId: string; subscriber: string };
-          if (!bus.retryDead(eventId, subscriber)) throw new HttpError(404, 'not_found', 'Consegna non trovata o non in errore');
-          ctx.audit.record({ actorType: 'user', actorId: req.session!.user.id, action: 'events.delivery_retry', target: `${eventId}/${subscriber}`, ip: req.ip });
+          const entry = (action: string) => ({ actorType: 'user' as const, actorId: req.session!.user.id, action, target: `${eventId}/${subscriber}`, ip: req.ip });
+          let retried: boolean;
+          try {
+            retried = bus.retryDead(eventId, subscriber);
+          } catch (e) {
+            if (!(e instanceof RestoreHoldError)) throw e;
+            try {
+              ctx.audit.record(entry('events.restore_hold_blocked'));
+            } catch (err) {
+              // Il rifiuto vale comunque.
+              ctx.log.error({ err, eventId, subscriber }, 'Audit della richiesta bloccata non scritto');
+            }
+            throw new HttpError(409, 'restore_hold', e.message);
+          }
+          if (!retried) throw new HttpError(404, 'not_found', 'Consegna non trovata o non in errore');
+          ctx.audit.record(entry('events.delivery_retry'));
           return { ok: true };
         },
       );

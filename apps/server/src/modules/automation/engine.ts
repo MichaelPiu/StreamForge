@@ -7,6 +7,7 @@ import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/schedule
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
 import { currentOrigin, readOrigin, stripReserved, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 import { EVENT_REF_ARG, readEventRef, resolveProvenance, type EventProvenance, type EventRef } from './provenance.ts';
+import { heldReason } from '../../core/restore-holds.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -372,7 +373,7 @@ const pausedMs = (c: PauseClock, now: number): number => c.paused + (c.active > 
 
 /** Richiesta di rieseguire rifiutata dal motore: nulla è stato avviato. */
 export class RunReplayError extends Error {
-  readonly code: 'simulated_run' | 'unknown_mode' | 'already_real' | 'run_not_finished' | 'action_missing';
+  readonly code: 'simulated_run' | 'unknown_mode' | 'already_real' | 'run_not_finished' | 'action_missing' | 'restore_hold';
   constructor(code: RunReplayError['code'], message: string) {
     super(message);
     this.code = code;
@@ -542,6 +543,8 @@ export interface EngineOptions {
   tasks?: TaskScheduler;
   /** Audit log della protezione dai cicli (blocchi e sospensioni). */
   audit?: (e: LoopAuditEntry) => void;
+  /** L'esecuzione è sospesa dopo un ripristino? Se non si può leggere deve lanciare: mai «no» nel dubbio. */
+  runHeld: (runId: string) => boolean;
   /** Chiamata quando la protezione sospende (disattiva) un'azione. */
   onSuspend?: (actionId: string) => void;
 }
@@ -591,6 +594,7 @@ export class AutomationEngine {
   onRun: ((run: ActionRunDto) => void) | null;
   /** Chiamata quando una sub-action modifica i timer (lo scheduler li riprogramma). */
   onTimersChanged: (() => void) | null = null;
+  private readonly runHeld: (runId: string) => boolean;
   private readonly audit: ((e: LoopAuditEntry) => void) | null;
   private readonly onSuspend: ((actionId: string) => void) | null;
   /** Catene attive: esecuzioni create e livelli a cui ogni azione è comparsa. */
@@ -610,6 +614,7 @@ export class AutomationEngine {
     this.queueManager = o.queues ?? new QueueManager();
     this.maxQueued = o.maxQueued ?? MAX_QUEUED_PER_QUEUE;
     this.tasks = o.tasks ?? null;
+    this.runHeld = o.runHeld;
     this.audit = o.audit ?? null;
     this.onSuspend = o.onSuspend ?? null;
   }
@@ -859,6 +864,40 @@ export class AutomationEngine {
   }
 
   /**
+   * L'esecuzione è sospesa dopo un ripristino (D-93), o è la riesecuzione o il nuovo tentativo di una sospesa: lo stesso lavoro con un
+   * altro id. Il legame è `source`, scritto dal server. Un'azione accodata (`action:`) è un altro lavoro: conta solo la sua sospensione.
+   * Un errore di lettura si propaga.
+   */
+  private heldByRestore(runId: string): boolean {
+    const seen = new Set<string>();
+    let id: string | undefined = runId;
+    while (id !== undefined && !seen.has(id)) {
+      if (this.runHeld(id)) return true;
+      seen.add(id);
+      id = /^(?:requeue|retry|run_real):(.+)$/.exec(this.store.runRaw(id)?.source ?? '')?.[1];
+    }
+    return false;
+  }
+
+  /** Per chi parte da solo (code, nuovi tentativi): se non si può sapere non parte nulla, e resta nel log. */
+  private holdState(runId: string): 'free' | 'held' | 'unknown' {
+    try {
+      return this.heldByRestore(runId) ? 'held' : 'free';
+    } catch (err) {
+      this.log.error({ err, runId }, 'Sospensione non verificabile: esecuzione non avviata');
+      return 'unknown';
+    }
+  }
+
+  /**
+   * Rifiuta (`restore_hold`) di far nascere un'altra esecuzione, anche simulata, da una sospesa. Va chiamata prima di creare qualunque
+   * cosa, senza attese in mezzo.
+   */
+  refuseHeld(runId: string): void {
+    if (this.heldByRestore(runId)) throw new RunReplayError('restore_hold', 'Esecuzione sospesa dopo il ripristino di un backup: non può essere ripetuta né simulata');
+  }
+
+  /**
    * Requeue amministrativo di un'esecuzione esistente: la nuova esecuzione conserva l'identità di quella originaria
    * (spettatore, amministrativa o non verificata); richiederlo non la rende amministrativa. Una run senza `__actor`
    * (storica) segue la regola dell'avvio: manuale/API → amministrativa, altrimenti non verificata.
@@ -869,6 +908,7 @@ export class AutomationEngine {
     const r = this.store.run(runId, false);
     const raw = this.store.runRaw(runId);
     if (!r || !raw) return null;
+    this.refuseHeld(r.id);
     if (r.mode !== 'real') throw r.mode === 'simulated' ? new RunReplayError('simulated_run', 'Esecuzione simulata: non può essere accodata con effetti reali') : new RunReplayError('unknown_mode', 'Modalità dell’esecuzione sconosciuta: scegli esplicitamente come rieseguirla');
     const { actor, ref } = this.carriedIdentity(r.id, raw);
     return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor, ref);
@@ -883,6 +923,7 @@ export class AutomationEngine {
     const r = this.store.run(runId, false);
     const raw = this.store.runRaw(runId);
     if (!r || !raw) return null;
+    this.refuseHeld(r.id);
     if (r.mode === 'real') throw new RunReplayError('already_real', 'L’esecuzione aveva già effetti reali: usa Riesegui');
     if (r.status === 'queued' || r.status === 'running') throw new RunReplayError('run_not_finished', 'Esecuzione non ancora conclusa');
     const { actor, ref } = this.carriedIdentity(r.id, raw);
@@ -997,6 +1038,10 @@ export class AutomationEngine {
   start(): void {
     this.running = true;
     for (const r of this.store.recoverInterrupted()) {
+      // Sospesa dopo un ripristino ma di nuovo in corso, o non verificabile: resta interrotta, nessun nuovo tentativo.
+      const hold = this.holdState(r.id);
+      if (hold === 'held') this.stopHeld(r.id);
+      if (hold !== 'free') continue;
       if (this.holdIfSimulated(r, true)) continue;
       // Annullata dall'utente prima che il server si fermasse: nessun nuovo tentativo (P14). La prova resta nella riga.
       if (r.args.includes(CANCEL_ARG) && (JSON.parse(r.args) as Record<string, unknown>)[CANCEL_ARG] === true) {
@@ -1017,7 +1062,10 @@ export class AutomationEngine {
       }
     }
     // Prima della pulizia, che può eliminare l'esecuzione originale; vale anche per le code in pausa.
-    for (const r of this.store.queuedDerived()) this.holdIfSimulated(r);
+    for (const r of this.store.queuedDerived()) {
+      if (this.holdState(r.id) === 'held') this.stopHeld(r.id);
+      else this.holdIfSimulated(r);
+    }
     this.store.pruneRuns(HISTORY_MS, AUTOMATION_SUBSCRIBER);
     this.store.pruneDeletedVersions();
     this.pump();
@@ -1047,6 +1095,14 @@ export class AutomationEngine {
     return true;
   }
 
+  /** Riporta ferma un'esecuzione sospesa trovata in coda o in corso. Argomenti, tentativi e sospensione non cambiano. */
+  private stopHeld(id: string): void {
+    this.store.holdRun(id, heldReason(this.store.run(id, false)?.error ?? null));
+    this.log.warn({ runId: id }, 'Esecuzione sospesa dopo un ripristino: non avviata');
+    const dto = this.onRun ? this.store.run(id, false) : null;
+    if (dto) this.onRun?.(dto);
+  }
+
   async stop(graceMs = 5000): Promise<void> {
     this.running = false;
     this.dueTask?.cancel();
@@ -1064,7 +1120,14 @@ export class AutomationEngine {
     let cached: RunRow | undefined;
     const ready = (next: () => RunRow | undefined): RunRow | undefined => {
       let row = next();
-      while (row && this.holdIfSimulated(row)) row = next();
+      while (row) {
+        const hold = this.holdState(row.id);
+        // Non verificabile: la riga resta in coda e questa coda aspetta la prossima occasione ordinaria, senza timer.
+        if (hold === 'unknown') return undefined;
+        if (hold === 'held') this.stopHeld(row.id);
+        else if (!this.holdIfSimulated(row)) break;
+        row = next();
+      }
       return row;
     };
     const compute = (): RunRow | undefined => {
@@ -1279,7 +1342,7 @@ export class AutomationEngine {
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
       // Un annullamento accettato prima di qui vale anche se l'esito è un altro (un errore proprio del nodo, o un timeout già scattato).
-      if (attempt < action.maxAttempts && !debug && !cancelRequested) {
+      if (attempt < action.maxAttempts && !debug && !cancelRequested && this.holdState(runId) === 'free') {
         const delay = Math.min(action.retryDelayMs * 2 ** (attempt - 1), 300_000);
         const next: Record<string, unknown> = { ...rawArgs, [RUN_KEY_ARG]: ctx.idem.runKey, ...(ctx.idem.eventRef ? { [EVENT_REF_ARG]: ctx.idem.eventRef } : {}) };
         delete next[CANCEL_ARG];

@@ -4,6 +4,7 @@ import type { Migration } from '../db/migrate.ts';
 import type { Logger } from '../logger.ts';
 import { ulid } from '../ids.ts';
 import { detached } from '../origin.ts';
+import { deliveryRef, heldReason, isHeld, RestoreHoldError, tracksHolds } from '../restore-holds.ts';
 
 /**
  * Event Bus persistente (Event Engine).
@@ -172,6 +173,8 @@ export class EventBus {
   private scheduled = false;
   private inflight = new Set<Promise<void>>();
   private lastCleanup = 0;
+  /** Il database può contenere sospensioni: si stabilisce una volta, le sospensioni si leggono sempre. */
+  private holds: boolean | null = null;
 
   constructor(opts: { db: Database; log: Logger; now?: () => number }) {
     this.db = opts.db;
@@ -269,6 +272,7 @@ export class EventBus {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.holds = tracksHolds(this.db);
     const names = [...this.subscribers.keys()];
     if (names.length) {
       const r = this.db.run(
@@ -321,12 +325,18 @@ export class EventBus {
     const nowMs = this.now();
     for (const sub of this.subscribers.values()) {
       if (sub.busy) continue;
-      const row = this.db.get<DeliveryRow>(
-        `SELECT event_id, subscriber, attempts FROM event_deliveries
-         WHERE subscriber = ? AND status = 'pending' AND next_attempt_at <= ?
-         ORDER BY next_attempt_at, event_id LIMIT 1`,
-        [sub.name, nowMs],
-      );
+      const next = () =>
+        this.db.get<DeliveryRow>(
+          `SELECT event_id, subscriber, attempts FROM event_deliveries
+           WHERE subscriber = ? AND status = 'pending' AND next_attempt_at <= ?
+           ORDER BY next_attempt_at, event_id LIMIT 1`,
+          [sub.name, nowMs],
+        );
+      let row = next();
+      while (row && this.isHeld(row.event_id, row.subscriber)) {
+        this.stopHeld(row, nowMs);
+        row = next();
+      }
       if (!row) continue;
       this.db.run(`UPDATE event_deliveries SET status = 'processing', updated_at = ? WHERE event_id = ? AND subscriber = ?`, [nowMs, row.event_id, row.subscriber]);
       sub.busy = true;
@@ -339,6 +349,20 @@ export class EventBus {
     }
     this.scheduleNext();
     if (nowMs - this.lastCleanup > 3600_000) this.cleanup(nowMs);
+  }
+
+  /** Sospesa dopo un ripristino? Un errore di lettura si propaga: la consegna non parte. */
+  private isHeld(eventId: string, subscriber: string): boolean {
+    this.holds ??= tracksHolds(this.db);
+    return this.holds && isHeld(this.db, 'delivery', deliveryRef(eventId, subscriber));
+  }
+
+  /** Consegna sospesa ma di nuovo in attesa: torna ferma, con gli stessi tentativi. Non è un tentativo e nulla la riprende da sola. */
+  private stopHeld(row: DeliveryRow, nowMs: number): void {
+    const key = [row.event_id, row.subscriber];
+    const before = this.db.get<{ last_error: string | null }>('SELECT last_error FROM event_deliveries WHERE event_id = ? AND subscriber = ?', key);
+    this.db.run(`UPDATE event_deliveries SET status = 'dead', last_error = ?, updated_at = ? WHERE event_id = ? AND subscriber = ?`, [heldReason(before?.last_error ?? null), nowMs, ...key]);
+    this.log.warn({ subscriber: row.subscriber, eventId: row.event_id }, 'Consegna sospesa dopo un ripristino: non eseguita');
   }
 
   private scheduleNext(): void {
@@ -429,8 +453,14 @@ export class EventBus {
       .map((r) => ({ eventId: r.event_id, subscriber: r.subscriber, attempts: r.attempts, lastError: r.last_error, updatedAt: r.updated_at, eventType: r.type, platform: r.platform }));
   }
 
-  /** Rimette in coda una consegna "dead" (azzerando i tentativi). */
+  /**
+   * Rimette in coda una consegna "dead" (azzerando i tentativi). Se esiste ed è sospesa dopo un ripristino lancia `RestoreHoldError`,
+   * senza modificarla.
+   */
   retryDead(eventId: string, subscriber: string): boolean {
+    if (this.isHeld(eventId, subscriber) && this.db.get('SELECT 1 AS x FROM event_deliveries WHERE event_id = ? AND subscriber = ?', [eventId, subscriber])) {
+      throw new RestoreHoldError('Consegna sospesa dopo il ripristino di un backup: non può essere ripetuta');
+    }
     const nowMs = this.now();
     const r = this.db.run(
       `UPDATE event_deliveries SET status = 'pending', attempts = 0, next_attempt_at = ?, updated_at = ? WHERE event_id = ? AND subscriber = ? AND status = 'dead'`,

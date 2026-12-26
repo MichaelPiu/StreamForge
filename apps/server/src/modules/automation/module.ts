@@ -16,6 +16,7 @@ import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
+import { isHeld } from '../../core/restore-holds.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from './ledger.ts';
 import { AUTOMATION_SUBSCRIBER, AutomationEngine, MAX_CHAT_CHAIN, RunReplayError } from './engine.ts';
@@ -58,6 +59,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
     log: ctx.log,
     queues: ctx.queues,
     tasks: ctx.scheduler,
+    runHeld: (id) => isHeld(ctx.db, 'run', id),
     onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined, trace: undefined } }),
     // Protezione dai cicli (SR-02): blocchi e sospensioni nell'audit log, sospensioni anche in dashboard.
     audit: (e) => ctx.audit.record({ actorType: 'system', action: e.action, target: e.target, details: e.details }),
@@ -608,7 +610,16 @@ export function automationModule(ctx: AppContext): AutomationModule {
         return r;
       });
       app.post('/api/v1/automation/runs/:id/cancel', { preHandler: guards.mutate, schema: IdParams }, async (req) => ({ ok: engine.cancel((req.params as { id: string }).id) }));
-      const replayFail = (e: unknown): never => {
+      /** Unico punto che registra una richiesta bloccata da una sospensione: il motore rifiuta, qui si sa chi l'ha chiesta. */
+      const replayFail = (req: Parameters<typeof audit>[0], runId: string, operation: 'requeue' | 'simulate' | 'run_real', e: unknown): never => {
+        if (e instanceof RunReplayError && e.code === 'restore_hold') {
+          try {
+            audit(req, 'automation.restore_hold_blocked', runId, { operation });
+          } catch (err) {
+            // Il rifiuto vale comunque.
+            ctx.log.error({ err, runId }, 'Audit della richiesta bloccata non scritto');
+          }
+        }
         if (e instanceof RunReplayError) throw new HttpError(e.code === 'action_missing' ? 404 : 409, e.code, e.message);
         throw e;
       };
@@ -626,6 +637,13 @@ export function automationModule(ctx: AppContext): AutomationModule {
         const simulate = strictBody(req.body, 'mode', 'simulated', false);
         const r = store.run((req.params as { id: string }).id, false);
         if (!r) throw new HttpError(404, 'not_found', 'Esecuzione non trovata');
+        const operation = r.mode === 'simulated' || simulate ? 'simulate' : 'requeue';
+        try {
+          // Prima di tutto il resto: una simulazione è una sessione del debugger, che non conosce l'esecuzione da cui nasce.
+          engine.refuseHeld(r.id);
+        } catch (e) {
+          return replayFail(req, r.id, operation, e);
+        }
         if (r.mode === 'real' && simulate) throw new HttpError(409, 'real_run', 'L’esecuzione aveva effetti reali: Riesegui non la converte in una simulazione');
         if (r.mode === 'simulated' || simulate) {
           try {
@@ -640,7 +658,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
           // Il requeue conserva l'identità della run originaria (D-68): non diventa amministrativo.
           return { runId: engine.requeue(r.id), mode: 'real' };
         } catch (e) {
-          return replayFail(e);
+          return replayFail(req, r.id, operation, e);
         }
       });
       // Passaggio esplicito agli effetti reali: mai implicito in Riesegui. Riga e audit nella stessa transazione, prima dell'avvio.
@@ -653,7 +671,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
           if (!runId) throw new HttpError(404, 'not_found', 'Esecuzione non trovata');
           return { runId, mode: 'real' };
         } catch (e) {
-          return replayFail(e);
+          return replayFail(req, r.id, 'run_real', e);
         }
       });
 

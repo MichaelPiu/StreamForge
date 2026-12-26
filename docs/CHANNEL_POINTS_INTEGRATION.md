@@ -163,6 +163,7 @@ cronologia 7. Questa classificazione non rende autentici gli altri metadati stor
 
 Ogni altro corpo è 400. La nuova simulazione è una sessione del debugger: fuori dalle code, senza nuovi tentativi, al massimo
 tre aperte insieme (409 `too_many`). Anche `engine.requeue()` rifiuta da solo le righe non reali, qualunque sia il chiamante.
+Un'esecuzione [sospesa dopo un ripristino](#sospensioni-rispettate) è 409 `restore_hold` in ogni caso, anche per una simulazione.
 
 ### Passaggio agli effetti reali
 
@@ -183,6 +184,7 @@ non c'è più. Richiede `automation:run`, come Riesegui: la regola esistente per
 |---|---|---|
 | `automation.debug_started` | nuova simulazione da Riesegui; dettagli: azione, originale, modalità originale | la simulazione è già partita e la richiesta risponde 500, come per il debugger. Nessun effetto |
 | `automation.simulation_run_real` | effetti reali espliciti; target la nuova esecuzione, dettagli: azione, originale, modalità originale, conferma | la riga non viene creata e nulla parte: riga e audit sono nella stessa transazione, prima dell'avvio |
+| `automation.restore_hold_blocked` | Riesegui, simulazione o effetti reali chiesti su un'esecuzione [sospesa dopo un ripristino](#sospensioni-rispettate); dettagli: solo l'operazione | la richiesta resta 409 e nulla parte; l'errore è nel log |
 | `automation.simulation_held` | vecchia esecuzione sospesa | la sospensione vale comunque; restano cronologia e log |
 
 L'atomicità riguarda la creazione della riga, non l'esito dell'esecuzione. Nessun argomento finisce nell'audit. Riesegui di
@@ -424,7 +426,7 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
   nessuna chiamata a Twitch automatiche; riattivazione esplicita con un nuovo `active_since`. L'assenza di una
   riga non prova nulla sullo stato in Twitch. Esistono la [finalizzazione durevole](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040)
   e la [registrazione delle sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040): collegamenti spenti,
-  riscatti aperti, esecuzioni e consegne pertinenti sospesi. Nessun percorso consulta ancora le sospensioni.
+  riscatti aperti, esecuzioni e consegne pertinenti sospesi. Le consultano Automation e l'Event Bus; la consegna, CP9, E7 ed E8 non ancora.
 - **Sostituzione manuale di `streamforge.db`: StreamForge non può accorgersene** e nessuna protezione automatica
   scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
   `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
@@ -673,7 +675,7 @@ notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
 | arresto ordinario | verificato in `p4-channel-rewards-operational.test.ts` |
 | `SIGKILL` del processo | verificato qui |
 | mancanza di corrente | **non verificata**: dipende anche da sistema operativo, filesystem e disco |
-| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti, esecuzioni e consegne pertinenti sospesi, ma sospensioni non ancora consultate). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
+| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti, esecuzioni e consegne pertinenti sospesi; Automation ed Event Bus rispettano le sospensioni, CP9, E7, E8 e la consegna non ancora). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
 
 **Audit.** Registro, operazione d'inventario e intenzione sono lo stato operativo e si salvano nella stessa transazione. La voce di audit è solo una traccia
 e si scrive **dopo** il COMMIT: un arresto in quell'istante può lasciarla mancante per sempre. Il recupero non la legge: senza quella voce non ripartono
@@ -1141,17 +1143,17 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 - L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti. Nella configurazione dei collegamenti non
   vede le azioni senza trigger né le esecuzioni vive; il controllo prima dell'invio le vede.
 - Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** conserva
-  le richieste incerte dei collegamenti (inerte finché non si possono attivare); **D-93** fermerà le esecuzioni ripristinate, ma quella parte non esiste ancora.
+  le richieste incerte dei collegamenti (inerte finché non si possono attivare); **D-93** ferma le esecuzioni ripristinate in Automation, ma CP9 non la consulta ancora (.3.4c).
 - **CP9 non è la protezione dopo un ripristino (D-93).** Un'esecuzione ripristinata da un backup ha una
   provenienza autentica: può ripetere l'aggiornamento del proprio riscatto. CP9 garantisce *quale* riscatto e
   *quale* account, non *se* sia ancora opportuno aggiornarlo.
 
 ## Ripristino di un backup: finalizzazione durevole (in sviluppo per la 0.4.0)
 
-> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1, .3.2b e .3.3b) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
+> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1, .3.2b, .3.3b e .3.4b) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
 > Bridge), lo spegnimento dei collegamenti, le [sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040) e l'audit avvengano sempre, prima che
-> parta qualunque modulo. Comprende le esecuzioni e le consegne che potrebbero ripetere effetti su un riscatto. Nessun percorso consulta ancora le
-> sospensioni: un'azione esplicita dell'amministratore può aggirarle. **Da sola questa parte non va pubblicata**, e i collegamenti restano non attivabili.
+> parta qualunque modulo. Comprende le esecuzioni e le consegne che potrebbero ripetere effetti su un riscatto. Automation e l'Event Bus
+> [rispettano le sospensioni](#sospensioni-rispettate); la consegna, CP9, E7 ed E8 non ancora. **Da sola questa parte non va pubblicata**, e i collegamenti restano non attivabili.
 
 ### Il difetto corretto
 
@@ -1324,13 +1326,14 @@ In più, una volta e fuori dalla suite: backup creato dal codice server della 0.
 
 ### Mancano, per completare D-93
 
-Controlli in consegna, CP9, E7 ed E8 e su Riesegui, Esegui davvero e Riprova, e la [modifica di un'azione prima che parta](#limite-provvisorio-f4) (.3.4);
+Controlli in CP9 e nel connettore Twitch (.3.4c), in consegna, E7 ed E8 (.3.4d); [modifica di un'azione prima che parta](#limite-provvisorio-f4) (.3.4e); revisione complessiva (.3.4f);
 validazione integrata (.3.5), recupero amministrativo e riattivazione (4.6.3). La politica per i riscatti assenti dal backup è **provvisoria**: il solo limite
 temporale non basta e serve una decisione prima dell'attivazione.
 
 ## Sospensioni dopo un ripristino (in sviluppo per la 0.4.0)
 
-> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b e .3.3b, protocollo 3: D-93 resta incompleta e i collegamenti restano non attivabili.
+> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b, .3.3b e .3.4b, protocollo 3. Oggi la rispettano solo
+> [Automation e l'Event Bus](#sospensioni-rispettate): D-93 resta incompleta e i collegamenti restano non attivabili.
 
 Un backup riporta collegamenti accesi e riscatti a metà che nel frattempo possono essere stati conclusi. Durante la finalizzazione,
 `channel-rewards-restore.ts` spegne i collegamenti e registra in `restore_holds` ciò che era aperto. Solo SQL sincrono: nessuna richiesta a Twitch,
@@ -1396,7 +1399,7 @@ memoria solo durante la finalizzazione.
 Cambiano solo `status` (`interrupted`), `finished_at` ed `error`, che conserva anche l'errore precedente. Argomenti, registro, traccia, tentativo e date restano:
 un annullamento richiesto prima del backup resta leggibile e distinto dalla sospensione. Le esecuzioni già concluse non si riaprono.
 
-Un'esecuzione reale sospesa prima di partire compare con modalità «sconosciuta»: Riesegui la rifiuta. La modalità determinabile prima della
+Un'esecuzione reale sospesa prima di partire compare con modalità «sconosciuta»: Riesegui, simulazione ed Esegui davvero la rifiutano (`restore_hold`). La modalità determinabile prima della
 sospensione è in `previous`: serve a chi esamina il caso, **non autorizza** a eseguire effetti reali.
 
 Una vecchia riesecuzione di una simulazione, ancora in coda, si sospende: solo una sessione del debugger dimostrabilmente simulata è esclusa. `previous` ne
@@ -1413,7 +1416,7 @@ riporta comunque la modalità d'origine.
 | già sospesa, ma di nuovo aperta | fermata ancora, anche se il suo evento oggi non sembrerebbe pertinente |
 
 Quindi anche gli effetti innocui di quel riscatto, come un suono, non partono. I tentativi già fatti restano, l'errore precedente segue il motivo. L'evento e la riga non si
-eliminano. Nella Dashboard queste consegne compaiono tra quelle in errore, con «Riprova» disponibile fino a .3.4.
+eliminano. Nella Dashboard queste consegne compaiono tra quelle in errore, con «Riprova»: la richiesta è rifiutata (`restore_hold`).
 
 **Gli altri effetti locali non sono esclusi.** Se la consegna a Community era ancora aperta nel backup, riparte e può assegnare i punti Loyalty ordinari configurati per
 un riscatto (predefinito: zero). D-93 non garantisce l'assenza di ogni effetto locale dopo un ripristino.
@@ -1462,6 +1465,47 @@ Un solo `backup.restored` per ripristino, senza voci per riga, ID di riscatti o 
 | `runsUnchanged`, `deliveriesUnchanged` | esecuzioni e consegne ad Automation lasciate ripartire |
 
 I primi sette conteggi riguardano solo collegamenti e riscatti, come nel protocollo 2.
+
+<a id="sospensioni-rispettate"></a>
+
+### Chi rispetta le sospensioni (Step 4.6.2c.3.4b)
+
+`core/restore-holds.ts` risponde a una sola domanda: questo elemento ha una sospensione non rilasciata? È sincrono, non scrive, non conserva risposte e usa
+l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai «non sospeso», e non diventa un falso `restore_hold`.
+
+| Percorso | Elemento sospeso | Sospensioni illeggibili |
+|---|---|---|
+| Riesegui, simulazione, Esegui davvero (rotte e motore) | 409 `restore_hold` prima di creare righe o sessioni | errore 500, nulla parte |
+| esecuzione di nuovo in coda | torna `interrupted` prima di partire, senza occupare la coda; le altre proseguono | la coda non avvia nulla fino alla prossima occasione ordinaria, senza timer; le righe non cambiano |
+| esecuzione di nuovo in corso, trovata al riavvio | torna ferma, nessun nuovo tentativo | resta interrotta, nessun nuovo tentativo, **neanche se era ordinaria** |
+| nuovo tentativo dopo un errore | non si crea | non si crea, **neanche se era ordinaria** |
+| Riprova su una consegna | 409 `restore_hold`, riga identica | errore 500, riga identica |
+| consegna di nuovo in attesa o in corso | torna `dead` con gli stessi tentativi e la stessa scadenza; gli altri sottoscrittori proseguono | nulla si consegna; il bus ci riprova dopo 5 secondi, come per ogni errore del database |
+
+- **Ordine dei controlli.** Sessione, permessi, corpo e 404 vengono prima e non cambiano; `restore_hold` precede gli altri 409. Nessuna attesa separa il controllo
+  dalla creazione della riga. Le sospensioni nascono solo nella finalizzazione, prima che parta qualunque modulo.
+- **Un id nuovo non basta.** Una riesecuzione (`requeue:`), un nuovo tentativo (`retry:`) o un passaggio agli effetti reali (`run_real:`) di un'esecuzione sospesa vale
+  come lei, a qualunque distanza finché le esecuzioni intermedie sono in cronologia. Il legame è `source`, scritto dal server, mai un argomento. Una derivata trovata in coda si ferma senza ricevere una
+  sospensione propria: rilasciata l'originale, può essere rieseguita.
+- **Che cosa non si propaga.** Un'azione accodata (`action:`) e gli eventi prodotti da un'esecuzione sospesa sono lavoro distinto: contano solo le loro sospensioni.
+  Una sessione del debugger non ricorda da quale esecuzione è nata, se non
+  nell'audit: una simulazione creata prima di questa versione non è riconoscibile come derivata. Nulla si deduce dagli argomenti.
+- **Il legame si perde con la cronologia.** La pulizia all'avvio conserva l'esecuzione sospesa, ma elimina dopo 7 giorni le sue derivate concluse. Le derivate dirette restano sempre
+  riconoscibili; una di secondo grado o oltre, già presente nel backup, no: rifiutata oggi, può tornare rieseguibile **con effetti reali** quando l'anello
+  intermedio viene eliminato. Non riguarda solo le vecchie versioni: basta rieseguire un'esecuzione ancora in coda, rieseguire la copia e ripristinare un backup preso allora.
+  Dopo il ripristino, invece, da una sospesa riconosciuta non nascono altre derivate. Da risolvere prima dell'attivazione, con il contrassegno di .3.4e o con la conservazione.
+- **Lo schema non può mancare in silenzio.** Una migrazione che fallisce ferma l'avvio. Se la tabella manca benché la migrazione risulti applicata, l'avvio si ferma prima che parta il
+  bus. Il bus controlla una volta per avvio solo se la tabella esiste; se poi diventa illeggibile è un errore, mai «nessuna sospensione».
+- **Dopo un guasto di lettura.** Gli effetti restano fermi, a scapito della disponibilità. Tornata leggibile la tabella, il bus riprende da solo; una coda riprende
+  alla prima occasione ordinaria (una nuova esecuzione, la fine di un'altra, il salvataggio di una coda) o al riavvio. Restano invece ferme le esecuzioni ordinarie
+  rimaste senza nuovo tentativo, comprese quelle interrotte da un avvio non riuscito: vanno cercate tra «fallite» e «interrotte» e rieseguite a mano, se opportuno.
+- **Restano possibili** gli avvii indipendenti: eseguire di nuovo l'azione, o aprire il debugger sull'azione, non richiama un'esecuzione sospesa. Per i riscatti servono
+  i controlli di .3.4c e .3.4d.
+- **Audit.** Una richiesta bloccata lascia una voce: `automation.restore_hold_blocked` (dettagli: solo l'operazione) o `events.restore_hold_blocked`; mai argomenti o
+  contenuto dell'evento. Se non si scrive, la richiesta resta bloccata e l'errore è nel log. Gli arresti automatici non hanno audit: sono nella
+  cronologia, nel motivo della riga e nel log. Il motivo scritto dalla finalizzazione si conserva; un altro errore resta in coda al nuovo.
+- **Dashboard, non modificata.** Eventi mostra il messaggio del server. Il pannello Riesegui non conosce ancora `restore_hold` e lo presenta come «Esito incerto»:
+  prudente ma impreciso, perché nulla è partito.
 
 ### Prestazioni
 
@@ -1523,14 +1567,22 @@ sovrappongono in ogni caso: nessun rallentamento attribuibile alla modifica.
 - 53 alterazioni distinte e volute del codice per esecuzioni e consegne, in copie esterne e in campagne successive: tutte rilevate, nessuna per tempo scaduto. Un'altra non cambia il
   comportamento, perché un secondo controllo dà lo stesso esito: non si conta tra quelle rilevate.
 
+- Sospensioni rispettate: `restore-holds.test.ts` (lettura), `eventbus-restore-holds.test.ts` (bus da solo e server intero) e `automation-restore-holds.test.ts` (server intero,
+  richieste, code, tentativi, riavvio e una finalizzazione vera fino ai rifiuti delle API). SQLite e server veri, dati sintetici, errori SQL veri.
+  24 alterazioni volute del codice, in una copia esterna: tutte rilevate da un confronto, nessuna solo per tempo scaduto.
+
 ### Limiti
 
-- **Nessuno consulta le sospensioni**: né la consegna, né CP9, E7, E8, Riesegui, Esegui davvero o Riprova (.3.4). Nulla di sospeso riparte da solo, ma una richiesta
-  esplicita può ancora farlo ripartire. Oggi un riscatto ripristinato non si consegna comunque, perché il suo collegamento è spento; un'esecuzione rilanciata può
-  però modificare alcuni dati del riscatto (`error_code`, `updated_at`), o registrare l'esito di una consegna già presente nell'inventario.
+- **Le sospensioni di collegamenti e riscatti non sono ancora consultate**: né dalla consegna, né da CP9, E7 o E8 (.3.4c, .3.4d). Un avvio nuovo e indipendente non è
+  fermato dalla sospensione di un'esecuzione. Oggi un riscatto ripristinato non si consegna comunque, perché il suo collegamento è spento; un'esecuzione che lo
+  raggiunge può però modificarne alcuni dati (`error_code`, `updated_at`), o registrare l'esito di una consegna già presente nell'inventario.
+- **Database già finalizzati con il protocollo 3.** Nessuna conversione né sospensione retroattiva: sono protetti solo gli elementi sospesi allora. Prima della
+  pubblicazione serve una procedura esplicita per i database di sviluppo interessati e per i marker non compatibili; oggi non esiste.
+- **Riesecuzione di un'esecuzione conclusa prima del backup.** Non è sospesa e si può rieseguire: può ripetere effetti già avvenuti. Problema aperto, da esaminare
+  prima dell'attivazione insieme al recupero amministrativo.
 - <a id="limite-provvisorio-f4"></a>**Azione modificata prima che parta (F4, provvisorio).** Un'esecuzione in coda non pertinente riparte. Se dopo il riavvio e prima
   che parta, per esempio con la coda in pausa, qualcuno modifica la sua azione, si esegue la versione nuova senza sospensione. Vale anche per
-  gli avvii amministrativi diretti. **Prerequisito bloccante di .3.4.**
+  gli avvii amministrativi diretti. **Non risolto**: approvato un contrassegno persistente riservato al motore, con il protocollo 4, da realizzare in .3.4e.
 - Chi usa script o richieste di rete vedrà sospese più esecuzioni, anche innocue.
 - I wrapper ad azione hanno bisogno di protezioni proprie: spegnere il collegamento non spegne azione e trigger.
 - Non esistono recupero amministrativo, rilascio o riattivazione (4.6.3): una sospensione resta attiva.
@@ -1638,5 +1690,6 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   sessioni OAuth, rinnovi, guasti di salvataggio ed EventSub: `p4-twitch-oauth-session.test.ts`;
   transazioni dello store: `integration-config-store.test.ts`;
   finalizzazione di un ripristino, con SIGKILL: `restore-safety.test.ts`; sospensioni di collegamenti e riscatti: `channel-rewards-restore.test.ts`;
-  sospensioni di esecuzioni e consegne: `channel-rewards-restore-runs.test.ts`.
+  sospensioni di esecuzioni e consegne: `channel-rewards-restore-runs.test.ts`; loro rispetto in Automation e nell'Event Bus: `restore-holds.test.ts`,
+  `automation-restore-holds.test.ts`, `eventbus-restore-holds.test.ts`.
 - **Non verificato con un account Twitch reale.**
