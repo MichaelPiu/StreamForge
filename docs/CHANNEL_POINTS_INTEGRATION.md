@@ -372,7 +372,7 @@ Gli argomenti descrivono sempre e solo l'esito locale.
 |---|---|---|
 | `delivered` | consegna eseguita ora | vuoto |
 | `already_delivered` | consegna già registrata, nessun movimento | vuoto |
-| `not_applicable` | nessun collegamento attivo per questo riscatto, o esito non mostrabile | `no_link`, `action_link`, `link_disabled`, `link_archived`, `before_activation`, `blocked`, `remote_canceled` |
+| `not_applicable` | nessun collegamento attivo per questo riscatto, o esito non mostrabile | `no_link`, `action_link`, `link_disabled`, `link_archived`, `before_activation`, `blocked`, `remote_canceled`, `restore_hold` |
 | `rejected` | rifiuto definitivo | motivo del rifiuto |
 | `temporary` | da ripetere | `busy` (riscatto registrato), `database_busy` (nessuna scrittura) |
 | `configuration_error` | richiesta non valida: riscatto in attesa, da riconciliare | `invalid` |
@@ -381,6 +381,7 @@ Gli argomenti descrivono sempre e solo l'esito locale.
 
 `%channelRewardItem%` e `%channelRewardQuantity%` hanno un valore solo con i primi due esiti. `not_applicable`
 con `blocked` è uno spettatore bloccato **dopo** la consegna: l'esito salvato non si mostra (D-73).
+Con `restore_hold` il riscatto o il suo collegamento è [sospeso dopo un ripristino](#consegna-sospensioni): non dice se fosse già stato consegnato.
 
 **Nuovi tentativi: non ancora realizzati.** Oggi con `temporary` l'esecuzione termina senza consegna e nessuno
 la ripete. Indirizzo approvato per i wrapper (Step 4.6.2d): solo con `temporary` il wrapper fallirà di proposito
@@ -426,7 +427,7 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
   nessuna chiamata a Twitch automatiche; riattivazione esplicita con un nuovo `active_since`. L'assenza di una
   riga non prova nulla sullo stato in Twitch. Esistono la [finalizzazione durevole](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040)
   e la [registrazione delle sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040): collegamenti spenti,
-  riscatti aperti, esecuzioni e consegne pertinenti sospesi. Le consultano Automation, l'Event Bus e CP9; la consegna, E7 ed E8 non ancora.
+  riscatti aperti, esecuzioni e consegne pertinenti sospesi. Le rispettano Automation, l'Event Bus, CP9, la consegna, E7 ed E8.
 - **Sostituzione manuale di `streamforge.db`: StreamForge non può accorgersene** e nessuna protezione automatica
   scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
   `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
@@ -594,7 +595,7 @@ due riscatti elaborati insieme non condividono nulla. Se un controllo fallisce l
 | modulo Community o Twitch disattivato, anche prima del riavvio che segue | nessun nuovo invio |
 | account scollegato o sostituito, nuova sessione dello stesso account | nessun nuovo invio: le operazioni restano legate alla sessione iniziale |
 
-Una richiesta già partita non si annulla: se la risposta arriva, si registra. D-86 ferma gli aggiornamenti, non le riletture; D-93 dovrà fermare entrambi.
+Una richiesta già partita non si annulla: se la risposta arriva, si registra. D-86 ferma gli aggiornamenti, non le riletture; una [sospensione dopo un ripristino](#consegna-sospensioni) (D-93) ferma entrambi.
 
 ### Rilettura (E8)
 
@@ -675,7 +676,7 @@ notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
 | arresto ordinario | verificato in `p4-channel-rewards-operational.test.ts` |
 | `SIGKILL` del processo | verificato qui |
 | mancanza di corrente | **non verificata**: dipende anche da sistema operativo, filesystem e disco |
-| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti, esecuzioni e consegne pertinenti sospesi; Automation, Event Bus e CP9 rispettano le sospensioni, E7, E8 e la consegna non ancora). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
+| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti, esecuzioni e consegne pertinenti sospesi; Automation, Event Bus, CP9, consegna, E7 ed E8 le rispettano; mancano F4, G12 e la validazione integrata). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
 
 **Audit.** Registro, operazione d'inventario e intenzione sono lo stato operativo e si salvano nella stessa transazione. La voce di audit è solo una traccia
 e si scrive **dopo** il COMMIT: un arresto in quell'istante può lasciarla mancante per sempre. Il recupero non la legge: senza quella voce non ripartono
@@ -1152,10 +1153,10 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 
 ## Ripristino di un backup: finalizzazione durevole (in sviluppo per la 0.4.0)
 
-> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1, .3.2b, .3.3b, .3.4b e .3.4c) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
+> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1, .3.2b, .3.3b, .3.4b, .3.4c e .3.4d) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
 > Bridge), lo spegnimento dei collegamenti, le [sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040) e l'audit avvengano sempre, prima che
-> parta qualunque modulo. Comprende le esecuzioni e le consegne che potrebbero ripetere effetti su un riscatto. Automation, l'Event Bus
-> e CP9 [rispettano le sospensioni](#sospensioni-rispettate); la consegna, E7 ed E8 non ancora. **Da sola questa parte non va pubblicata**, e i collegamenti restano non attivabili.
+> parta qualunque modulo. Comprende le esecuzioni e le consegne che potrebbero ripetere effetti su un riscatto. Automation, l'Event Bus,
+> CP9, la consegna, E7 ed E8 [rispettano le sospensioni](#sospensioni-rispettate). **Da sola questa parte non va pubblicata**, e i collegamenti restano non attivabili.
 
 ### Il difetto corretto
 
@@ -1199,7 +1200,7 @@ Una sola transazione con `synchronous = FULL`, in quest'ordine: revoca delle ses
 delle esecuzioni e delle consegne, audit `backup.restored`. Il marker si toglie solo dopo aver riletto la riga di finalizzazione.
 
 - **Idempotenza.** Un `restoreId` già registrato non ripete revoche, sospensioni né audit: resta da togliere il marker. Si guarda la registrazione, mai l'audit.
-- **Protocollo.** Dice che cosa ha scritto la transazione, non che cosa controlla il codice in esecuzione: i controlli di CP9, E7 ed E8 non saranno
+- **Protocollo.** Dice che cosa ha scritto la transazione, non che cosa controlla il codice in esecuzione: i controlli di consegna, CP9, E7 ed E8 non sono
   attestati da questa riga, e il completamento di D-93 lo attesteranno la documentazione e la validazione integrata.
 
   | `protocol` | Protezioni applicate |
@@ -1328,15 +1329,15 @@ In più, una volta e fuori dalla suite: backup creato dal codice server della 0.
 
 ### Mancano, per completare D-93
 
-Controlli in consegna, E7 ed E8 (.3.4d); [modifica di un'azione prima che parta](#limite-provvisorio-f4) (.3.4e); revisione complessiva (.3.4f), con il
+[Modifica di un'azione prima che parta](#limite-provvisorio-f4) e legame con le esecuzioni sospese oltre la cronologia (.3.4e); revisione complessiva (.3.4f), con il
 controllo esplicito all'avvio che `restore_holds` esista e la sua prova permanente;
 validazione integrata (.3.5), recupero amministrativo e riattivazione (4.6.3). La politica per i riscatti assenti dal backup è **provvisoria**: il solo limite
 temporale non basta e serve una decisione prima dell'attivazione.
 
 ## Sospensioni dopo un ripristino (in sviluppo per la 0.4.0)
 
-> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b, .3.3b, .3.4b e .3.4c, protocollo 3. Oggi la rispettano solo
-> [Automation, l'Event Bus](#sospensioni-rispettate) e [CP9](#cp9-sospensioni): D-93 resta incompleta e i collegamenti restano non attivabili.
+> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b, .3.3b, .3.4b, .3.4c e .3.4d, protocollo 3. La rispettano
+> [Automation, l'Event Bus](#sospensioni-rispettate), [CP9](#cp9-sospensioni) e [consegna, E7 ed E8](#consegna-sospensioni): D-93 resta incompleta e i collegamenti restano non attivabili.
 
 Un backup riporta collegamenti accesi e riscatti a metà che nel frattempo possono essere stati conclusi. Durante la finalizzazione,
 `channel-rewards-restore.ts` spegne i collegamenti e registra in `restore_holds` ciò che era aperto. Solo SQL sincrono: nessuna richiesta a Twitch,
@@ -1471,7 +1472,7 @@ I primi sette conteggi riguardano solo collegamenti e riscatti, come nel protoco
 
 <a id="sospensioni-rispettate"></a>
 
-### Chi rispetta le sospensioni (Step 4.6.2c.3.4b e .3.4c)
+### Chi rispetta le sospensioni (Step 4.6.2c.3.4b, .3.4c e .3.4d)
 
 `core/restore-holds.ts` risponde a una sola domanda: questo elemento ha una sospensione non rilasciata? È sincrono, non scrive, non conserva risposte e usa
 l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai «non sospeso», e non diventa un falso `restore_hold`.
@@ -1484,6 +1485,9 @@ l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai �
 | nuovo tentativo dopo un errore | non si crea | non si crea, **neanche se era ordinaria** |
 | Riprova su una consegna | 409 `restore_hold`, riga identica | errore 500, riga identica |
 | `twitch.redemption_status` su un riscatto sospeso ([CP9](#cp9-sospensioni)) | la sotto-azione fallisce con `restore_hold`, nessun aggiornamento parte | fallisce con un errore diverso, nessun aggiornamento parte |
+| `community.channel_reward` su un riscatto sospeso, o di un collegamento sospeso ([consegna](#consegna-sospensioni)) | `not_applicable` con `restore_hold`, nessuna scrittura; il nodo non fallisce | il nodo fallisce, nessuna scrittura |
+| primo invio automatico (E7) | trattenuto con `restore_hold`, intenzione aperta | trattenuto con `check_failed`, intenzione aperta |
+| rilettura automatica (E8) | nessuna lettura e nessuna scrittura | nessuna lettura, intenzione aperta |
 | consegna di nuovo in attesa o in corso | torna `dead` con gli stessi tentativi e la stessa scadenza; gli altri sottoscrittori proseguono | nulla si consegna; il bus ci riprova dopo 5 secondi, come per ogni errore del database |
 
 - **Ordine dei controlli.** Sessione, permessi, corpo e 404 vengono prima e non cambiano; `restore_hold` precede gli altri 409. Nessuna attesa separa il controllo
@@ -1504,7 +1508,7 @@ l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai �
   alla prima occasione ordinaria (una nuova esecuzione, la fine di un'altra, il salvataggio di una coda) o al riavvio. Restano invece ferme le esecuzioni ordinarie
   rimaste senza nuovo tentativo, comprese quelle interrotte da un avvio non riuscito: vanno cercate tra «fallite» e «interrotte» e rieseguite a mano, se opportuno.
 - **Restano possibili** gli avvii indipendenti: eseguire di nuovo l'azione, o aprire il debugger sull'azione, non richiama un'esecuzione sospesa. Su un riscatto
-  sospeso CP9 li ferma comunque; per la consegna, E7 ed E8 servono i controlli di .3.4d.
+  sospeso li fermano comunque CP9, la consegna, E7 ed E8.
 - **Audit.** Una richiesta bloccata lascia una voce: `automation.restore_hold_blocked` (dettagli: solo l'operazione) o `events.restore_hold_blocked`; mai argomenti o
   contenuto dell'evento. Se non si scrive, la richiesta resta bloccata e l'errore è nel log. Gli arresti automatici non hanno audit: sono nella
   cronologia, nel motivo della riga e nel log. Il motivo scritto dalla finalizzazione si conserva; un altro errore resta in coda al nuovo.
@@ -1531,10 +1535,38 @@ debugger con effetti reali, azione figlia, macro, nuovo tentativo o Riesegui. Il
   token; con «continua in caso di errore» l'azione prosegue, e gli altri suoi effetti avvengono. Rilasciata la sospensione, nulla riparte da solo.
 - **Diagnostica.** Cronologia (con l'origine dell'avvio), traccia del nodo e log del motore. **Nessuna voce di audit**: `automation.restore_hold_blocked` riguarda le
   richieste su un'esecuzione sospesa, non un'azione che fallisce mentre è in corso.
-- **Non riguarda** le operazioni interne sui riscatti usate da E7 ed E8, che hanno un percorso proprio (.3.4d), né le altre azioni Twitch.
+- **Non riguarda** le operazioni interne sui riscatti usate da E7 ed E8, che hanno [un controllo proprio](#consegna-sospensioni), né le altre azioni Twitch.
 - **Costo**, su un Mac con altro lavoro in corso (media 6–7), 20.000 letture per caso: mediana 1,2–1,6 µs per lettura con 0, 1.000 e 100.000 sospensioni attive (2,3–2,7 µs
   se l'id contiene maiuscole, perché le letture sono due), sull'indice `restore_holds_active`. L'intero percorso nel connettore, con un Twitch locale simulato, resta a circa 0,14 ms,
   3–4 µs in più di prima; con Twitch vero pesa la rete. Non sono misure su ARM64 con UmbrelOS.
+
+<a id="consegna-sospensioni"></a>
+
+#### Consegna, primo invio e rilettura di un riscatto sospeso (Step 4.6.2c.3.4d)
+
+Conta la sospensione attiva del **riscatto** oppure del **collegamento** da cui dipende: quello registrato con il riscatto o, se il riscatto è nuovo, quello attuale
+della ricompensa. Le identità sono quelle scritte dalla finalizzazione. Provenienza e corrispondenza con il riscatto registrato si verificano prima, come sempre.
+
+- **Consegna.** Il controllo è in `ChannelRewardDelivery`, dentro la transazione e prima di ogni scrittura: vale per tutti i percorsi. Il riscatto non si acquisisce,
+  non si consegna, non si annota e non genera intenzioni, qualunque sia il suo stato. L'esito è `not_applicable` con `restore_hold`: **non è un rifiuto**, quindi non può
+  portare a un annullamento su Twitch. Stato locale, stato remoto, intenzione ed `error_code` restano com'erano, anche se incoerenti.
+- **Già consegnato (G5).** Anche un riscatto sospeso e dimostrabilmente già consegnato riceve `restore_hold`, non `already_delivered`. La sola lettura sarebbe possibile, ma
+  `already_delivered` riempie anche oggetto e quantità, e un'azione dell'utente può farne dipendere altri effetti. Scelta conservativa: G5 si riesamina con i wrapper operativi (4.6.2d).
+- **Collegamento sospeso (G4).** Ferma ciò che usa la sua autorità, compreso il riconoscimento di una consegna precedente. Non ferma un aggiornamento CP9
+  indipendente su un riscatto libero della stessa ricompensa. Riaccendere il collegamento **non** è un rilascio. Un collegamento nuovo per la stessa ricompensa non eredita la
+  sospensione: vale solo per i riscatti nuovi, mentre quelli già registrati restano legati al vecchio.
+- **Primo invio (E7).** Si ricontrolla negli stessi punti degli altri controlli, compreso subito prima di ogni invio e del secondo dopo un 401. L'autorizzazione si consuma e non si
+  ricrea; sul riscatto non si annota nulla. Resta la voce di audit già prevista per ogni invio trattenuto, con motivo `restore_hold`.
+- **Risposta a una richiesta già partita.** Si registra anche se nel frattempo l'elemento risulta sospeso: è un fatto avvenuto, non un nuovo invio. Dopo un 404, invece, la rilettura
+  sarebbe una richiesta nuova: non parte, e resta `remote_not_found` con l'intenzione aperta. Oggi il caso è solo teorico, perché le sospensioni nascono prima dell'avvio dei moduli.
+- **Rilettura (E8, G6).** Nessuna lettura, nessuna scrittura e nessuna voce di audit; l'intenzione resta aperta per il recupero amministrativo (4.6.3), che sarà un'operazione distinta.
+- **Tentativi e «continua in caso di errore».** `restore_hold` non fa fallire il nodo: nessun tentativo si consuma e i nodi successivi proseguono, come per ogni altro esito
+  negativo. **Un effetto da concedere solo a consegna avvenuta va legato a `%channelRewardStatus%`.** Con le sospensioni illeggibili il nodo invece fallisce: valgono i tentativi già
+  previsti e, con «continua», il resto dell'azione prosegue senza consegna. Un database occupato resta `temporary` con `database_busy`.
+- **Diagnostica.** Argomenti dell'esecuzione, traccia e cronologia. **Nessuna voce di audit nuova**: la politica comune è in .3.4f.
+- **Non copre** i riscatti conclusi prima del backup o assenti dal registro (politica provvisoria), né le modifiche manuali dell'inventario.
+- **Costo**, su un Mac molto carico (media 20), quindi indicativo: le due letture del controllo richiedono in mediana 2,3–2,8 µs con 0, 1.000 e 100.000 sospensioni attive, sull'indice
+  `restore_holds_active` e senza memoria. La consegna intera nel servizio resta a circa 0,2 ms, 1–3 µs in più di prima; una consegna ripetuta a circa 0,03 ms. Non sono misure su ARM64 con UmbrelOS.
 
 ### Prestazioni
 
@@ -1601,12 +1633,14 @@ sovrappongono in ogni caso: nessun rallentamento attribuibile alla modifica.
   24 alterazioni volute del codice, in una copia esterna: tutte rilevate da un confronto, nessuna solo per tempo scaduto.
 - CP9: `twitch-redemption-restore-holds.test.ts` (16 test), con server, motore, bus e SQLite veri e un Twitch **simulato** che conta le richieste ricevute; sospensioni sintetiche e,
   in una prova, scritte dalla finalizzazione vera prima del riavvio. Altre 22 alterazioni volute, tutte rilevate da un confronto. Non è la validazione completa di D-93 (.3.5).
+- Consegna, E7 ed E8: `channel-rewards-restore-holds.test.ts` (23 test), con server, motore, bus, Community, inventario e SQLite veri e un Twitch **simulato**. Le 48 combinazioni di stato
+  locale, intenzione e stato remoto, ognuna con collegamento, riscatto o entrambi sospesi, si confrontano con le tabelle intere e con le richieste ricevute. Una prova usa la finalizzazione vera e due avvii.
+  Altre 27 alterazioni volute, tutte rilevate da un confronto. Le sospensioni che compaiono durante un'attesa sono inserite dalla prova. Non è la validazione completa di D-93 (.3.5).
 
 ### Limiti
 
-- **Le sospensioni dei collegamenti non sono ancora consultate da nessuno, quelle dei riscatti solo da CP9**: mancano la consegna, E7 ed E8 (.3.4d). Un avvio nuovo e indipendente non è
-  fermato dalla sospensione di un'esecuzione. Oggi un riscatto ripristinato non si consegna comunque, perché il suo collegamento è spento; un'esecuzione che lo
-  raggiunge può però modificarne alcuni dati (`error_code`, `updated_at`), o registrare l'esito di una consegna già presente nell'inventario.
+- Un avvio nuovo e indipendente non è fermato dalla sospensione di un'**esecuzione**. Se riguarda un riscatto o un collegamento sospeso lo fermano consegna, CP9, E7 ed E8; gli
+  altri effetti dell'azione avvengono.
 - **Database già finalizzati con il protocollo 3.** Nessuna conversione né sospensione retroattiva: sono protetti solo gli elementi sospesi allora. Prima della
   pubblicazione serve una procedura esplicita per i database di sviluppo interessati e per i marker non compatibili; oggi non esiste.
 - **Riesecuzione di un'esecuzione conclusa prima del backup.** Non è sospesa e si può rieseguire: può ripetere effetti già avvenuti. Problema aperto, da esaminare
@@ -1722,5 +1756,6 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   transazioni dello store: `integration-config-store.test.ts`;
   finalizzazione di un ripristino, con SIGKILL: `restore-safety.test.ts`; sospensioni di collegamenti e riscatti: `channel-rewards-restore.test.ts`;
   sospensioni di esecuzioni e consegne: `channel-rewards-restore-runs.test.ts`; loro rispetto in Automation e nell'Event Bus: `restore-holds.test.ts`,
-  `automation-restore-holds.test.ts`, `eventbus-restore-holds.test.ts`; in CP9: `twitch-redemption-restore-holds.test.ts`.
+  `automation-restore-holds.test.ts`, `eventbus-restore-holds.test.ts`; in CP9: `twitch-redemption-restore-holds.test.ts`;
+  in consegna, E7 ed E8: `channel-rewards-restore-holds.test.ts`.
 - **Non verificato con un account Twitch reale.**

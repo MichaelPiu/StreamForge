@@ -8,11 +8,14 @@
  * Un'intenzione trovata nel database non autorizza nulla. Dopo un arresto, un esito incerto o un invio trattenuto resta aperta e si
  * può solo rileggere. Non c'è garanzia di una sola applicazione su Twitch, e una lettura non dice chi ha cambiato lo stato.
  *
+ * Un riscatto sospeso dopo un ripristino, o il cui collegamento lo è (D-93, Step 4.6.2c.3.4d), non si aggiorna e non si rilegge: intenzione e
+ * stato restano com'erano. La risposta a una richiesta già partita si registra comunque, perché è un fatto avvenuto e non un nuovo invio.
+ *
  * Nessuna transazione resta aperta durante un'attesa: dopo ogni risposta si riparte dallo stato salvato in quel momento.
  */
 import { AuditLog } from '../../core/audit.ts';
 import type { FinalStatus, RemoteRedemption, TwitchRedemptions } from '../../integrations/twitch/redemptions.ts';
-import { redemptionRef, remoteConfigIssue, type ChannelRewardDelivery, type FirstSend, type FirstSendGrant, type RemoteConfigIssue } from './channel-rewards-delivery.ts';
+import { redemptionRef, remoteConfigIssue, rewardHeld, type ChannelRewardDelivery, type FirstSend, type FirstSendGrant, type RemoteConfigIssue } from './channel-rewards-delivery.ts';
 import { INTENT, type ChannelRewardsStore, type RemoteIntent, type RewardRedemptionKey, type RewardRedemptionRow } from './channel-rewards-store.ts';
 
 /** Un'altra automazione può aggiornare lo stesso riscatto (D-86)? Solo `clear` permette l'invio. */
@@ -32,6 +35,8 @@ export interface RemotePorts {
 export type WithheldReason =
   | RemoteConfigIssue
   | 'intent_missing'
+  /** Sospeso dopo un ripristino: nulla si annota sul riscatto. */
+  | 'restore_hold'
   | 'remote_final'
   | 'local_mismatch'
   | 'exclusivity_unchecked'
@@ -119,15 +124,22 @@ export class ChannelRewardRemote {
     if (out.heldBack) details.heldBack = blocked ?? out.heldBack;
     if (out.outcome === 'invalid_request' || out.outcome === 'forbidden') return this.close(g, out.outcome, details);
     if (out.outcome !== 'not_found') return this.keep(g, 'refused', out.outcome, details);
-    // 404: può voler dire «già concluso». Una sola lettura, mai un altro aggiornamento.
+    // 404: può voler dire «già concluso». Una sola lettura, mai un altro aggiornamento; nessuna se nel frattempo è sospeso o non si può sapere.
+    if (this.heldNow(g.key) !== false) return this.keep(g, 'refused', out.outcome, details);
     return this.look(g, rewardId, ops, 'not_found', details);
   }
 
-  /** Rilegge un'intenzione aperta, anche dopo un riavvio. Non richiede né ottiene un'autorizzazione all'invio. */
+  /**
+   * Rilegge un'intenzione aperta, anche dopo un riavvio. Non richiede né ottiene un'autorizzazione all'invio. Se è sospesa non legge e non
+   * scrive nulla, neppure nell'audit (G6): la lettura voluta da un amministratore sarà un'operazione distinta (4.6.3).
+   */
   async reconcile(key: RewardRedemptionKey): Promise<RemoteResult> {
     const row = this.store.redemption(key);
     if (!row?.remotePending) return { status: 'no_intent', code: null, intent: 'closed', persisted: true, audited: true };
     const g: FirstSendGrant = { key: { platform: row.platform, broadcasterId: row.broadcasterId, redemptionId: row.redemptionId }, wanted: row.remotePending };
+    const held = this.heldNow(g.key);
+    if (held) return { status: 'withheld', code: 'restore_hold', intent: 'open', persisted: true, audited: true };
+    if (held === null) return this.keep(g, 'unread', 'check_failed', {}, false);
     let ops: Handle | null = null;
     try {
       ops = this.p.redemptions(g.key.broadcasterId);
@@ -137,11 +149,21 @@ export class ChannelRewardRemote {
     return ops ? this.look(g, row.rewardId, ops, null) : this.keep(g, 'unread', 'connector_unavailable', {}, false);
   }
 
+  /** `null`: non si può sapere, e quindi nessuna nuova richiesta. */
+  private heldNow(key: RewardRedemptionKey): boolean | null {
+    try {
+      return rewardHeld(this.store.db, key, this.store.redemption(key)?.linkId ?? null);
+    } catch {
+      return null;
+    }
+  }
+
   /** Tutti i controlli locali e sincroni; `null` se l'invio è ancora consentito. */
   private blockedBy(g: FirstSendGrant): WithheldReason | null {
     try {
       const row = this.store.redemption(g.key);
       if (!row) return 'intent_missing';
+      if (rewardHeld(this.store.db, g.key, row.linkId)) return 'restore_hold';
       if (row.remoteStatus === 'fulfilled' || row.remoteStatus === 'canceled') return 'remote_final';
       if (row.remotePending !== g.wanted) return 'intent_missing';
       if ((row.localStatus !== 'delivered' && row.localStatus !== 'rejected') || INTENT[row.localStatus] !== g.wanted || !this.delivery.coherent(row)) return 'local_mismatch';
@@ -185,7 +207,8 @@ export class ChannelRewardRemote {
   }
 
   private withheld(g: FirstSendGrant, reason: string, details: Details = {}): RemoteResult {
-    return this.keep(g, 'withheld', 'not_sent', { ...details, reason }, true, reason);
+    // Una sospensione non è un esito: non si scrive sul riscatto.
+    return this.keep(g, 'withheld', 'not_sent', { ...details, reason }, reason !== 'restore_hold', reason);
   }
 
   /** L'intenzione resta com'è; su un riscatto consegnato, finché è aperta, si annota il motivo. */

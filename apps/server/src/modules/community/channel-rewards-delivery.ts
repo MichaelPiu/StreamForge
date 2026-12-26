@@ -17,9 +17,14 @@
  * Intenzione remota (Step 4.6.2c.2c, D-85). Se il collegamento lo prevede, l'esito locale e l'intenzione di aggiornare Twitch si
  * scrivono insieme. L'intenzione salvata non autorizza un invio: l'autorizzazione al primo e unico invio automatico è un oggetto in
  * memoria (`FirstSend`), rilasciato solo a transazione esterna confermata. Dopo un riavvio, un nuovo tentativo o Riesegui non esiste più.
+ *
+ * Sospensioni dopo un ripristino (D-93, Step 4.6.2c.3.4d). Se il riscatto o il suo collegamento è sospeso non si acquisisce, non si consegna,
+ * non si riconosce e non si annota nulla: si controlla nella transazione, prima di ogni scrittura. Non è un rifiuto: nessuna intenzione.
  */
 import { INVENTORY_LIMITS, type ChannelRewardLink, type InventoryOperation, type StreamEvent } from '@streamforge/shared';
 import { AuditLog } from '../../core/audit.ts';
+import type { Database } from '../../core/db/database.ts';
+import { isHeld } from '../../core/restore-holds.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
 import { eventActor } from '../automation/engine.ts';
 import { resolveProvenance, type EventProvenance } from '../automation/provenance.ts';
@@ -32,7 +37,9 @@ export type UnverifiedReason = 'no_event' | 'derived' | 'unverified' | 'not_rede
 /** Perché il riscatto non riguarda un collegamento attivo: nulla è cambiato. */
 export type NotApplicableReason = 'no_link' | 'action_link' | 'link_disabled' | 'link_archived' | 'before_activation' | 'blocked'
   /** Annullato su Twitch, o annullamento già voluto: nessuna nuova consegna (R3). */
-  | 'remote_canceled';
+  | 'remote_canceled'
+  /** Riscatto o collegamento sospeso dopo un ripristino, qualunque sia lo stato registrato: non è un esito del riscatto (D-93). */
+  | 'restore_hold';
 /** Rifiuti certi dell'inventario: definitivi per il percorso automatico, li riprende solo un operatore (D-85, D-88). */
 export type RejectionReason = Extract<InventoryErrorCode, 'not_found' | 'disabled' | 'limit' | 'blocked'>;
 /** Dati incoerenti: nessuna consegna e nessuna correzione, serve una riconciliazione. */
@@ -106,6 +113,12 @@ const SOURCE_ID = 'channel-rewards';
 export const redemptionRef = (k: RewardRedemptionKey): string => `${k.platform}:${k.broadcasterId}:${k.redemptionId}`;
 /** Chiave dell'inventario (D-81): dipende solo dall'identità canonica. */
 export const redemptionIdemKey = (k: RewardRedemptionKey): string => `cprw:${redemptionRef(k)}`;
+
+/**
+ * Il riscatto, o il collegamento da cui dipende, ha una sospensione attiva (D-93)? Un collegamento sospeso ferma ciò che usa la sua autorità,
+ * non ogni riscatto della ricompensa (G4). Sincrona e senza memoria; un errore di lettura si propaga e non vale mai «libero».
+ */
+export const rewardHeld = (db: Database, k: RewardRedemptionKey, linkId: string | null): boolean => isHeld(db, 'redemption', redemptionRef(k)) || (linkId !== null && isHeld(db, 'link', linkId));
 
 /** Istante UTC della notifica Twitch (RFC 3339, fino ai nanosecondi) in millisecondi; `null` se non è valido. */
 export function parseRedeemedAt(v: unknown): number | null {
@@ -227,10 +240,12 @@ export class ChannelRewardDelivery {
     const known = this.store.redemption(r);
     if (known) {
       if (known.rewardId !== r.rewardId || known.user.toLowerCase() !== r.user || known.redeemedAt !== r.redeemedAt) return { status: 'conflict', error: 'redemption_mismatch' };
+      if (this.held(known, known.linkId)) return { status: 'not_applicable', error: 'restore_hold' };
       return this.advance(known, r, fresh);
     }
     // Canale e ricompensa del riscatto coincidono con quelli del collegamento perché è così che lo si cerca.
     const link = this.store.linkOf(r.broadcasterId, r.rewardId);
+    if (this.held(r, link?.id ?? null)) return { status: 'not_applicable', error: 'restore_hold' };
     if (!link) return { status: 'not_applicable', error: 'no_link' };
     if (link.kind !== 'inventory') return { status: 'not_applicable', error: 'action_link' };
     const closed = this.closed(link.id, r.redeemedAt);
@@ -238,6 +253,16 @@ export class ChannelRewardDelivery {
     const { row } = this.store.acquire({ linkId: link.id, redemptionId: r.redemptionId, user: r.user, redeemedAt: r.redeemedAt, at: this.p.now() })!;
     if (r.remote) this.store.observeRemote(row, r.remote, this.p.now());
     return this.advance(r.remote ? this.store.redemption(row)! : row, r, fresh);
+  }
+
+  /** Una lettura non riuscita annulla la transazione, con un errore diverso dalla sospensione; un database occupato resta temporaneo. */
+  private held(k: RewardRedemptionKey, linkId: string | null): boolean {
+    try {
+      return rewardHeld(this.store.db, k, linkId);
+    } catch (e) {
+      if (isBusy(e)) throw e;
+      throw new Error(`Consegna Channel Points: impossibile verificare le sospensioni dopo un ripristino (${e instanceof Error ? e.message : String(e)})`, { cause: e });
+    }
   }
 
   /** Motivo per cui il collegamento non può consegnare ora; vale anche per un riscatto già registrato ma non concluso. */
