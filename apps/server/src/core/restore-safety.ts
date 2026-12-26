@@ -9,7 +9,7 @@ import type { Migration } from './db/migrate.ts';
 import type { Logger } from './logger.ts';
 
 /**
- * Finalizzazione durevole di un ripristino (D-93, Step 4.6.2c.3.1 e .3.2b).
+ * Finalizzazione durevole di un ripristino (D-93, Step 4.6.2c.3.1, .3.2b e .3.3b).
  *
  * Dopo un ripristino alcune protezioni vanno applicate prima che parta qualunque modulo. Finché non sono confermate su disco esiste
  * sempre almeno un marker nella cartella `restore/`: `pending.json` (ripristino da applicare), poi `finalize.json` (applicato, da
@@ -17,10 +17,11 @@ import type { Logger } from './logger.ts';
  *
  * Il protocollo dice che cosa ha scritto la transazione, non che cosa controlla il codice in esecuzione:
  * 1 = revoca di sessioni e dispositivi Bridge, con audit; 2 = protocollo 1, più collegamenti Channel Points spenti e sospesi e riscatti
- * aperti sospesi. Esecuzioni e consegne non sono sospese e nessuno consulta ancora le sospensioni: D-93 non è completa. Chi in futuro
- * aggiungerà protezioni dovrà usare un numero maggiore; le righe già scritte non si convertono.
+ * aperti sospesi; 3 = protocollo 2, più esecuzioni e consegne ad Automation pertinenti fermate e sospese. Nessun percorso consulta ancora
+ * le sospensioni (consegna, CP9, E7, E8, Riesegui, Riprova): D-93 non è completa. Chi in futuro aggiungerà protezioni dovrà usare un numero
+ * maggiore; le righe già scritte non si convertono.
  */
-export const RESTORE_PROTOCOL = 2;
+export const RESTORE_PROTOCOL = 3;
 
 export const RESTORE_SAFETY_MIGRATIONS: Migration[] = [
   {
@@ -404,7 +405,7 @@ export function finalizeRestore(
       }),
     );
     if (!isFinalized(db, m)) throw new RestoreSafetyError('not_confirmed', 'La finalizzazione del ripristino non risulta registrata');
-    log.warn({ restoreId: m.restoreId, protocol: RESTORE_PROTOCOL, ...held }, 'Ripristino finalizzato: sessioni e dispositivi Bridge revocati, collegamenti e riscatti Channel Points sospesi');
+    log.warn({ restoreId: m.restoreId, protocol: RESTORE_PROTOCOL, ...held }, 'Ripristino finalizzato: sessioni e dispositivi Bridge revocati, collegamenti, riscatti, esecuzioni e consegne Channel Points sospesi');
   }
   // Il marker si toglie per ultimo: finché resta un temporaneo o una cartella non è sincronizzata, o se ci si ferma a metà, il prossimo avvio
   // riprende da qui.

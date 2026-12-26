@@ -175,7 +175,7 @@ const sameDefinition = (run: LiveRun, r: Reach, snap: AutomationSnapshot) => !r.
 const unclear = (r: Reach) => r.dynamic.size > 0 || r.opaque.size > 0 || r.truncated;
 
 /** Come il motore: senza `__actor` è amministrativo solo un avvio diretto. */
-function readActor(run: LiveRun): string | null {
+export function readActor(run: LiveRun): string | null {
   const v = run.args[ACTOR_ARG];
   if (v === undefined) return /^(manual|api):/.test(run.source) ? null : ACTOR_UNVERIFIED;
   return v === ACTOR_ADMIN ? null : typeof v === 'string' && v ? v : ACTOR_UNVERIFIED;

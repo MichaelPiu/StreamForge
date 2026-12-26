@@ -810,6 +810,7 @@ export class AutomationStore {
    * (`event:<eventId>:<triggerId>`) resta finché la consegna di quell'evento a `subscriber` non è «done»:
    * la sua riga è ciò che impedisce, con l'indice unico su `source`, una seconda esecuzione dello stesso
    * evento e trigger quando la consegna viene ripetuta (riavvio, nuovo tentativo, retry manuale di una «dead»).
+   * Un'esecuzione con una sospensione attiva dopo un ripristino (D-93) resta finché non è rilasciata: è ciò che il recupero dovrà esaminare.
    * L'id dell'evento è un ULID senza «:», quindi è il tratto tra «event:» e il primo «:» successivo.
    */
   pruneRuns(olderThanMs: number, subscriber: string): number {
@@ -819,7 +820,8 @@ export class AutomationStore {
          AND NOT (source LIKE 'event:%' AND EXISTS (
            SELECT 1 FROM event_deliveries d
            WHERE d.event_id = substr(automation_runs.source, 7, instr(substr(automation_runs.source, 7), ':') - 1)
-             AND d.subscriber = ? AND d.status <> 'done'))`,
+             AND d.subscriber = ? AND d.status <> 'done'))
+         AND NOT EXISTS (SELECT 1 FROM restore_holds h WHERE h.kind = 'run' AND h.ref = automation_runs.id AND h.released_at IS NULL)`,
       [now() - olderThanMs, subscriber],
     ).changes;
   }

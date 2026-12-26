@@ -31,6 +31,8 @@ const RANK = { conflict: 0, uncertain: 1, info: 2 } as const;
 
 /** Sotto-azioni i cui effetti non si leggono dai parametri: codice, rete, eventi e premi che avviano altre azioni. */
 const OPAQUE = new Set(['core.script', 'core.trigger_custom_event', 'net.fetch', 'community.buy']);
+/** Sotto-azioni che aggiornano un riscatto su Twitch: ciò che D-86 cerca. */
+const MANAGERS: ReadonlySet<string> = new Set(['twitch.redemption_status']);
 /** Testo che il motore sostituisce al momento dell'esecuzione (automation/vars.ts). */
 const DYNAMIC = /%[A-Za-z_][\w.]*%|~[A-Za-z_][\w.]*~|\$[A-Za-z]+\(/;
 
@@ -116,7 +118,7 @@ function eachNode(a: ActionDef, budget: ScanBudget, fn: (n: SubActionNode) => vo
 const enables = (n: SubActionNode) => n.type === 'core.set_action_state' && n.params.enabled !== false;
 
 /** `force`: esegue anche le radici spente, o ogni azione spenta raggiunta. `dormant`: spente chiamate con attesa, che ora il motore salterebbe. */
-function walk(s: AutomationSnapshot, roots: Iterable<string>, budget: ScanBudget, force: 'none' | 'roots' | 'all'): Reach & { dormant: Set<string> } {
+function walk(s: AutomationSnapshot, roots: Iterable<string>, budget: ScanBudget, force: 'none' | 'roots' | 'all', managers: ReadonlySet<string>): Reach & { dormant: Set<string> } {
   const out = { visited: new Set<string>(), referenced: new Set<string>(), loose: false, managers: new Set<string>(), dynamic: new Set<string>(), opaque: new Set<string>(), truncated: false, dormant: new Set<string>() };
   const todo = [...roots].map((id) => ({ id, force: force !== 'none' }));
   /** Azioni che le stesse azioni visitate riattivano, per id come fa il motore. */
@@ -144,7 +146,7 @@ function walk(s: AutomationSnapshot, roots: Iterable<string>, budget: ScanBudget
     out.dormant.delete(a.id);
     out.visited.add(a.id);
     const whole = eachNode(a, budget, (n) => {
-      if (n.type === 'twitch.redemption_status') out.managers.add(a.id);
+      if (managers.has(n.type)) out.managers.add(a.id);
       // Senza attesa il motore accoda l'azione e poi la esegue senza guardare se è attiva.
       else if (n.type === 'core.run_action') follow(a.id, n.params.actionId, false, n.params.wait === false);
       else if (n.type === 'core.call_macro') follow(a.id, n.params.macroId, true, false);
@@ -165,12 +167,12 @@ function walk(s: AutomationSnapshot, roots: Iterable<string>, budget: ScanBudget
  * Visita le azioni raggiungibili dalle radici, seguendo i riferimenti fissi. Le radici spente si saltano (nessun trigger le avvia),
  * salvo `force`: un'esecuzione già creata parte comunque. Un'azione spenta chiamata con attesa oggi non farebbe nulla: se potrebbe
  * aggiornare un riscatto e qualche automazione può riattivarla (anche con un riferimento dinamico), quell'automazione è un effetto
- * indiretto.
+ * indiretto. `managers`: tipi di sotto-azione da cercare; quelli predefiniti sono quelli di D-86.
  */
-export function reach(s: AutomationSnapshot, roots: Iterable<string>, budget: ScanBudget, force = false): Reach {
-  const out = walk(s, roots, budget, force ? 'roots' : 'none');
+export function reach(s: AutomationSnapshot, roots: Iterable<string>, budget: ScanBudget, force = false, managers: ReadonlySet<string> = MANAGERS): Reach {
+  const out = walk(s, roots, budget, force ? 'roots' : 'none', managers);
   for (const id of out.truncated ? [] : out.dormant) {
-    const asleep = walk(s, [id], budget, 'all');
+    const asleep = walk(s, [id], budget, 'all', managers);
     if (asleep.truncated) out.truncated = true;
     if (!asleep.managers.size && !asleep.dynamic.size && !asleep.opaque.size) continue;
     if (!budget.enablers) {
