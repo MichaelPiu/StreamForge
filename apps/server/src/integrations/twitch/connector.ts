@@ -1,6 +1,7 @@
 import type { Connector, ConnectorContext } from '../../core/integrations.ts';
-import { OutboundError, OutboundHttp } from '../../core/net/outbound.ts';
+import { OutboundError, type OutboundHttp } from '../../core/net/outbound.ts';
 import { SentRegistry, currentOrigin, freshOrigin } from '../../core/origin.ts';
+import { RestoreHoldError } from '../../core/restore-holds.ts';
 import type { IntegrationConfigStore } from '../config-store.ts';
 import { type Exchange, type HeldReason, type HttpReply, TwitchRedemptions, twitchErrorMessage } from './redemptions.ts';
 
@@ -161,6 +162,9 @@ export class TwitchError extends Error {
   }
 }
 
+/** Il riscatto ha una sospensione attiva dopo un ripristino (D-93)? Sincrona; un errore di lettura si propaga e impedisce l'invio. */
+export type RedemptionHeld = (broadcasterId: string, redemptionId: string) => boolean;
+
 /** Perché non si è potuto sapere a chi appartiene il token: la richiesta che lo avrebbe usato non è partita. */
 function verificationFailure(e: unknown): HeldReason {
   if (e instanceof OutboundError) return e.code === 'timeout' ? 'verification_timeout' : e.code === 'rate_limited' ? 'local_rate_limit' : 'verification_failed';
@@ -231,6 +235,7 @@ export class TwitchConnector implements Connector {
   private readonly sent = new SentRegistry();
 
   private readonly outbound: OutboundHttp;
+  private readonly redemptionHeld: RedemptionHeld;
 
   /**
    * Richieste HTTP verso Twitch tramite il client in uscita comune (timeout, limite di
@@ -242,8 +247,10 @@ export class TwitchConnector implements Connector {
     return { ok: r.ok, status: r.status, json: async () => r.json(), text: async () => r.text() };
   }
 
-  constructor(cfg: IntegrationConfigStore, endpoints: TwitchEndpoints = TWITCH_ENDPOINTS, outbound: OutboundHttp = new OutboundHttp()) {
+  /** `redemptionHeld` non ha un predefinito: chi costruisce il connettore non può dimenticare le sospensioni. */
+  constructor(cfg: IntegrationConfigStore, endpoints: TwitchEndpoints, outbound: OutboundHttp, redemptionHeld: RedemptionHeld) {
     this.outbound = outbound;
+    this.redemptionHeld = redemptionHeld;
     this.cfg = cfg;
     this.ep = endpoints;
   }
@@ -470,8 +477,9 @@ export class TwitchConnector implements Connector {
    * account e token incoerenti già salvati: confrontare la sola configurazione non basta. Parte esattamente il token appena
    * verificato, senza attese dopo l'ultimo controllo. Come in `helix`, dopo un 401 (richiesta non eseguita) un solo rinnovo e mai
    * un token di un'altra sessione; ogni altro errore, timeout compreso, non si ripete.
+   * `check`, sincrono, si ripete subito prima di ogni invio, compreso il secondo: se lancia, quell'invio non parte.
    */
-  private async helixAs<T>(session: OAuthSession, userId: string, method: string, path: string, body?: unknown): Promise<T> {
+  private async helixAs<T>(session: OAuthSession, userId: string, method: string, path: string, body: unknown, check: () => void): Promise<T> {
     let renewed = false;
     for (let i = 0; i < 4; i++) {
       const token = this.tokenFor(session, userId);
@@ -479,6 +487,7 @@ export class TwitchConnector implements Connector {
       if (this.tokenFor(session, userId) !== token) continue; // rinnovato nel frattempo: si verifica quello nuovo
       if (owner !== null && owner !== userId) throw new TwitchError(403, 'L’autorizzazione Twitch appartiene a un altro account: nessuna richiesta inviata');
       if (owner !== null) {
+        check();
         try {
           return await this.result<T>(await this.send(token, this.config().clientId, method, path, body));
         } catch (e) {
@@ -490,6 +499,17 @@ export class TwitchConnector implements Connector {
       if (!(await this.renew(session, token)) && this.tokenFor(session, userId) === token) break;
     }
     throw new TwitchError(401, 'Autorizzazione Twitch non valida: ricollega Twitch in Integrazioni');
+  }
+
+  /** Una sospensione attiva (`restore_hold`) e una lettura non riuscita impediscono entrambe l'aggiornamento, con errori diversi. */
+  private refuseHeld(broadcasterId: string, redemptionId: string): void {
+    let held: boolean;
+    try {
+      held = this.redemptionHeld(broadcasterId, redemptionId);
+    } catch (e) {
+      throw new Error(`Riscatto non aggiornato su Twitch: impossibile verificare le sospensioni dopo un ripristino (${e instanceof Error ? e.message : String(e)})`, { cause: e });
+    }
+    if (held) throw new RestoreHoldError('Riscatto non aggiornato su Twitch: sospeso dopo il ripristino di un backup (restore_hold)');
   }
 
   /**
@@ -795,7 +815,8 @@ export class TwitchConnector implements Connector {
         // Il canale lo decide sempre chi chiama: `null` = account collegato, assente = errore (mai un ripiego silenzioso).
         if (p.broadcasterId !== null && (typeof p.broadcasterId !== 'string' || !p.broadcasterId)) throw new TwitchError(400, 'Canale del riscatto non indicato');
         const channel = p.broadcasterId ?? uid;
-        return this.helixAs(session, channel, 'PATCH', `/channel_points/custom_rewards/redemptions?${q({ broadcaster_id: channel, reward_id: String(p.rewardId), id: String(p.redemptionId) })}`, { status });
+        const id = String(p.redemptionId);
+        return this.helixAs(session, channel, 'PATCH', `/channel_points/custom_rewards/redemptions?${q({ broadcaster_id: channel, reward_id: String(p.rewardId), id })}`, { status }, () => this.refuseHeld(channel, id));
       }
       case 'twitch.reward_state':
         return this.helix(session, 'PATCH', `/channel_points/custom_rewards?${q({ broadcaster_id: uid, id: String(p.rewardId) })}`, { is_enabled: p.enabled !== false, is_paused: p.paused === true });

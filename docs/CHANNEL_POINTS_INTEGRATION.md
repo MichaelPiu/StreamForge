@@ -426,7 +426,7 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
   nessuna chiamata a Twitch automatiche; riattivazione esplicita con un nuovo `active_since`. L'assenza di una
   riga non prova nulla sullo stato in Twitch. Esistono la [finalizzazione durevole](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040)
   e la [registrazione delle sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040): collegamenti spenti,
-  riscatti aperti, esecuzioni e consegne pertinenti sospesi. Le consultano Automation e l'Event Bus; la consegna, CP9, E7 ed E8 non ancora.
+  riscatti aperti, esecuzioni e consegne pertinenti sospesi. Le consultano Automation, l'Event Bus e CP9; la consegna, E7 ed E8 non ancora.
 - **Sostituzione manuale di `streamforge.db`: StreamForge non può accorgersene** e nessuna protezione automatica
   scatterà. Proposta di procedura, **mai provata**: ad app ferma, mettere da parte il database con i suoi file
   `-wal` e `-shm`, copiare quello vecchio e, prima di riavviare, spegnere i collegamenti e riconciliare le
@@ -675,7 +675,7 @@ notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
 | arresto ordinario | verificato in `p4-channel-rewards-operational.test.ts` |
 | `SIGKILL` del processo | verificato qui |
 | mancanza di corrente | **non verificata**: dipende anche da sistema operativo, filesystem e disco |
-| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti, esecuzioni e consegne pertinenti sospesi; Automation ed Event Bus rispettano le sospensioni, CP9, E7, E8 e la consegna non ancora). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
+| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti, esecuzioni e consegne pertinenti sospesi; Automation, Event Bus e CP9 rispettano le sospensioni, E7, E8 e la consegna non ancora). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
 
 **Audit.** Registro, operazione d'inventario e intenzione sono lo stato operativo e si salvano nella stessa transazione. La voce di audit è solo una traccia
 e si scrive **dopo** il COMMIT: un arresto in quell'istante può lasciarla mancante per sempre. Il recupero non la legge: senza quella voce non ripartono
@@ -1071,11 +1071,12 @@ Prima di ogni aggiornamento il connettore:
 
 1. confronta il canale con l'account salvato (se è diverso o scollegato, nessuna richiesta);
 2. chiede a Twitch (`/oauth2/validate`, già in uso) a chi appartiene il token e se può gestire i riscatti;
-3. ricontrolla che account e token non siano cambiati nell'attesa e invia subito, con quello stesso token.
+3. ricontrolla che account e token non siano cambiati nell'attesa;
+4. controlla che il riscatto non sia [sospeso dopo un ripristino](#cp9-sospensioni) e invia subito, con quello stesso token.
 
 Il passo 2 resta necessario anche ora che account e token si salvano insieme: un'installazione precedente può averli
 già incoerenti nel database. Un token scaduto si rinnova una volta e si verifica di nuovo. Se la verifica non riesce, l'aggiornamento non
-parte. Nessun secondo invio usa credenziali non verificate di nuovo.
+parte. Nessun secondo invio usa credenziali non verificate di nuovo, né salta il controllo della sospensione.
 
 Costo: una richiesta in più per ogni aggiornamento, senza memoria tra una e l'altra. `/oauth2/validate` sta su un
 host diverso da Helix: nel limite interno di StreamForge (120 richieste al minuto per host) conta a parte, insieme
@@ -1143,17 +1144,18 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 - L'analisi dei conflitti (D-86) non garantisce l'assenza di altri aggiornamenti. Nella configurazione dei collegamenti non
   vede le azioni senza trigger né le esecuzioni vive; il controllo prima dell'invio le vede.
 - Tre protezioni distinte: **CP9** decide quale riscatto e quale account; **`remote_pending`** conserva
-  le richieste incerte dei collegamenti (inerte finché non si possono attivare); **D-93** ferma le esecuzioni ripristinate in Automation, ma CP9 non la consulta ancora (.3.4c).
-- **CP9 non è la protezione dopo un ripristino (D-93).** Un'esecuzione ripristinata da un backup ha una
-  provenienza autentica: può ripetere l'aggiornamento del proprio riscatto. CP9 garantisce *quale* riscatto e
-  *quale* account, non *se* sia ancora opportuno aggiornarlo.
+  le richieste incerte dei collegamenti (inerte finché non si possono attivare); **D-93** ferma
+  le esecuzioni ripristinate in Automation e, qui, ogni aggiornamento di un [riscatto sospeso](#cp9-sospensioni).
+- **CP9 da solo non è la protezione dopo un ripristino (D-93).** Le sue regole dicono *quale* riscatto e *quale* account. Se sia ancora
+  opportuno aggiornarlo lo dice soltanto la sospensione, che copre i riscatti aperti trovati nel registro durante la finalizzazione: un riscatto
+  concluso prima del backup, o mai registrato da un collegamento, non è sospeso e si può aggiornare di nuovo.
 
 ## Ripristino di un backup: finalizzazione durevole (in sviluppo per la 0.4.0)
 
-> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1, .3.2b, .3.3b e .3.4b) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
+> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1, .3.2b, .3.3b, .3.4b e .3.4c) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
 > Bridge), lo spegnimento dei collegamenti, le [sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040) e l'audit avvengano sempre, prima che
-> parta qualunque modulo. Comprende le esecuzioni e le consegne che potrebbero ripetere effetti su un riscatto. Automation e l'Event Bus
-> [rispettano le sospensioni](#sospensioni-rispettate); la consegna, CP9, E7 ed E8 non ancora. **Da sola questa parte non va pubblicata**, e i collegamenti restano non attivabili.
+> parta qualunque modulo. Comprende le esecuzioni e le consegne che potrebbero ripetere effetti su un riscatto. Automation, l'Event Bus
+> e CP9 [rispettano le sospensioni](#sospensioni-rispettate); la consegna, E7 ed E8 non ancora. **Da sola questa parte non va pubblicata**, e i collegamenti restano non attivabili.
 
 ### Il difetto corretto
 
@@ -1326,14 +1328,15 @@ In più, una volta e fuori dalla suite: backup creato dal codice server della 0.
 
 ### Mancano, per completare D-93
 
-Controlli in CP9 e nel connettore Twitch (.3.4c), in consegna, E7 ed E8 (.3.4d); [modifica di un'azione prima che parta](#limite-provvisorio-f4) (.3.4e); revisione complessiva (.3.4f);
+Controlli in consegna, E7 ed E8 (.3.4d); [modifica di un'azione prima che parta](#limite-provvisorio-f4) (.3.4e); revisione complessiva (.3.4f), con il
+controllo esplicito all'avvio che `restore_holds` esista e la sua prova permanente;
 validazione integrata (.3.5), recupero amministrativo e riattivazione (4.6.3). La politica per i riscatti assenti dal backup è **provvisoria**: il solo limite
 temporale non basta e serve una decisione prima dell'attivazione.
 
 ## Sospensioni dopo un ripristino (in sviluppo per la 0.4.0)
 
-> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b, .3.3b e .3.4b, protocollo 3. Oggi la rispettano solo
-> [Automation e l'Event Bus](#sospensioni-rispettate): D-93 resta incompleta e i collegamenti restano non attivabili.
+> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b, .3.3b, .3.4b e .3.4c, protocollo 3. Oggi la rispettano solo
+> [Automation, l'Event Bus](#sospensioni-rispettate) e [CP9](#cp9-sospensioni): D-93 resta incompleta e i collegamenti restano non attivabili.
 
 Un backup riporta collegamenti accesi e riscatti a metà che nel frattempo possono essere stati conclusi. Durante la finalizzazione,
 `channel-rewards-restore.ts` spegne i collegamenti e registra in `restore_holds` ciò che era aperto. Solo SQL sincrono: nessuna richiesta a Twitch,
@@ -1468,7 +1471,7 @@ I primi sette conteggi riguardano solo collegamenti e riscatti, come nel protoco
 
 <a id="sospensioni-rispettate"></a>
 
-### Chi rispetta le sospensioni (Step 4.6.2c.3.4b)
+### Chi rispetta le sospensioni (Step 4.6.2c.3.4b e .3.4c)
 
 `core/restore-holds.ts` risponde a una sola domanda: questo elemento ha una sospensione non rilasciata? È sincrono, non scrive, non conserva risposte e usa
 l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai «non sospeso», e non diventa un falso `restore_hold`.
@@ -1480,6 +1483,7 @@ l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai �
 | esecuzione di nuovo in corso, trovata al riavvio | torna ferma, nessun nuovo tentativo | resta interrotta, nessun nuovo tentativo, **neanche se era ordinaria** |
 | nuovo tentativo dopo un errore | non si crea | non si crea, **neanche se era ordinaria** |
 | Riprova su una consegna | 409 `restore_hold`, riga identica | errore 500, riga identica |
+| `twitch.redemption_status` su un riscatto sospeso ([CP9](#cp9-sospensioni)) | la sotto-azione fallisce con `restore_hold`, nessun aggiornamento parte | fallisce con un errore diverso, nessun aggiornamento parte |
 | consegna di nuovo in attesa o in corso | torna `dead` con gli stessi tentativi e la stessa scadenza; gli altri sottoscrittori proseguono | nulla si consegna; il bus ci riprova dopo 5 secondi, come per ogni errore del database |
 
 - **Ordine dei controlli.** Sessione, permessi, corpo e 404 vengono prima e non cambiano; `restore_hold` precede gli altri 409. Nessuna attesa separa il controllo
@@ -1499,13 +1503,38 @@ l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai �
 - **Dopo un guasto di lettura.** Gli effetti restano fermi, a scapito della disponibilità. Tornata leggibile la tabella, il bus riprende da solo; una coda riprende
   alla prima occasione ordinaria (una nuova esecuzione, la fine di un'altra, il salvataggio di una coda) o al riavvio. Restano invece ferme le esecuzioni ordinarie
   rimaste senza nuovo tentativo, comprese quelle interrotte da un avvio non riuscito: vanno cercate tra «fallite» e «interrotte» e rieseguite a mano, se opportuno.
-- **Restano possibili** gli avvii indipendenti: eseguire di nuovo l'azione, o aprire il debugger sull'azione, non richiama un'esecuzione sospesa. Per i riscatti servono
-  i controlli di .3.4c e .3.4d.
+- **Restano possibili** gli avvii indipendenti: eseguire di nuovo l'azione, o aprire il debugger sull'azione, non richiama un'esecuzione sospesa. Su un riscatto
+  sospeso CP9 li ferma comunque; per la consegna, E7 ed E8 servono i controlli di .3.4d.
 - **Audit.** Una richiesta bloccata lascia una voce: `automation.restore_hold_blocked` (dettagli: solo l'operazione) o `events.restore_hold_blocked`; mai argomenti o
   contenuto dell'evento. Se non si scrive, la richiesta resta bloccata e l'errore è nel log. Gli arresti automatici non hanno audit: sono nella
   cronologia, nel motivo della riga e nel log. Il motivo scritto dalla finalizzazione si conserva; un altro errore resta in coda al nuovo.
 - **Dashboard, non modificata.** Eventi mostra il messaggio del server. Il pannello Riesegui non conosce ancora `restore_hold` e lo presenta come «Esito incerto»:
   prudente ma impreciso, perché nulla è partito.
+
+<a id="cp9-sospensioni"></a>
+
+#### Aggiornamento di un riscatto sospeso (CP9, Step 4.6.2c.3.4c)
+
+Un riscatto con una sospensione attiva non riceve aggiornamenti da `twitch.redemption_status`, chiunque lo chieda: evento autentico, dashboard, API,
+debugger con effetti reali, azione figlia, macro, nuovo tentativo o Riesegui. Il controllo si aggiunge alle regole CP9, che restano le stesse e vengono prima.
+
+- **Dove.** Nel connettore, subito prima di ogni invio e quindi anche del secondo dopo un 401: dopo che Twitch ha confermato di chi è il token, e senza
+  attese prima della richiesta. La verifica del token avviene quindi anche per un riscatto sospeso; l'aggiornamento no. Nessuna memoria tra una richiesta e l'altra.
+- **Quale riscatto.** `twitch:<canale>:<riscatto>`, la stessa identità scritta dalla finalizzazione, con il canale dell'account verificato e l'id autorizzato da
+  CP9; mai gli argomenti, se l'azione nasce da un evento. Un amministratore può scrivere l'id a mano: vale anche la sospensione della forma minuscola e
+  senza spazi ai lati, perché non è verificato se Twitch accetti quelle varianti. Altre forme non si riconoscono.
+- **Collegamento sospeso (G4).** Non blocca i riscatti liberi della stessa ricompensa: nessun blocco per ricompensa.
+- **Motivi distinti.** Sospeso: «…sospeso dopo il ripristino di un backup (restore_hold)». Lettura non riuscita: «…impossibile verificare le sospensioni…», con
+  l'errore di SQLite. Provenienza, account, sessione e risposte di Twitch conservano i propri messaggi. Dopo un 401 la prima richiesta era partita: il
+  blocco riguarda la seconda.
+- **Tentativi.** Nessuno nuovo. Quelli già previsti dall'azione (`maxAttempts`) si consumano e falliscono allo stesso modo, ognuno con la sua verifica del
+  token; con «continua in caso di errore» l'azione prosegue, e gli altri suoi effetti avvengono. Rilasciata la sospensione, nulla riparte da solo.
+- **Diagnostica.** Cronologia (con l'origine dell'avvio), traccia del nodo e log del motore. **Nessuna voce di audit**: `automation.restore_hold_blocked` riguarda le
+  richieste su un'esecuzione sospesa, non un'azione che fallisce mentre è in corso.
+- **Non riguarda** le operazioni interne sui riscatti usate da E7 ed E8, che hanno un percorso proprio (.3.4d), né le altre azioni Twitch.
+- **Costo**, su un Mac con altro lavoro in corso (media 6–7), 20.000 letture per caso: mediana 1,2–1,6 µs per lettura con 0, 1.000 e 100.000 sospensioni attive (2,3–2,7 µs
+  se l'id contiene maiuscole, perché le letture sono due), sull'indice `restore_holds_active`. L'intero percorso nel connettore, con un Twitch locale simulato, resta a circa 0,14 ms,
+  3–4 µs in più di prima; con Twitch vero pesa la rete. Non sono misure su ARM64 con UmbrelOS.
 
 ### Prestazioni
 
@@ -1570,10 +1599,12 @@ sovrappongono in ogni caso: nessun rallentamento attribuibile alla modifica.
 - Sospensioni rispettate: `restore-holds.test.ts` (lettura), `eventbus-restore-holds.test.ts` (bus da solo e server intero) e `automation-restore-holds.test.ts` (server intero,
   richieste, code, tentativi, riavvio e una finalizzazione vera fino ai rifiuti delle API). SQLite e server veri, dati sintetici, errori SQL veri.
   24 alterazioni volute del codice, in una copia esterna: tutte rilevate da un confronto, nessuna solo per tempo scaduto.
+- CP9: `twitch-redemption-restore-holds.test.ts` (16 test), con server, motore, bus e SQLite veri e un Twitch **simulato** che conta le richieste ricevute; sospensioni sintetiche e,
+  in una prova, scritte dalla finalizzazione vera prima del riavvio. Altre 22 alterazioni volute, tutte rilevate da un confronto. Non è la validazione completa di D-93 (.3.5).
 
 ### Limiti
 
-- **Le sospensioni di collegamenti e riscatti non sono ancora consultate**: né dalla consegna, né da CP9, E7 o E8 (.3.4c, .3.4d). Un avvio nuovo e indipendente non è
+- **Le sospensioni dei collegamenti non sono ancora consultate da nessuno, quelle dei riscatti solo da CP9**: mancano la consegna, E7 ed E8 (.3.4d). Un avvio nuovo e indipendente non è
   fermato dalla sospensione di un'esecuzione. Oggi un riscatto ripristinato non si consegna comunque, perché il suo collegamento è spento; un'esecuzione che lo
   raggiunge può però modificarne alcuni dati (`error_code`, `updated_at`), o registrare l'esito di una consegna già presente nell'inventario.
 - **Database già finalizzati con il protocollo 3.** Nessuna conversione né sospensione retroattiva: sono protetti solo gli elementi sospesi allora. Prima della
@@ -1691,5 +1722,5 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   transazioni dello store: `integration-config-store.test.ts`;
   finalizzazione di un ripristino, con SIGKILL: `restore-safety.test.ts`; sospensioni di collegamenti e riscatti: `channel-rewards-restore.test.ts`;
   sospensioni di esecuzioni e consegne: `channel-rewards-restore-runs.test.ts`; loro rispetto in Automation e nell'Event Bus: `restore-holds.test.ts`,
-  `automation-restore-holds.test.ts`, `eventbus-restore-holds.test.ts`.
+  `automation-restore-holds.test.ts`, `eventbus-restore-holds.test.ts`; in CP9: `twitch-redemption-restore-holds.test.ts`.
 - **Non verificato con un account Twitch reale.**

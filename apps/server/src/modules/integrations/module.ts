@@ -4,9 +4,11 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { INTEGRATION_MIGRATIONS, IntegrationConfigStore } from '../../integrations/config-store.ts';
 import { TWITCH_ENDPOINTS, TWITCH_SCOPES, TwitchConnector, TwitchError } from '../../integrations/twitch/connector.ts';
+import { isHeld } from '../../core/restore-holds.ts';
 import { ObsConnector } from '../../integrations/obs/connector.ts';
 import type { AutomationEngine, RunCtx } from '../automation/engine.ts';
 import type { EventProvenance } from '../automation/provenance.ts';
+import { redemptionRef } from '../community/channel-rewards-delivery.ts';
 import { freshOrigin, withOrigin } from '../../core/origin.ts';
 
 /**
@@ -27,10 +29,20 @@ function endpointsFromEnv(): typeof TWITCH_ENDPOINTS {
   return { id: e.SF_TEST_TWITCH_ID_URL ?? TWITCH_ENDPOINTS.id, api: e.SF_TEST_TWITCH_API_URL ?? TWITCH_ENDPOINTS.api, eventsub: e.SF_TEST_TWITCH_EVENTSUB_URL ?? TWITCH_ENDPOINTS.eventsub };
 }
 
+/**
+ * Il riscatto è sospeso dopo un ripristino (D-93)? `redemptionId` può arrivare dagli argomenti di un amministratore: gli id di Twitch
+ * sono minuscoli, e non è verificato se Twitch ne accetti varianti con maiuscole o spazi. Vale anche la sospensione della forma canonica.
+ */
+export function redemptionHeld(db: AppContext['db'], broadcasterId: string, redemptionId: string): boolean {
+  const held = (id: string) => isHeld(db, 'redemption', redemptionRef({ platform: 'twitch', broadcasterId, redemptionId: id }));
+  const canonical = redemptionId.trim().toLowerCase();
+  return held(redemptionId) || (canonical !== redemptionId && held(canonical));
+}
+
 export function integrationsModule(ctx: AppContext, opts: { enabled?: (id: 'twitch' | 'obs') => boolean } = {}): IntegrationsModule {
   const on = opts.enabled ?? (() => true);
   const config = new IntegrationConfigStore(ctx.db, ctx.keys);
-  const twitch = new TwitchConnector(config, endpointsFromEnv(), ctx.outbound);
+  const twitch = new TwitchConnector(config, endpointsFromEnv(), ctx.outbound, (broadcasterId, redemptionId) => redemptionHeld(ctx.db, broadcasterId, redemptionId));
   const obs = new ObsConnector(config);
 
   return {
