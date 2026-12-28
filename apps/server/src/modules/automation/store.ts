@@ -218,6 +218,41 @@ export const EXECUTION_MODE_ARG = '__executionMode';
  * che sia finita: la riga resta `running` finché c'è lavoro locale. Dopo un riavvio impedisce il nuovo tentativo.
  */
 export const CANCEL_ARG = '__cancelRequested';
+/**
+ * Argomento riservato: l'esecuzione era in coda in un backup ripristinato, o deriva da una di quelle (D-93, F4). Forma:
+ * `{ v: 1, ids: [restoreId, …], incomplete?: true }`, id distinti dal più vecchio al più recente. Lo scrive solo il server e nessuna
+ * copia lo toglie. Non è una sospensione (`restore_holds`): l'esecuzione può partire. Per ora il motore lo trasporta soltanto.
+ */
+export const RESTORED_ARG = '__restored';
+export const MAX_RESTORE_IDS = 16;
+/** Un valore che non si sa leggere si conserva identico fino a questa lunghezza (JSON). */
+export const MAX_RESTORED_CHARS = 2048;
+/**
+ * Contrassegno letto da una riga: se c'è, l'esecuzione è soggetta a restrizioni qualunque sia `state`. `ids` è completo solo con
+ * `valid`; `stored` è il valore da scrivere nelle righe che ne derivano.
+ */
+export interface RestoreMark {
+  readonly state: 'valid' | 'incomplete' | 'malformed' | 'unknown';
+  readonly ids: readonly string[];
+  readonly stored: unknown;
+}
+const RESTORE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+/** `null` solo se l'argomento manca: ciò che non si sa leggere resta una restrizione, e ciò che non ci sta resta dichiarato incompleto. */
+export function readRestoreMark(args: Record<string, unknown>): RestoreMark | null {
+  if (!Object.hasOwn(args, RESTORED_ARG)) return null;
+  const raw = args[RESTORED_ARG];
+  const o = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const known = o.v === 1 && Object.keys(o).every((k) => k === 'v' || k === 'ids' || k === 'incomplete') && (o.incomplete === undefined || o.incomplete === true);
+  if (known && Array.isArray(o.ids) && o.ids.every((x): x is string => typeof x === 'string' && RESTORE_ID.test(x)) && (o.ids.length > 0 || o.incomplete)) {
+    const all = [...new Set(o.ids)];
+    const over = all.length > MAX_RESTORE_IDS;
+    const ids = over ? [all[0]!, ...all.slice(1 - MAX_RESTORE_IDS)] : all;
+    const incomplete = over || o.incomplete === true;
+    return { state: incomplete ? 'incomplete' : 'valid', ids, stored: { v: 1, ids, ...(incomplete ? { incomplete } : {}) } };
+  }
+  if ((JSON.stringify(raw) ?? '').length > MAX_RESTORED_CHARS) return { state: 'incomplete', ids: [], stored: { v: 1, ids: [], incomplete: true } };
+  return { state: o.v !== undefined && o.v !== 1 ? 'unknown' : 'malformed', ids: [], stored: raw };
+}
 /** Audit dell'avvio di una sessione del debugger (dalla 0.3.0): il target è l'id dell'esecuzione. */
 const DEBUG_AUDIT: Record<string, 'simulated' | 'real'> = { 'automation.debug_started': 'simulated', 'automation.debug_started_real_effects': 'real' };
 /**
@@ -233,15 +268,16 @@ function ulidTime(id: string): number {
   return t;
 }
 
-/** Argomenti di un'esecuzione per le API: decisioni casuali, identità, evento di avvio, modalità e richiesta di annullamento restano interni. */
+/** Argomenti di un'esecuzione per le API: decisioni casuali, identità, evento di avvio, modalità, richiesta di annullamento e contrassegno di ripristino restano interni. */
 function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
-  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a) && !(EXECUTION_MODE_ARG in a) && !(CANCEL_ARG in a)) return a;
+  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a) && !(EXECUTION_MODE_ARG in a) && !(CANCEL_ARG in a) && !(RESTORED_ARG in a)) return a;
   const out = { ...a };
   delete out.__decisions;
   delete out.__actor;
   delete out.__eventRef;
   delete out[EXECUTION_MODE_ARG];
   delete out[CANCEL_ARG];
+  delete out[RESTORED_ARG];
   return out;
 }
 

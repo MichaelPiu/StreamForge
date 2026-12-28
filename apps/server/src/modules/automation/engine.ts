@@ -1,7 +1,7 @@
 import { SUBACTION_CATALOG, TRIGGER_CATALOG, subActionEffect, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
-import { CANCEL_ARG, EXECUTION_MODE_ARG, type AutomationStore } from './store.ts';
+import { CANCEL_ARG, EXECUTION_MODE_ARG, RESTORED_ARG, readRestoreMark, type AutomationStore, type RestoreMark } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
@@ -110,6 +110,11 @@ export interface RunCtx {
      */
     chain: number;
     chainRoot: string;
+    /**
+     * Contrassegno di ripristino (D-93, F4) letto dalla riga prima del primo nodo; `null` se non c'è. Non è mai tra gli argomenti: le
+     * sotto-azioni non possono leggerlo, crearlo né toglierlo.
+     */
+    restored: RestoreMark | null;
   };
 }
 
@@ -164,10 +169,11 @@ const ROOT_ARG = '__root';
 /**
  * Argomenti di un'esecuzione. `__chain` e `__root` si leggono (anche i limiti di altri moduli leggono `__chain`) ma li scrive solo il
  * motore: da una sotto-azione, uno script o un'uscita di macro la scrittura è ignorata, come per l'identità (Step 4.6.2a.1).
+ * Il contrassegno di ripristino non vi entra mai, nemmeno dai valori iniziali: sta solo in `RunCtx.idem.restored`.
  */
 class RunArgs extends Map<string, unknown> {
   override set(k: string, v: unknown): this {
-    return k === CHAIN_ARG || k === ROOT_ARG ? this : super.set(k, v);
+    return k === CHAIN_ARG || k === ROOT_ARG || k === RESTORED_ARG ? this : super.set(k, v);
   }
   override delete(k: string): boolean {
     return k === CHAIN_ARG || k === ROOT_ARG ? false : super.delete(k);
@@ -180,13 +186,14 @@ function runArgs(values: Record<string, unknown>, chain: number, root: string): 
   return args;
 }
 
-/** Toglie lo stato di un'esecuzione (chiave, decisioni, richiesta di annullamento) dagli argomenti di un'esecuzione nuova. */
+/** Toglie lo stato di un'esecuzione (chiave, decisioni, richiesta di annullamento, contrassegno di ripristino) dagli argomenti di un'esecuzione nuova. */
 function withoutRunState(args: Record<string, unknown>): Record<string, unknown> {
-  if (!(RUN_KEY_ARG in args) && !(DECISIONS_ARG in args) && !(CANCEL_ARG in args)) return args;
+  if (!(RUN_KEY_ARG in args) && !(DECISIONS_ARG in args) && !(CANCEL_ARG in args) && !(RESTORED_ARG in args)) return args;
   const out = { ...args };
   delete out[RUN_KEY_ARG];
   delete out[DECISIONS_ARG];
   delete out[CANCEL_ARG];
+  delete out[RESTORED_ARG];
   return out;
 }
 
@@ -911,7 +918,7 @@ export class AutomationEngine {
     this.refuseHeld(r.id);
     if (r.mode !== 'real') throw r.mode === 'simulated' ? new RunReplayError('simulated_run', 'Esecuzione simulata: non può essere accodata con effetti reali') : new RunReplayError('unknown_mode', 'Modalità dell’esecuzione sconosciuta: scegli esplicitamente come rieseguirla');
     const { actor, ref } = this.carriedIdentity(r.id, raw);
-    return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor, ref);
+    return this.enqueue(r.actionId, r.args ?? {}, `requeue:${r.id}`, undefined, actor, ref, readRestoreMark(raw.args));
   }
 
   /**
@@ -928,7 +935,7 @@ export class AutomationEngine {
     if (r.status === 'queued' || r.status === 'running') throw new RunReplayError('run_not_finished', 'Esecuzione non ancora conclusa');
     const { actor, ref } = this.carriedIdentity(r.id, raw);
     const id = this.store.transaction(() => {
-      const created = this.createDirect(r.actionId, r.args ?? {}, `run_real:${r.id}`, undefined, actor, ref);
+      const created = this.createDirect(r.actionId, r.args ?? {}, `run_real:${r.id}`, undefined, actor, ref, readRestoreMark(raw.args));
       if (!created) throw new RunReplayError('action_missing', 'Azione non più disponibile');
       record(created);
       return created;
@@ -951,20 +958,20 @@ export class AutomationEngine {
   /**
    * Esecuzione manuale o da API (Do Action). `actor`: identità trasportata da una run esistente (requeue, riscatto); senza, amministrativa.
    * `ref`: evento di avvio trasportato da un requeue. Senza, non si scrive nulla e decide `source`: avvio diretto se è uno di quelli
-   * noti, altrimenti non verificabile. Mai preso dagli argomenti.
+   * noti, altrimenti non verificabile. Mai preso dagli argomenti. `restored`: contrassegno di ripristino della run ripresa.
    */
-  enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string, ref?: EventRef | null): string | null {
-    const id = this.createDirect(actionId, args, source, priority, actor, ref);
+  enqueue(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string, ref?: EventRef | null, restored?: RestoreMark | null): string | null {
+    const id = this.createDirect(actionId, args, source, priority, actor, ref, restored);
     this.pump();
     return id;
   }
 
   /** Riga di un avvio diretto, senza avviare le code. */
-  private createDirect(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string, ref?: EventRef | null): string | null {
+  private createDirect(actionId: string, args: Record<string, unknown>, source: string, priority?: number, actor?: string, ref?: EventRef | null, restored?: RestoreMark | null): string | null {
     const a = this.store.action(actionId);
     if (!a) return null;
     // Avvio manuale o da API: catena nuova. Le chiavi riservate (`__chain`, `__root`, `__origin`) non arrivano dall'esterno.
-    return this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: { ...stripReserved(args), [ACTOR_ARG]: validActor(actor) ? actor : ACTOR_ADMIN, ...(ref ? { [EVENT_REF_ARG]: ref } : {}) }, priority: priority ?? a.priority });
+    return this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source, args: { ...stripReserved(args), [ACTOR_ARG]: validActor(actor) ? actor : ACTOR_ADMIN, ...(ref ? { [EVENT_REF_ARG]: ref } : {}) }, priority: priority ?? a.priority }, restored);
   }
 
   /** Tipi di trigger registrati dai moduli che corrispondono all'evento. */
@@ -998,9 +1005,9 @@ export class AutomationEngine {
   }
 
   /** Crea un'esecuzione in coda con backpressure: coda piena → esecuzione registrata come fallita. */
-  private createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; priority?: number }): string | null {
-    // Una nuova esecuzione (evento, avvio manuale o API) ha sempre una chiave propria.
-    r = { ...r, args: withoutRunState(r.args) };
+  private createRun(r: { actionId: string; actionName: string; queueId: string; source: string; args: Record<string, unknown>; priority?: number }, restored?: RestoreMark | null): string | null {
+    // Una nuova esecuzione (evento, avvio manuale o API) ha sempre una chiave propria. Il contrassegno arriva solo da `restored`.
+    r = { ...r, args: { ...withoutRunState(r.args), ...(restored ? { [RESTORED_ARG]: restored.stored } : {}) } };
     if (this.store.pendingCount(r.queueId) >= this.maxQueued) {
       const id = this.store.createRun({ ...r, status: 'failed' });
       if (id) {
@@ -1026,9 +1033,13 @@ export class AutomationEngine {
   /**
    * Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). La modalità è nella riga da subito,
    * così resta nota anche se il server si ferma prima della fine; senza `mode` la riga risulta di modalità sconosciuta.
+   * `replayOf`: esecuzione che la sessione ripete; il contrassegno di ripristino si copia dalla sua riga, mai dagli argomenti.
    */
-  createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string, mode?: 'simulated' | 'real'): string {
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: { ...stripReserved(args), ...(mode ? { [EXECUTION_MODE_ARG]: mode } : {}) }, status: 'running', priority: a.priority });
+  createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string, mode?: 'simulated' | 'real', replayOf?: string): string {
+    const from = replayOf === undefined ? undefined : this.store.runRaw(replayOf);
+    if (from === null) throw new Error('Esecuzione da ripetere non trovata');
+    const restored = from && readRestoreMark(from.args);
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: { ...stripReserved(args), ...(mode ? { [EXECUTION_MODE_ARG]: mode } : {}), ...(restored ? { [RESTORED_ARG]: restored.stored } : {}) }, status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -1265,6 +1276,8 @@ export class AutomationEngine {
     const ctx = this.makeCtx(runId, action, args, 0, ctl.signal);
     ctx.idem.chain = chain;
     ctx.idem.chainRoot = root;
+    // Per una sessione del debugger gli argomenti vengono dal client: vale la riga scritta alla creazione.
+    ctx.idem.restored = readRestoreMark(debug ? (this.store.runRaw(runId)?.args ?? {}) : rawArgs);
     const runKey = rawArgs[RUN_KEY_ARG];
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
     // Senza `__actor` (run storica) l'identità non si deduce dagli argomenti: solo l'avvio manuale, API o debugger è amministrativo.
@@ -1338,6 +1351,7 @@ export class AutomationEngine {
     // La richiesta di annullamento già registrata resta nella riga conclusa; quella scritta da un'automazione no.
     delete plainArgs[CANCEL_ARG];
     if (cancelRequested && !debug) plainArgs[CANCEL_ARG] = true;
+    if (ctx.idem.restored) plainArgs[RESTORED_ARG] = ctx.idem.restored.stored;
     this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
@@ -1433,6 +1447,7 @@ export class AutomationEngine {
     // L'evento di avvio è quello fissato dal motore, non `eventId` (che il chiamante può aver riscritto); se non è verificabile, nemmeno qui.
     delete args[EVENT_REF_ARG];
     if (parent.idem.eventRef) args[EVENT_REF_ARG] = parent.idem.eventRef;
+    if (parent.idem.restored) args[RESTORED_ARG] = parent.idem.restored.stored;
     this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
   }
@@ -1462,7 +1477,7 @@ export class AutomationEngine {
       clock: parent?.clock ?? { paused: 0, active: 0, since: 0 },
       tryDepth: 0,
       simulate: parent?.simulate ?? false,
-      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null, eventId: null, eventRef: null, chain: 0, chainRoot: `run:${runId}` },
+      idem: parent?.idem ?? { runKey: runId, counts: new Map(), decisions: new Map(), root: newRootFrame(), persist: null, actor: null, eventId: null, eventRef: null, chain: 0, chainRoot: `run:${runId}`, restored: null },
       signal,
       engine,
       sub: (v) => substitute(typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v), args, (n) => engine.getGlobal(n)),

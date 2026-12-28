@@ -647,7 +647,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
         if (r.mode === 'real' && simulate) throw new HttpError(409, 'real_run', 'L’esecuzione aveva effetti reali: Riesegui non la converte in una simulazione');
         if (r.mode === 'simulated' || simulate) {
           try {
-            const st = debug.start(r.actionId, r.args ?? {}, { breakpoints: [], step: false, user: req.session!.user.username, simulate: true });
+            const st = debug.start(r.actionId, r.args ?? {}, { breakpoints: [], step: false, user: req.session!.user.username, simulate: true, replayOf: r.id });
             audit(req, 'automation.debug_started', st.runId, { actionId: r.actionId, replayOf: r.id, originalMode: r.mode });
             return { runId: st.runId, mode: 'simulated' };
           } catch (e) {

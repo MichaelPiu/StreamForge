@@ -72,13 +72,13 @@ export class AutomationDebugger {
     this.publish = publish;
   }
 
-  /** Avvia una sessione: ritorna subito lo stato (l'esecuzione prosegue in background). */
-  start(actionId: string, args: Record<string, unknown>, opts: { breakpoints: string[]; step: boolean; user: string; simulate: boolean }): DebugSessionDto {
+  /** Avvia una sessione: ritorna subito lo stato (l'esecuzione prosegue in background). `replayOf`: esecuzione che la sessione ripete. */
+  start(actionId: string, args: Record<string, unknown>, opts: { breakpoints: string[]; step: boolean; user: string; simulate: boolean; replayOf?: string }): DebugSessionDto {
     const a = this.engine.store.action(actionId);
     if (!a) throw new DebugError('not_found', 'Azione non trovata');
     const open = [...this.sessions.values()].filter((x) => x.dto.status === 'running' || x.dto.status === 'paused').length;
     if (open >= MAX_SESSIONS) throw new DebugError('too_many', `Già ${MAX_SESSIONS} sessioni di debug aperte: fermane una`);
-    const runId = this.engine.createDebugRun(a, args, opts.user, opts.simulate ? 'simulated' : 'real');
+    const runId = this.engine.createDebugRun(a, args, opts.user, opts.simulate ? 'simulated' : 'real', opts.replayOf);
     const s: Session = {
       dto: { runId, actionId: a.id, actionName: a.name, user: opts.user, status: 'running', pausedAt: null, breakpoints: [...new Set(opts.breakpoints)].slice(0, 200), stepping: opts.step, args: {}, trace: [], error: null, startedAt: Date.now(), simulate: opts.simulate },
       ctx: null,
