@@ -4,6 +4,7 @@ import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { EventValidationError } from '../../core/events/bus.ts';
 import { HttpError } from '../../api/http.ts';
+import { publicEvent } from '../../core/origin.ts';
 import { RestoreHoldError } from '../../core/restore-holds.ts';
 
 /**
@@ -18,12 +19,12 @@ export function eventsModule(ctx: AppContext): AppModule {
     init() {
       const { app, guards, bus, adminHub } = ctx;
 
-      bus.onEvent((event) => adminHub.broadcast({ type: 'event', event }));
+      bus.onEvent((event) => adminHub.broadcast({ type: 'event', event: publicEvent(event) }));
 
       app.get(
         '/api/v1/events',
         { preHandler: guards.auth, schema: { querystring: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })), before: Type.Optional(Type.String({ maxLength: 40 })) }) } },
-        async (req) => bus.listEvents(req.query as { limit?: number; before?: string }),
+        async (req) => bus.listEvents(req.query as { limit?: number; before?: string }).map(publicEvent),
       );
 
       app.post(

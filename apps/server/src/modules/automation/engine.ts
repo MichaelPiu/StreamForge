@@ -5,7 +5,7 @@ import { CANCEL_ARG, EXECUTION_MODE_ARG, RESTORED_ARG, readRestoreMark, type Aut
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
-import { currentOrigin, readOrigin, stripReserved, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
+import { currentOrigin, currentRestriction, publicEvent, readOrigin, stripReserved, withOrigin, withRestriction, type StreamForgeOrigin } from '../../core/origin.ts';
 import { EVENT_REF_ARG, readEventRef, resolveProvenance, type EventProvenance, type EventRef } from './provenance.ts';
 import { heldReason, type RunHold } from '../../core/restore-holds.ts';
 import { blockedAfterRestore, INTERRUPTED_AFTER_RESTORE, RestoreBlock, STOPPED_AFTER_RESTORE } from './restore-effects.ts';
@@ -452,6 +452,20 @@ export const MAX_QUEUED_PER_QUEUE = 10_000;
 /** Pseudo-coda delle sessioni di debug: nessuna lane la serve, le esecuzioni partono subito. */
 export const DEBUG_QUEUE_ID = '__debug';
 
+/**
+ * Eventi interni che portano la restrizione dell'evento da cui derivano. Il tipo da solo non prova nulla: il contrassegno è attendibile
+ * perché nessun ingresso esterno può pubblicare con la piattaforma `system` dati scelti da altri, e `publish` toglie quello dei payload.
+ */
+const DERIVED_FROM_EVENT: ReadonlySet<string> = new Set([
+  'community_quest_completed',
+  'community_badge',
+  'community_level_up',
+  'creator_goal_reached',
+  'creator_goal_milestone',
+  'creator_goal_progress',
+]);
+const carriesRestriction = (e: { platform: string; type: string }): boolean => e.platform === 'system' && DERIVED_FROM_EVENT.has(e.type);
+
 export function eventArgs(e: StreamEvent): Record<string, unknown> {
   const a: Record<string, unknown> = {
     eventId: e.id,
@@ -468,7 +482,7 @@ export function eventArgs(e: StreamEvent): Record<string, unknown> {
     rawInput: e.message ?? '',
     amount: e.amount?.value ?? 0,
     currency: e.amount?.currency ?? '',
-    data: e.data,
+    data: publicEvent(e).data,
   };
   for (const [k, v] of Object.entries(e.data)) {
     if (a[k] === undefined && (v === null || ['string', 'number', 'boolean'].includes(typeof v))) a[k] = v;
@@ -729,6 +743,11 @@ export class AutomationEngine {
     delete data.__origin;
     if (o?.source === 'action' && o.runId) data.__actor = this.originActors.get(o) ?? this.actors.get(o.runId) ?? ACTOR_UNVERIFIED;
     if (o) data.__origin = o;
+    // Il contrassegno viene solo dall'elaborazione in corso, mai dal payload. Un'origine non lo sostituisce: se ci sono entrambi, restano
+    // entrambi. `null` dichiara un evento indipendente.
+    delete data[RESTORED_ARG];
+    const r = origin === null ? undefined : currentRestriction();
+    if (r && carriesRestriction(e)) data[RESTORED_ARG] = r.stored;
     try {
       this.bus.publish({ ...e, data });
     } catch (err) {
@@ -858,7 +877,7 @@ export class AutomationEngine {
         continue;
       }
       // Una sola lettura per evento, prima di qualunque effetto: se fallisce non parte nessuna azione e il bus riprova la consegna.
-      if (restored === undefined) restored = this.restoredFrom(origin);
+      if (restored === undefined) restored = this.restrictionOf(e, origin);
       if (!this.passCooldown(a, e.user?.login ?? '')) continue;
       // La catena prosegue da quella dell'origine; un evento esterno ne inizia una nuova.
       const chain = origin ? origin.chain + 1 : 0;
@@ -871,6 +890,22 @@ export class AutomationEngine {
     }
     if (created) this.pump();
     return created;
+  }
+
+  /**
+   * Restrizione di un evento: quella dell'esecuzione che l'ha prodotto o, per gli eventi che Community e Creator derivano da un altro
+   * evento, quella salvata alla pubblicazione (E4-18). Se l'origine è libera conta comunque la seconda: nessuna delle due si perde.
+   */
+  private restrictionOf(e: StreamEvent, origin: StreamForgeOrigin | null): RestoreMark | null {
+    return this.restoredFrom(origin) ?? (carriesRestriction(e) ? readRestoreMark(e.data) : null);
+  }
+
+  /**
+   * Elabora un evento in un altro modulo: ciò che `fn` pubblica ne eredita la restrizione. Si legge prima di chiamare `fn`: se la lettura
+   * fallisce non è stato scritto né consumato nulla e il bus riprova la consegna. Vale per questo solo evento, non per lo stato che lascia.
+   */
+  continueEvent(e: StreamEvent, fn: () => void): void {
+    withRestriction(this.restrictionOf(e, readOrigin(e.data)), fn);
   }
 
   /**
@@ -1479,7 +1514,8 @@ export class AutomationEngine {
       }
       // Tutto ciò che l'esecuzione produce (eventi, messaggi in chat) porta questa origine.
       // Con le decisioni attive il percorso dei nodi parte dalla radice (non da un contesto ereditato).
-      await withOrigin(origin, () => (ctx.idem.persist ? frames.run(ctx.idem.root, () => this.runTopLevel(ctx)) : this.runTopLevel(ctx)));
+      // La restrizione è quella della sua riga: non eredita quella di un'elaborazione durante la quale fosse stata avviata.
+      await withRestriction(null, () => withOrigin(origin, () => (ctx.idem.persist ? frames.run(ctx.idem.root, () => this.runTopLevel(ctx)) : this.runTopLevel(ctx))));
     } catch (e) {
       if (!(e instanceof BreakSignal)) {
         error = e instanceof Error ? e.message : String(e);

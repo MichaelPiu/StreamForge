@@ -19,7 +19,7 @@ import { HttpError } from '../../api/http.ts';
 import { randomToken, ulid } from '../../core/ids.ts';
 import type { AutomationModule } from '../automation/module.ts';
 import type { Database } from '../../core/db/database.ts';
-import { stripReserved } from '../../core/origin.ts';
+import { publicEvent, stripReserved } from '../../core/origin.ts';
 
 /**
  * API esterne e Plugin API (fuori processo): HTTP con chiave, WebSocket per eventi e richieste,
@@ -333,7 +333,7 @@ export function extApiModule(ctx: AppContext, deps: { automation: AutomationModu
       const { app, guards, bus } = ctx;
       automation.setWsBroadcast((name, data) => broadcast({ type: 'custom', name, data }, `custom:${name}`));
       bus.onEvent((e: StreamEvent) => {
-        if (sockets.size) broadcast({ type: 'event', event: e }, `${e.platform}:${e.type}`);
+        if (sockets.size) broadcast({ type: 'event', event: publicEvent(e) }, `${e.platform}:${e.type}`);
       });
 
       // --- Gestione chiavi e webhook (dashboard amministrativa + CSRF) -------------

@@ -34,6 +34,24 @@ export interface StreamForgeOrigin {
 
 const store = new AsyncLocalStorage<StreamForgeOrigin>();
 
+/**
+ * Restrizione (D-93) dell'evento che un modulo sta elaborando: la eredita ciò che l'elaborazione pubblica (E4-18). Non è un'origine:
+ * non dice chi ha prodotto l'evento e non dà né identità né permessi. `stored` è il contrassegno già normalizzato da Automation.
+ */
+export interface Restriction {
+  readonly stored: unknown;
+}
+const restriction = new AsyncLocalStorage<Restriction>();
+
+export function currentRestriction(): Restriction | undefined {
+  return restriction.getStore();
+}
+
+/** `null`: nessuna restrizione, nemmeno quella di un'elaborazione che contenga questa. */
+export function withRestriction<T>(r: Restriction | null, fn: () => T): T {
+  return r ? restriction.run(r, fn) : restriction.exit(fn);
+}
+
 /** Origine attiva (esecuzione di automazione, risposta di un comando, invio dalla dashboard). */
 export function currentOrigin(): StreamForgeOrigin | undefined {
   return store.getStore();
@@ -44,12 +62,12 @@ export function withOrigin<T>(o: StreamForgeOrigin, fn: () => T): T {
 }
 
 /**
- * Esegue fuori da qualunque origine. Per i cicli di lunga vita (dispatcher del bus, scheduler,
+ * Esegue fuori da qualunque origine e restrizione. Per i cicli di lunga vita (dispatcher del bus, scheduler,
  * code) che un'esecuzione può armare: senza questo, i loro callback erediterebbero l'origine
  * dell'esecuzione che li ha programmati e la attribuirebbero a lavoro che non le appartiene.
  */
 export function detached<T>(fn: () => T): T {
-  return store.exit(fn);
+  return store.exit(() => restriction.exit(fn));
 }
 
 /** Origine per un invio senza contesto (API, altro): catena 0, radice nuova. */
@@ -73,6 +91,13 @@ export function stripReserved<T extends Record<string, unknown>>(data: T): T {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) if (!k.startsWith('__')) out[k] = v;
   return out as T;
+}
+
+/** Evento da mostrare fuori dal server (Dashboard, API, WebSocket): senza il contrassegno di ripristino, che resta interno (E4-24). */
+export function publicEvent<E extends { data: Record<string, unknown> }>(e: E): E {
+  if (!Object.hasOwn(e.data, '__restored')) return e;
+  const { __restored: _internal, ...data } = e.data;
+  return { ...e, data };
 }
 
 const norm = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();

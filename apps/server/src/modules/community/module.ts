@@ -454,7 +454,9 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     channelRewardDelivery,
     init() {
       const { app, guards, bus } = ctx;
-      bus.subscribe(COMMUNITY_SUBSCRIBER, (e) => service.onEvent(e));
+      // Un suono è l'unico evento di un'esecuzione che la Community elabora: quest, badge, livelli e punti che ne derivano (e gli obiettivi
+      // Creator, avvisati dal registro punti in una microtask) ne ereditano la restrizione. Per gli altri eventi nessuna lettura in più.
+      bus.subscribe(COMMUNITY_SUBSCRIBER, (e) => (e.type === 'soundboard_played' ? auto.continueEvent(e, () => service.onEvent(e)) : service.onEvent(e)));
 
       // --- Sotto-azioni (M2) ----------------------------------------------------------------
       // Esiti (K-4): pointsOk = effetto eseguito o già eseguito da questo nodo; pointsDuplicate = nuovo
