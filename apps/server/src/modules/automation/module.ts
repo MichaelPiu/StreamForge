@@ -16,7 +16,7 @@ import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
-import { isHeld } from '../../core/restore-holds.ts';
+import { holdRun, isHeld } from '../../core/restore-holds.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from './ledger.ts';
 import { AUTOMATION_SUBSCRIBER, AutomationEngine, MAX_CHAT_CHAIN, RunReplayError } from './engine.ts';
@@ -60,6 +60,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
     queues: ctx.queues,
     tasks: ctx.scheduler,
     runHeld: (id) => isHeld(ctx.db, 'run', id),
+    holdRun: (h, durable) => holdRun(ctx.db, h, durable),
     onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined, trace: undefined } }),
     // Protezione dai cicli (SR-02): blocchi e sospensioni nell'audit log, sospensioni anche in dashboard.
     audit: (e) => ctx.audit.record({ actorType: 'system', action: e.action, target: e.target, details: e.details }),
@@ -859,6 +860,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
 
     async stop() {
       scheduler.stop();
+      // Prima del debugger, che annulla le proprie sessioni: una ripresa da un backup risulta interrotta, non annullata.
+      engine.stopRestored();
       debug.stopAll();
       await engine.stop();
       await sandbox.stop();

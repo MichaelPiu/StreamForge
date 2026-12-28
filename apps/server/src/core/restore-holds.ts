@@ -1,11 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import type { Database } from './db/database.ts';
 
 /**
- * Lettura delle sospensioni registrate dopo un ripristino (D-93, Step 4.6.2c.3.4b). La tabella è del Core (`restore-safety.ts`): bus e
- * moduli chiedono qui se un elemento è sospeso, senza conoscere altro.
+ * Sospensioni registrate dopo un ripristino (D-93, Step 4.6.2c.3.4b). La tabella è del Core (`restore-safety.ts`): bus e moduli chiedono
+ * qui se un elemento è sospeso, senza conoscere altro. L'unica scrittura è `holdRun`; tutte le altre sono della finalizzazione.
  *
  * - Una sospensione vale finché non è rilasciata; più sospensioni attive dello stesso elemento valgono come una.
- * - Sincrona, senza scritture né cache: una ricerca sull'indice parziale `restore_holds_active`.
+ * - La lettura è sincrona, senza scritture né cache: una ricerca sull'indice parziale `restore_holds_active`.
  * - Un errore di lettura si propaga e non significa mai «non sospeso»: chi chiama non deve produrre l'effetto.
  */
 export type HoldKind = 'link' | 'redemption' | 'run' | 'delivery';
@@ -39,4 +40,77 @@ const HELD = 'Sospesa dopo il ripristino di un backup';
 export function heldReason(previous: string | null): string {
   if (previous?.startsWith(HELD)) return previous;
   return `${HELD}: non riparte finché la sospensione è attiva${previous ? `. Errore precedente: ${previous}` : ''}`.slice(0, 1000);
+}
+
+/** `run_blocked`: ha raggiunto un nodo vietato (F4). `run_interrupted`: trovata in corso all'avvio, non si sa che cosa avesse già fatto. */
+export type RunHoldReason = 'run_blocked' | 'run_interrupted';
+export interface RunHold {
+  runId: string;
+  /** Ripristini indicati dal contrassegno dell'esecuzione, dal più vecchio al più recente. */
+  restoreIds: readonly string[];
+  reason: RunHoldReason;
+  /** Stato da conservare per il recupero: mai argomenti né segreti. */
+  previous: Record<string, string | number | boolean | null>;
+}
+
+/**
+ * Sospende un'esecuzione ripresa da un backup, se non lo è già. La sospensione si attribuisce al ripristino più recente del contrassegno
+ * che risulta finalizzato; se non ce n'è nessuno restituisce `false` e non scrive nulla: non se ne inventa uno. Se lancia, nulla è registrato.
+ * `durable`: al ritorno è su disco (non dentro una transazione, che potrebbe ancora annullarla).
+ */
+export function holdRun(db: Database, h: RunHold, durable: boolean): boolean {
+  if (isHeld(db, 'run', h.runId)) return true;
+  const restoreId = h.restoreIds.findLast((id) => db.get('SELECT 1 AS x FROM restore_finalizations WHERE restore_id = ?', [id]) !== undefined);
+  if (restoreId === undefined) return false;
+  const write = () =>
+    void db.run("INSERT INTO restore_holds (id, restore_id, kind, ref, reason, previous, held_at) VALUES (?, ?, 'run', ?, ?, ?, ?)", [
+      randomUUID(),
+      restoreId,
+      h.runId,
+      h.reason,
+      JSON.stringify(h.previous),
+      new Date().toISOString(),
+    ]);
+  if (durable) durably(db, write);
+  else write();
+  return true;
+}
+
+const FULL = 2;
+/** Livello di `synchronous` che non si è riusciti a ripristinare: il FULL attuale è un residuo, non una scelta. */
+const residual = new WeakMap<Database, number>();
+
+/**
+ * Stesse garanzie dell'annullamento (P14/P15): si attende il disco (`synchronous = FULL`), e l'esito è solo quello della scrittura. Se il
+ * livello di prima non si ripristina la connessione resta a FULL, più lenta ma non meno sicura, e ci riprova la scrittura successiva.
+ */
+function durably(db: Database, write: () => void): void {
+  if (db.health.depth > 0) throw new Error('Sospensione non registrabile in modo durevole dentro una transazione');
+  const level = () => db.get<{ synchronous: number }>('PRAGMA synchronous')!.synchronous;
+  const now = level();
+  const before = now < FULL ? now : now === FULL ? residual.get(db) : undefined;
+  if (before === undefined) residual.delete(db);
+  else residual.set(db, before);
+  try {
+    if (now < FULL) db.exec('PRAGMA synchronous = FULL');
+    if (level() < FULL) throw new Error('SQLite non ha accettato la scrittura durevole');
+    write();
+  } finally {
+    if (before !== undefined) {
+      try {
+        db.exec(`PRAGMA synchronous = ${before}`);
+        residual.delete(db);
+      } catch (e) {
+        warnSync(e);
+      }
+    }
+  }
+}
+/** Non cambia l'esito della scrittura, già deciso. */
+function warnSync(e: unknown): void {
+  try {
+    process.emitWarning(`Livello di synchronous non ripristinato dopo una sospensione: resta FULL (${e instanceof Error ? e.message : String(e)})`, { type: 'StreamForgeWarning', code: 'SF_RESTORE_HOLD_SYNC' });
+  } catch {
+    /* la diagnostica non decide nulla */
+  }
 }

@@ -3,13 +3,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { WebSocket } from 'ws';
 import { Database } from '../src/core/db/database.ts';
 import { ulid } from '../src/core/ids.ts';
-import { ACTOR_ADMIN, RunReplayError } from '../src/modules/automation/engine.ts';
+import { ACTOR_ADMIN, RunReplayError, type SubActionHandler } from '../src/modules/automation/engine.ts';
 import { MAX_RESTORE_IDS, MAX_RESTORED_CHARS, type RestoreMark, readRestoreMark } from '../src/modules/automation/store.ts';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
-// Step 4.6.2c.3.4e.1 — il contrassegno di ripristino (`__restored`) accompagna un'esecuzione e ciò che ne deriva, lo controlla solo il
-// server e per ora non ha effetti. Server, motore, bus, debugger e SQLite reali su file temporanei; dati sintetici. Nessun codice di
-// produzione lo scrive ancora: le righe contrassegnate sono scritte a mano. `test.see` legge lo stato interno del motore.
+// Step 4.6.2c.3.4e.1 — il contrassegno di ripristino (`__restored`) accompagna un'esecuzione e ciò che ne deriva, e lo controlla solo il
+// server. Qui si prova come si trasporta; che cosa impedisce è in `automation-restore-effects.test.ts`. Server, motore, bus, debugger e
+// SQLite reali su file temporanei; dati sintetici. Nessun codice di produzione lo scrive ancora: le righe contrassegnate sono scritte a
+// mano. `test.see` legge lo stato interno del motore.
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const A = uuid(1);
@@ -84,22 +85,24 @@ interface Seen { tag: string; runId: string; mark: RestoreMark | null; actor: st
 let seen: Seen[] = [];
 let effects = 0;
 const tags = (tag: string) => seen.filter((x) => x.tag === tag);
+/** Le spie prendono il posto di tipi classificati: un tipo sconosciuto fermerebbe un'esecuzione contrassegnata (Step 4.6.2c.3.4e.2). */
 const probe = () => {
-  engine().register('test.see', (c, p) => {
+  const spy = (type: string, h: SubActionHandler) => (engine() as unknown as { handlers: Map<string, SubActionHandler> }).handlers.set(type, h);
+  spy('core.comment', (c, p) => {
     seen.push({ tag: String(p.tag), runId: c.runId, mark: c.idem.restored, actor: c.idem.actor, eventId: c.idem.eventId, args: Object.fromEntries(c.args) });
-  }, { category: 'Prova', label: 'vede', params: [{ key: 'tag', label: 'Tag', kind: 'text' }], effect: 'none' });
-  engine().register('test.effect', () => void effects++, { category: 'Prova', label: 'effetto', params: [], effect: 'external' });
+  });
+  spy('chat.announce', () => void effects++);
   // Un gestore può scrivere negli argomenti senza passare da `core.set_argument`.
-  engine().register('test.forge', (c) => {
+  spy('quote.count', (c) => {
     c.args.set('__restored', { v: 1, ids: [uuid(99)] });
     c.args.delete('__restored');
     c.args.set('__restored', null);
-  }, { category: 'Prova', label: 'altera', params: [], effect: 'none' });
+  });
 };
 
 const node = (type: string, params: Record<string, unknown> = {}, o: Record<string, unknown> = {}) => ({ id: `k${++seq}`, type, enabled: true, params, ...o });
-const see = (tag: string) => node('test.see', { tag });
-const effect = () => node('test.effect');
+const see = (tag: string) => node('core.comment', { tag });
+const effect = () => node('chat.announce');
 const fail = () => node('core.fail', { message: 'no' });
 const api = <T = { runId: string; mode: string; error?: string }>(method: string, path: string, body?: unknown) => call<T>(srv.base, s, method, path, body);
 const action = async (subActions: unknown[], o: Record<string, unknown> = {}) => {
@@ -183,7 +186,7 @@ describe('riga e motore', () => {
     // Per una sostituzione è una variabile inesistente.
     expect(argsOf(id).letto).toBe('[%__restored%]');
     expect(stored(id)).toEqual(mark);
-    // Nessuna restrizione in questo sottostep.
+    // Il lavoro ordinario resta permesso.
     expect(effects).toBe(1);
   });
 
@@ -225,15 +228,16 @@ describe('riga e motore', () => {
 
 describe('autorità', () => {
   const FORGED = JSON.stringify({ v: 1, ids: [uuid(99)] });
-  const forge = () => [
+  /** Uno script fermerebbe un'esecuzione contrassegnata: lì il confine è il blocco. */
+  const forge = (script: boolean) => [
     node('core.set_argument', { name: '__restored', value: FORGED }),
-    node('test.forge'),
-    node('logic.try', {}, { children: [node('core.script', { code: 'args.__restored = null; vars.x = 1;' })] }),
+    node('quote.count'),
+    ...(script ? [node('logic.try', {}, { children: [node('core.script', { code: 'args.__restored = null; vars.x = 1;' })] })] : []),
   ];
 
   it.each([['con', { mark: VALID }], ['senza', {}]] as const)('nodi e script non lo creano, cambiano o tolgono: esecuzione %s contrassegno', async (_name, o) => {
     const child = await action([see('figlia')]);
-    const a = await action([...forge(), see('x'), node('core.run_action', { actionId: child, wait: false })]);
+    const a = await action([...forge(!('mark' in o)), see('x'), node('core.run_action', { actionId: child, wait: false })]);
     const id = await start(a, o);
     const [kid] = await settled(child);
     const mark = 'mark' in o ? VALID : undefined;
@@ -249,7 +253,7 @@ describe('autorità', () => {
   });
 
   it('una macro non lo riceve come ingresso né lo restituisce come uscita', async () => {
-    const macro = await action([see('macro'), node('test.forge')], { kind: 'macro', inputs: [{ name: '__restored' }], outputs: ['__restored'] });
+    const macro = await action([see('macro'), node('quote.count')], { kind: 'macro', inputs: [{ name: '__restored' }], outputs: ['__restored'] });
     const a = await action([node('core.call_macro', { macroId: macro, inputs: JSON.stringify({ __restored: 'finto', libero: 'sì' }) }), see('x')]);
     const id = await start(a);
     expect([tags('macro')[0]!.mark, tags('x')[0]!.mark, '__restored' in argsOf(id)]).toEqual([null, null, false]);
@@ -343,13 +347,24 @@ describe('propagazione', () => {
     expect(runs(leaf).map((x) => stored(x.id))).toEqual([INCOMPLETE, INCOMPLETE, INCOMPLETE]);
   });
 
-  it('un evento prodotto da un’esecuzione contrassegnata avvia lavoro separato: identità derivata, nessun contrassegno', async () => {
-    const listener = await action([see('ascolta')], { triggers: [{ type: 'event.custom', criteria: {} }] });
-    const a = await action([node('core.trigger_custom_event', { name: 'prova', data: '{"__restored":"finto"}' })]);
-    const id = await start(a, { mark: VALID });
-    expect(stored(id)).toEqual(VALID);
+  it.each(STATES)('un evento prodotto da un’esecuzione contrassegnata (%s) lo trasferisce a ciò che avvia, dalla riga e mai dal contenuto', async (name, mark, state) => {
+    const listener = await action([see('ascolta')], { triggers: [{ type: 'global_changed', criteria: { name: 'prova' } }] });
+    const a = await action([node('core.global_set', { name: 'prova', value: `{"__restored":"finto ${name}"}` })]);
+    const id = await start(a, { mark });
+    expect(stored(id)).toEqual(mark);
     const [child] = await settled(listener);
-    expect(['__restored' in argsOf(child!.id), tags('ascolta')[0]!.mark]).toEqual([false, null]);
+    expect([stored(child!.id), tags('ascolta')[0]!.mark]).toMatchObject([mark, { state, stored: mark }]);
+  });
+
+  it('un evento indipendente, o prodotto da un’esecuzione senza contrassegno, non lo riceve nemmeno se il contenuto lo dichiara', async () => {
+    const listener = await action([see('ascolta')], { triggers: [{ type: 'global_changed', criteria: { name: 'libera' } }] });
+    const marked = await start(await action([see('altro')]), { mark: VALID });
+    const plain = await start(await action([node('core.global_set', { name: 'libera', value: '1' })]), {});
+    srv.sf.modules.automation.engine.publish({ platform: 'system', type: 'global_changed', data: { name: 'libera', __restored: VALID, __origin: { kind: 'streamforge', source: 'action', runId: marked, chain: 0, root: 'x' } } });
+    const children = await settled(listener, 2);
+    expect([stored(marked), '__restored' in argsOf(plain)]).toEqual([VALID, false]);
+    expect(children.map((c) => '__restored' in argsOf(c.id))).toEqual([false, false]);
+    expect(tags('ascolta').map((x) => x.mark)).toEqual([null, null]);
   });
 });
 
@@ -444,7 +459,7 @@ describe('interfacce pubbliche', () => {
 });
 
 describe('riavvio', () => {
-  it('in coda e interrotta con tentativi rimasti: riprendono con il contrassegno; le righe storiche restano senza', async () => {
+  it('in coda: riprende con il contrassegno; trovata in corso: resta ferma (E4-9); le righe storiche riprendono e restano senza', async () => {
     const a = await action([node('core.log', { message: 'x' })], { maxAttempts: 2 });
     const ids: Record<string, string> = {};
     await restart((d) => {
@@ -454,11 +469,11 @@ describe('riavvio', () => {
       ids.plain = insert(d, a);
       ids.plainRunning = insert(d, a, { status: 'running' });
     });
-    const all = await settled(a, 6);
+    const all = await settled(a, 5);
     const by = (source: string) => all.find((x) => x.source === source)!;
     expect([row(ids.queued!).status, stored(ids.queued!)]).toEqual(['done', VALID]);
     expect([row(ids.running!).status, stored(ids.running!)]).toEqual(['interrupted', UNKNOWN]);
-    expect([by(`retry:${ids.running}`).status, stored(by(`retry:${ids.running}`).id)]).toEqual(['done', UNKNOWN]);
+    expect(by(`retry:${ids.running}`)).toBeUndefined();
     for (const id of [ids.plain!, ids.plainRunning!, by(`retry:${ids.plainRunning}`).id]) expect('__restored' in argsOf(id)).toBe(false);
   }, 30_000);
 });

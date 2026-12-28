@@ -7,7 +7,8 @@ import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/schedule
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
 import { currentOrigin, readOrigin, stripReserved, withOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 import { EVENT_REF_ARG, readEventRef, resolveProvenance, type EventProvenance, type EventRef } from './provenance.ts';
-import { heldReason } from '../../core/restore-holds.ts';
+import { heldReason, type RunHold } from '../../core/restore-holds.ts';
+import { blockedAfterRestore, INTERRUPTED_AFTER_RESTORE, RestoreBlock, STOPPED_AFTER_RESTORE } from './restore-effects.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -363,6 +364,14 @@ export type SubActionHandler = (ctx: RunCtx, params: Record<string, unknown>, no
 
 export class BreakSignal extends Error {}
 
+/** Motivo con cui l'arresto ordinato interrompe ciò che è in corso. */
+class ServerStopped extends Error {
+  constructor() {
+    super('Arresto del server');
+    this.name = 'ServerStopped';
+  }
+}
+
 /** Arresto cooperativo di un ramo perché un altro ramo dello stesso blocco parallelo è terminato: non è un annullamento dell'utente né un timeout. */
 export class BranchStopped extends Error {
   constructor() {
@@ -552,6 +561,11 @@ export interface EngineOptions {
   audit?: (e: LoopAuditEntry) => void;
   /** L'esecuzione è sospesa dopo un ripristino? Se non si può leggere deve lanciare: mai «no» nel dubbio. */
   runHeld: (runId: string) => boolean;
+  /**
+   * Registra la sospensione di un'esecuzione ripresa da un backup (`durable`: al ritorno è su disco). `false`: nessun ripristino a cui
+   * attribuirla. Se non riesce deve lanciare. Senza, resta la protezione che il motore ricava dalla riga (vedi `heldByRestore`).
+   */
+  holdRun?: (h: RunHold, durable: boolean) => boolean;
   /** Chiamata quando la protezione sospende (disattiva) un'azione. */
   onSuspend?: (actionId: string) => void;
 }
@@ -602,6 +616,14 @@ export class AutomationEngine {
   /** Chiamata quando una sub-action modifica i timer (lo scheduler li riprogramma). */
   onTimersChanged: (() => void) | null = null;
   private readonly runHeld: (runId: string) => boolean;
+  private readonly holdRun: (h: RunHold, durable: boolean) => boolean;
+  /**
+   * Esecuzioni riprese da un backup e fermate su un nodo vietato (F4) o dall'arresto del server, dal riconoscimento alla chiusura della
+   * riga; se la riga non si riesce a chiudere, fino al riavvio. `unsaved`: la sospensione non è stata scritta.
+   */
+  private readonly restoreBlocks = new Map<string, { error: Error; reason: RunHold['reason']; unsaved: boolean }>();
+  /** Esecuzioni in corso con il contrassegno di ripristino. */
+  private readonly restoredRuns = new Set<string>();
   private readonly audit: ((e: LoopAuditEntry) => void) | null;
   private readonly onSuspend: ((actionId: string) => void) | null;
   /** Catene attive: esecuzioni create e livelli a cui ogni azione è comparsa. */
@@ -622,6 +644,7 @@ export class AutomationEngine {
     this.maxQueued = o.maxQueued ?? MAX_QUEUED_PER_QUEUE;
     this.tasks = o.tasks ?? null;
     this.runHeld = o.runHeld;
+    this.holdRun = o.holdRun ?? (() => false);
     this.audit = o.audit ?? null;
     this.onSuspend = o.onSuspend ?? null;
   }
@@ -819,6 +842,7 @@ export class AutomationEngine {
     let created = 0;
     const origin = readOrigin(e.data);
     if (origin?.actionId) this.noteRun(origin.root, origin.actionId, origin.chain, false);
+    let restored: RestoreMark | null | undefined;
     for (const t of this.store.triggersOfTypes(types)) {
       if (!triggerMatches(t, e)) continue;
       const a = this.store.action(t.actionId);
@@ -833,11 +857,13 @@ export class AutomationEngine {
         this.onBlocked('own_account_burst', a, t, e, null);
         continue;
       }
+      // Una sola lettura per evento, prima di qualunque effetto: se fallisce non parte nessuna azione e il bus riprova la consegna.
+      if (restored === undefined) restored = this.restoredFrom(origin);
       if (!this.passCooldown(a, e.user?.login ?? '')) continue;
       // La catena prosegue da quella dell'origine; un evento esterno ne inizia una nuova.
       const chain = origin ? origin.chain + 1 : 0;
       const root = origin?.root ?? `event:${e.id}`;
-      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type, [CHAIN_ARG]: chain, [ROOT_ARG]: root, [ACTOR_ARG]: this.identityOf(e, origin), [EVENT_REF_ARG]: { eventId: e.id } }, priority: a.priority });
+      const id = this.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `event:${e.id}:${t.id}`, args: { ...eventArgs(e), triggerId: t.id, triggerType: t.type, [CHAIN_ARG]: chain, [ROOT_ARG]: root, [ACTOR_ARG]: this.identityOf(e, origin), [EVENT_REF_ARG]: { eventId: e.id } }, priority: a.priority }, restored);
       if (id) {
         created++;
         if (origin) this.noteRun(root, a.id, chain, true);
@@ -845,6 +871,18 @@ export class AutomationEngine {
     }
     if (created) this.pump();
     return created;
+  }
+
+  /**
+   * Contrassegno di ripristino da trasferire a ciò che un evento avvia (E4-15): quello dell'esecuzione che l'ha prodotto, letto dalla
+   * sua riga. L'origine la scrive solo il server; gli argomenti e il resto dell'evento non contano. Limita e basta: identità, evento
+   * di avvio e catena non cambiano. Se la riga non c'è più non si può sapere, e il contrassegno è incompleto. Un errore di lettura si
+   * propaga: non significa né «assente» né «libera». Senza un'esecuzione d'origine l'evento è indipendente.
+   */
+  private restoredFrom(origin: StreamForgeOrigin | null): RestoreMark | null {
+    if (!origin || (origin.source !== 'action' && !origin.runId)) return null;
+    const from = origin.runId ? this.store.runRaw(origin.runId) : null;
+    return readRestoreMark(from ? from.args : { [RESTORED_ARG]: { v: 1, ids: [], incomplete: true } });
   }
 
   /**
@@ -874,14 +912,24 @@ export class AutomationEngine {
    * L'esecuzione è sospesa dopo un ripristino (D-93), o è la riesecuzione o il nuovo tentativo di una sospesa: lo stesso lavoro con un
    * altro id. Il legame è `source`, scritto dal server. Un'azione accodata (`action:`) è un altro lavoro: conta solo la sua sospensione.
    * Un errore di lettura si propaga.
+   *
+   * Vale come sospesa anche un'esecuzione con il contrassegno di ripristino, partita e finita `interrupted`: ci arriva solo chi è stato
+   * fermato su un nodo vietato o dall'arresto del server, o trovato in corso all'avvio. Così resta protetta anche quando la sospensione non è attribuibile a un
+   * ripristino, o la sua scrittura non è riuscita. Vale anche se una riga già partita torna in coda: il motore non lo fa mai (un nuovo
+   * tentativo è un'altra riga), quindi non deve ripartire.
    */
   private heldByRestore(runId: string): boolean {
     const seen = new Set<string>();
     let id: string | undefined = runId;
     while (id !== undefined && !seen.has(id)) {
-      if (this.runHeld(id)) return true;
+      if (this.runHeld(id) || this.restoreBlocks.has(id)) return true;
+      const raw = this.store.runRaw(id);
+      if (raw && readRestoreMark(raw.args)) {
+        const r = this.store.run(id, false);
+        if ((r?.status === 'interrupted' || r?.status === 'queued') && r.startedAt !== null) return true;
+      }
       seen.add(id);
-      id = /^(?:requeue|retry|run_real):(.+)$/.exec(this.store.runRaw(id)?.source ?? '')?.[1];
+      id = /^(?:requeue|retry|run_real):(.+)$/.exec(raw?.source ?? '')?.[1];
     }
     return false;
   }
@@ -1048,7 +1096,7 @@ export class AutomationEngine {
   // --- Queue manager ------------------------------------------------------
   start(): void {
     this.running = true;
-    for (const r of this.store.recoverInterrupted()) {
+    for (const r of this.recoverRunning()) {
       // Sospesa dopo un ripristino ma di nuovo in corso, o non verificabile: resta interrotta, nessun nuovo tentativo.
       const hold = this.holdState(r.id);
       if (hold === 'held') this.stopHeld(r.id);
@@ -1106,6 +1154,106 @@ export class AutomationEngine {
     return true;
   }
 
+  /**
+   * Esecuzioni trovate in corso all'avvio, ora `interrupted`; restituisce solo quelle che il chiamante può valutare per un nuovo tentativo.
+   * Una ripresa da un backup non riparte mai da sola (E4-9): si sospende nella stessa transazione che la interrompe. Se la sospensione non
+   * si può scrivere resta comunque ferma, con il suo contrassegno, e `heldByRestore` la protegge.
+   */
+  private recoverRunning(): RunRow[] {
+    let marked: string[] = [];
+    const recover = (hold: boolean): RunRow[] => {
+      marked = [];
+      return this.store.recoverInterrupted().filter((r) => {
+        const mark = readRestoreMark(JSON.parse(r.args) as Record<string, unknown>);
+        if (!mark) return true;
+        marked.push(r.id);
+        try {
+          // Già sospesa: il motivo resta quello (un blocco F4 accertato non diventa un'interruzione indeterminata).
+          if (this.runHeld(r.id)) this.store.holdRun(r.id, heldReason(this.store.run(r.id, false)?.error ?? null));
+          else {
+            this.store.holdRun(r.id, INTERRUPTED_AFTER_RESTORE);
+            if (hold && !this.holdRun(this.runHoldOf(r.id, mark, 'run_interrupted'), false)) this.log.warn({ runId: r.id }, 'Sospensione non attribuibile a un ripristino: l’esecuzione resta ferma per il suo contrassegno');
+          }
+        } catch (err) {
+          this.log.error({ err, runId: r.id }, 'Sospensione di un’esecuzione ripresa da un backup non registrata: resta ferma');
+        }
+        return false;
+      });
+    };
+    let rows: RunRow[];
+    try {
+      rows = this.store.transaction(() => recover(true));
+    } catch (err) {
+      this.log.error({ err }, 'Recupero all’avvio annullato: si ripete senza registrare sospensioni');
+      rows = recover(false);
+    }
+    for (const id of marked) {
+      this.log.warn({ runId: id }, 'Esecuzione ripresa da un backup trovata in corso: non riparte');
+      const dto = this.onRun ? this.store.run(id, false) : null;
+      if (dto) this.onRun?.(dto);
+    }
+    return rows;
+  }
+
+  /** Sospensione di un'esecuzione ripresa da un backup che era in corso. */
+  private runHoldOf(runId: string, mark: RestoreMark, reason: RunHold['reason']): RunHold {
+    const r = this.store.run(runId, false);
+    const cancelRequested = this.store.runRaw(runId)?.args[CANCEL_ARG] === true;
+    return { runId, restoreIds: mark.ids, reason, previous: { status: 'running', attempt: r?.attempt ?? null, startedAt: r?.startedAt ?? null, mode: r?.mode ?? null, cancelRequested } };
+  }
+
+  /**
+   * Un'esecuzione ripresa da un backup sta per eseguire un nodo vietato (F4): prima si registra la sospensione su disco, poi si ferma tutto
+   * il lavoro. Vale anche se la scrittura non riesce. La riga resta in corso finché i nodi già avviati non sono finiti.
+   */
+  private blockRestored(ctx: RunCtx, mark: RestoreMark, node: SubActionNode): RestoreBlock {
+    const block = { error: new RestoreBlock(node.type), reason: 'run_blocked' as const, unsaved: false };
+    this.restoreBlocks.set(ctx.runId, block);
+    try {
+      if (!this.holdRun(this.runHoldOf(ctx.runId, mark, block.reason), true)) this.log.warn({ runId: ctx.runId }, 'Sospensione non attribuibile a un ripristino: l’esecuzione resta ferma per il suo contrassegno');
+    } catch (err) {
+      block.unsaved = true;
+      this.log.error({ err, runId: ctx.runId }, 'Sospensione di un’esecuzione ripresa da un backup non registrata: si ferma comunque');
+    }
+    this.controllers.get(ctx.runId)?.abort(block.error);
+    return block.error;
+  }
+
+  /**
+   * Chiude la riga di un'esecuzione ripresa da un backup e fermata, da `blockRestored` o dall'arresto del server. Se la sospensione manca
+   * (nel secondo caso sempre: prima di qui l'esecuzione poteva ancora finire) si registra su disco, poi insieme alla chiusura
+   * ma senza quella garanzia; se non si può, la riga si chiude comunque. Se nemmeno questo riesce resta in corso: qui è protetta in
+   * memoria, e il prossimo avvio la sospende. Una chiusura persa per mancanza di corrente riporta allo stesso caso.
+   */
+  private closeBlocked(ctx: RunCtx, { reason, unsaved }: { reason: RunHold['reason']; unsaved: boolean }, finish: () => void): void {
+    const { runId } = ctx;
+    const mark = ctx.idem.restored;
+    try {
+      let closed = false;
+      if (unsaved && mark) {
+        const hold = () => this.runHoldOf(runId, mark, reason);
+        try {
+          if (!this.holdRun(hold(), true)) this.log.warn({ runId }, 'Sospensione non attribuibile a un ripristino: l’esecuzione resta ferma per il suo contrassegno');
+        } catch {
+          try {
+            this.store.transaction(() => {
+              this.holdRun(hold(), false);
+              finish();
+            });
+            closed = true;
+            this.log.warn({ runId }, 'Sospensione registrata con la chiusura, senza la conferma del disco');
+          } catch (err) {
+            this.log.error({ err, runId }, 'Sospensione di un’esecuzione ripresa da un backup non registrata nemmeno alla chiusura');
+          }
+        }
+      }
+      if (!closed) finish();
+      this.restoreBlocks.delete(runId);
+    } catch (err) {
+      this.log.error({ err, runId }, 'Esecuzione fermata dopo un ripristino, ma la riga non è stata chiusa: resta sospesa e non riparte');
+    }
+  }
+
   /** Riporta ferma un'esecuzione sospesa trovata in coda o in corso. Argomenti, tentativi e sospensione non cambiano. */
   private stopHeld(id: string): void {
     this.store.holdRun(id, heldReason(this.store.run(id, false)?.error ?? null));
@@ -1114,13 +1262,22 @@ export class AutomationEngine {
     if (dto) this.onRun?.(dto);
   }
 
+  /**
+   * Primo passo dell'arresto ordinato: ferma le esecuzioni riprese da un backup, sessioni del debugger comprese. Vale il primo motivo:
+   * un annullamento o un timeout già scattati restano tali.
+   */
+  stopRestored(): void {
+    for (const id of this.restoredRuns) this.controllers.get(id)?.abort(new ServerStopped());
+  }
+
   async stop(graceMs = 5000): Promise<void> {
     this.running = false;
+    this.stopRestored();
     this.dueTask?.cancel();
     this.dueTask = null;
     for (const id of this.lanes.keys()) this.queueManager.remove(`automation:${id}`);
     this.lanes.clear();
-    for (const c of this.controllers.values()) c.abort(new Error('Arresto del server'));
+    for (const c of this.controllers.values()) c.abort(new ServerStopped());
     if (this.inflight.size) await Promise.race([Promise.allSettled([...this.inflight]), new Promise((r) => setTimeout(r, graceMs).unref())]);
   }
 
@@ -1278,6 +1435,7 @@ export class AutomationEngine {
     ctx.idem.chainRoot = root;
     // Per una sessione del debugger gli argomenti vengono dal client: vale la riga scritta alla creazione.
     ctx.idem.restored = readRestoreMark(debug ? (this.store.runRaw(runId)?.args ?? {}) : rawArgs);
+    if (ctx.idem.restored) this.restoredRuns.add(runId);
     const runKey = rawArgs[RUN_KEY_ARG];
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
     // Senza `__actor` (run storica) l'identità non si deduce dagli argomenti: solo l'avvio manuale, API o debugger è amministrativo.
@@ -1297,7 +1455,7 @@ export class AutomationEngine {
       ctx.simulate = debug.simulate === true;
       debug.onCtx?.(ctx);
     }
-    let status: 'done' | 'failed' | 'cancelled' = 'done';
+    let status: 'done' | 'failed' | 'cancelled' | 'interrupted' = 'done';
     let error: string | null = null;
     let cancelRequested: boolean;
     const origin: StreamForgeOrigin = {
@@ -1332,7 +1490,18 @@ export class AutomationEngine {
       this.controllers.delete(runId);
       this.actors.delete(runId);
       this.debugRuns.delete(runId);
+      this.restoredRuns.delete(runId);
       cancelRequested = this.cancelRequested.delete(runId);
+    }
+    // Fermata dall'arresto prima di finire (E4-16): non si riprende da sola, qualunque errore sia arrivato dopo. Se ha finito tutto è conclusa.
+    if (ctx.idem.restored && status !== 'done' && ctl.signal.reason instanceof ServerStopped && !this.restoreBlocks.has(runId)) {
+      this.restoreBlocks.set(runId, { error: new Error(STOPPED_AFTER_RESTORE), reason: 'run_interrupted', unsaved: true });
+    }
+    // Un blocco dopo un ripristino decide l'esito qualunque cosa sia successa dopo (errori, annullamento, timeout, arresto).
+    const block = this.restoreBlocks.get(runId);
+    if (block) {
+      status = 'interrupted';
+      error = block.error.message;
     }
     const plainArgs: Record<string, unknown> = {};
     for (const [k, v] of args) if (k !== 'data' || typeof v !== 'object') plainArgs[k] = v;
@@ -1352,7 +1521,11 @@ export class AutomationEngine {
     delete plainArgs[CANCEL_ARG];
     if (cancelRequested && !debug) plainArgs[CANCEL_ARG] = true;
     if (ctx.idem.restored) plainArgs[RESTORED_ARG] = ctx.idem.restored.stored;
-    this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
+    const finish = () => this.store.finishRun(runId, status, { error, steps: ctx.steps, log: ctx.log, args: plainArgs, trace: ctx.trace });
+    if (block) {
+      this.log.warn({ action: action.name, runId, attempt, error }, 'Esecuzione ripresa da un backup fermata');
+      this.closeBlocked(ctx, block, finish);
+    } else finish();
     if (status === 'failed') {
       this.log.warn({ action: action.name, runId, attempt, error }, 'Azione fallita');
       // Un annullamento accettato prima di qui vale anche se l'esito è un altro (un errore proprio del nodo, o un timeout già scattato).
@@ -1602,6 +1775,9 @@ export class AutomationEngine {
       return;
     }
     try {
+      // Qui, e non sulla definizione: il nodo è quello che sta per partire, e fino al gestore non c'è alcuna attesa. In simulazione i nodi
+      // con effetti si sono già fermati sopra.
+      if (ctx.idem.restored && blockedAfterRestore(node.type)) throw this.blockRestored(ctx, ctx.idem.restored, node);
       if (!h) {
         const off = this.unavailable.find((u) => node.type.startsWith(u.prefix));
         throw new Error(off ? `${off.reason} (sub-action ${node.type})` : `Sub-action sconosciuta o integrazione non disponibile: ${node.type}`);

@@ -221,7 +221,7 @@ export const CANCEL_ARG = '__cancelRequested';
 /**
  * Argomento riservato: l'esecuzione era in coda in un backup ripristinato, o deriva da una di quelle (D-93, F4). Forma:
  * `{ v: 1, ids: [restoreId, …], incomplete?: true }`, id distinti dal più vecchio al più recente. Lo scrive solo il server e nessuna
- * copia lo toglie. Non è una sospensione (`restore_holds`): l'esecuzione può partire. Per ora il motore lo trasporta soltanto.
+ * copia lo toglie. Non è una sospensione (`restore_holds`): l'esecuzione può partire, ma il motore ferma i nodi vietati.
  */
 export const RESTORED_ARG = '__restored';
 export const MAX_RESTORE_IDS = 16;
@@ -847,6 +847,9 @@ export class AutomationStore {
    * la sua riga è ciò che impedisce, con l'indice unico su `source`, una seconda esecuzione dello stesso
    * evento e trigger quando la consegna viene ripetuta (riavvio, nuovo tentativo, retry manuale di una «dead»).
    * Un'esecuzione con una sospensione attiva dopo un ripristino (D-93) resta finché non è rilasciata: è ciò che il recupero dovrà esaminare.
+   * Resta anche una riga che è lei stessa la restrizione (E4-17): interrotta, già partita e con il contrassegno di ripristino, qualunque
+   * ne sia il valore (`json_type` dà 'null' per un JSON null e NULL solo se la chiave manca). È la stessa condizione del motore
+   * (`heldByRestore`). Argomenti che non sono JSON la tabella non li accetta.
    * L'id dell'evento è un ULID senza «:», quindi è il tratto tra «event:» e il primo «:» successivo.
    */
   pruneRuns(olderThanMs: number, subscriber: string): number {
@@ -857,7 +860,8 @@ export class AutomationStore {
            SELECT 1 FROM event_deliveries d
            WHERE d.event_id = substr(automation_runs.source, 7, instr(substr(automation_runs.source, 7), ':') - 1)
              AND d.subscriber = ? AND d.status <> 'done'))
-         AND NOT EXISTS (SELECT 1 FROM restore_holds h WHERE h.kind = 'run' AND h.ref = automation_runs.id AND h.released_at IS NULL)`,
+         AND NOT EXISTS (SELECT 1 FROM restore_holds h WHERE h.kind = 'run' AND h.ref = automation_runs.id AND h.released_at IS NULL)
+         AND NOT (status = 'interrupted' AND started_at IS NOT NULL AND json_type(args, '$.${RESTORED_ARG}') IS NOT NULL)`,
       [now() - olderThanMs, subscriber],
     ).changes;
   }
