@@ -853,15 +853,17 @@ export class AutomationEngine {
   }
 
   // --- Trigger ------------------------------------------------------------
-  /** Gestore del sottoscrittore durevole: idempotente (esecuzioni deduplicate per evento+trigger). */
-  handleEvent(ev: StreamEvent, extra: Record<string, unknown> = {}): number {
+  /**
+   * Gestore del sottoscrittore durevole: idempotente (esecuzioni deduplicate per evento+trigger).
+   * `restored`: la restrizione di questo evento, se chi chiama l'ha già letta (`restrictionOf`); altrimenti si legge qui, se serve.
+   */
+  handleEvent(ev: StreamEvent, extra: Record<string, unknown> = {}, restored?: RestoreMark | null): number {
     const e = Object.keys(extra).length ? { ...ev, data: { ...ev.data, ...extra } } : ev;
     const types = [...triggerTypesFor(e), ...this.extraTriggerTypesFor(e)];
     if (!types.length) return 0;
     let created = 0;
     const origin = readOrigin(e.data);
     if (origin?.actionId) this.noteRun(origin.root, origin.actionId, origin.chain, false);
-    let restored: RestoreMark | null | undefined;
     for (const t of this.store.triggersOfTypes(types)) {
       if (!triggerMatches(t, e)) continue;
       const a = this.store.action(t.actionId);
@@ -896,7 +898,7 @@ export class AutomationEngine {
    * Restrizione di un evento: quella dell'esecuzione che l'ha prodotto o, per gli eventi che Community e Creator derivano da un altro
    * evento, quella salvata alla pubblicazione (E4-18). Se l'origine è libera conta comunque la seconda: nessuna delle due si perde.
    */
-  private restrictionOf(e: StreamEvent, origin: StreamForgeOrigin | null): RestoreMark | null {
+  restrictionOf(e: StreamEvent, origin: StreamForgeOrigin | null = readOrigin(e.data)): RestoreMark | null {
     return this.restoredFrom(origin) ?? (carriesRestriction(e) ? readRestoreMark(e.data) : null);
   }
 
@@ -905,7 +907,7 @@ export class AutomationEngine {
    * fallisce non è stato scritto né consumato nulla e il bus riprova la consegna. Vale per questo solo evento, non per lo stato che lascia.
    */
   continueEvent(e: StreamEvent, fn: () => void): void {
-    withRestriction(this.restrictionOf(e, readOrigin(e.data)), fn);
+    withRestriction(this.restrictionOf(e), fn);
   }
 
   /**

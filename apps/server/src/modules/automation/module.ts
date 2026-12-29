@@ -160,7 +160,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
         ...m.groups,
       };
       // L'evento del comando eredita l'origine del messaggio (stessa catena); la risposta del comando è un passaggio in più.
-      const replyOrigin: StreamForgeOrigin = { kind: 'streamforge', source: 'command', commandId: c.id, chain: origin ? origin.chain + 1 : 0, root: origin?.root ?? `command:${e.id}` };
+      // `runId`: l'esecuzione che ha scritto il comando, se c'è. Serve a ereditarne la restrizione di ripristino (E4-21), non dà identità.
+      const replyOrigin: StreamForgeOrigin = { kind: 'streamforge', source: 'command', commandId: c.id, chain: origin ? origin.chain + 1 : 0, root: origin?.root ?? `command:${e.id}`, ...(origin?.runId ? { runId: origin.runId } : {}) };
       if (d.ok) {
         engine.publish({ platform: 'system', type: 'command', sourceId: `cmd:${e.id}:${c.id}`, user: e.user, message: m.rawInput || null, test: e.test, data: { ...base, role: d.role } }, origin);
         if (c.reply) {
@@ -379,8 +380,10 @@ export function automationModule(ctx: AppContext): AutomationModule {
         if (e.type === 'stream_online' && !e.test) {
           sessionStart = Date.parse(e.occurredAt) || Date.now();
         }
-        const extra = e.type === 'chat_message' && e.platform !== 'system' ? processChat(e) : e.type === 'chat_message' && e.test ? processChat(e) : {};
-        engine.handleEvent(e, extra);
+        if (e.type !== 'chat_message' || (e.platform === 'system' && !e.test)) return void engine.handleEvent(e);
+        // La restrizione si legge prima di `processChat` (E4-30): se la lettura fallisce non c'è stato nessun effetto e il bus riprova la consegna.
+        const restored = engine.restrictionOf(e);
+        engine.handleEvent(e, processChat(e), restored);
       });
 
       const Any = Type.Unknown();

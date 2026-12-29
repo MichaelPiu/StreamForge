@@ -7,8 +7,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ActionDef, StreamEvent, SubActionNode } from '@streamforge/shared';
 import { Database } from '../src/core/db/database.ts';
 import { ulid } from '../src/core/ids.ts';
-import { currentRestriction, detached, publicEvent, withOrigin, withRestriction } from '../src/core/origin.ts';
-import { ACTOR_ADMIN, AutomationEngine, type RunCtx, type SubActionHandler } from '../src/modules/automation/engine.ts';
+import { IntegrationRegistry } from '../src/core/integrations.ts';
+import { SentRegistry, currentOrigin, currentRestriction, detached, freshOrigin, publicEvent, readOrigin, withOrigin, withRestriction } from '../src/core/origin.ts';
+import { defaultCommand } from '../src/modules/automation/commands.ts';
+import { ACTOR_ADMIN, AutomationEngine, eventActor, type RunCtx, type SubActionHandler } from '../src/modules/automation/engine.ts';
+import { resolveProvenance } from '../src/modules/automation/provenance.ts';
+import { Scheduler } from '../src/modules/automation/scheduler.ts';
 import { AutomationStore, type RestoreMark } from '../src/modules/automation/store.ts';
 import { type Session, type TestServer, call, cleanup, login, startServer, tempDir, waitUntil } from './helpers.ts';
 
@@ -16,6 +20,8 @@ import { type Session, type TestServer, call, cleanup, login, startServer, tempD
 // Server, bus, motore, Community, Creator e SQLite reali su file temporanei; dati sintetici e contrassegni scritti a mano (nessun codice di
 // produzione li crea ancora). Le spie sostituiscono i gestori prima che i servizi partano e registrano se il motore li ha chiamati davvero.
 // La restrizione segue l'evento elaborato, non lo stato che lascia (E4-20, E4-28): due prove fissano questo limite.
+// Step .2c.2 — E4-21: anche la risposta di un comando scritto da un'esecuzione. Qui la chat è simulata, con il registro degli invii vero.
+// Step .2c.2a — E4-30: la restrizione di un messaggio di chat si legge prima di qualunque effetto dei comandi.
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const KNOWN = uuid(2);
@@ -134,8 +140,32 @@ const prepare = (d: Database) => {
   for (const m of ['community', 'soundboard', 'creator']) d.run("INSERT INTO module_settings (id, enabled, updated_at) VALUES (?, 1, '') ON CONFLICT DO UPDATE SET enabled = 1", [m]);
 };
 
+// Chat simulata al posto del connettore: registra l'invio con l'origine attiva e rimanda l'eco come fa Twitch, da un altro contesto.
+const sent = new SentRegistry();
+let said: { text: string; restricted: boolean }[] = [];
+/** Trattiene l'invio (`send`) o l'eco (`echo`) di un testo finché la prova non lo lascia andare. */
+let hold: { send?: (text: string) => Promise<void> | undefined; echo?: (text: string, go: () => void) => boolean } = {};
+let ownRoles = ['broadcaster'];
+const chatSim: IntegrationRegistry['invoke'] = async (_platform, name, params) => {
+  if (name !== 'chat.send') throw new Error(`Non simulata: ${name}`);
+  const text = String(params.message);
+  said.push({ text, restricted: currentRestriction() !== undefined });
+  const ref = sent.begin(text, currentOrigin() ?? freshOrigin('other'));
+  await hold.send?.(text);
+  const id = `eco-${++seq}`;
+  sent.confirm(ref, id);
+  const go = () => {
+    const own = sent.match(id, text, true);
+    bus().publish({ platform: 'twitch', type: 'chat_message', sourceId: id, user: { id: '1001', login: 'streamer', displayName: 'Streamer' }, message: text, data: { messageId: id, roles: ownRoles, isBot: true, __origin: own } } as never);
+  };
+  detached(() => setImmediate(() => void (hold.echo?.(text, go) || go())));
+  return null;
+};
+
 const begin = AutomationEngine.prototype.start;
+const invoke = IntegrationRegistry.prototype.invoke;
 beforeAll(async () => {
+  IntegrationRegistry.prototype.invoke = chatSim;
   AutomationEngine.prototype.start = function () {
     probe(this);
     begin.call(this);
@@ -150,12 +180,16 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => {
   AutomationEngine.prototype.start = begin;
+  IntegrationRegistry.prototype.invoke = invoke;
   await srv.close();
   cleanup(dir);
 });
 beforeEach(() => {
   calls = [];
   seen = [];
+  said = [];
+  hold = {};
+  ownRoles = ['broadcaster'];
 });
 
 describe('continuità causale', () => {
@@ -428,6 +462,454 @@ describe('autorità', () => {
   });
 });
 
+describe('risposte dei comandi (E4-21)', () => {
+  /** Comando che accetta anche i messaggi propri: altrimenti quello scritto da un'esecuzione non parte. */
+  const command = (extra: Record<string, unknown> = {}) => {
+    // Lunghezza fissa: chi ascolta la risposta di un comando non deve ascoltare anche quella di un altro (cmd2, cmd20).
+    const id = `cmd${String(++seq).padStart(5, '0')}`;
+    store().saveCommand(defaultCommand({ id, name: id, aliases: [`!${id}`], ignoreBot: false, reply: `risposta-${id} %rawInput%`, ...extra }));
+    return { id, alias: `!${id}`, reply: (x = '') => `risposta-${id} ${x}`.trim() };
+  };
+  const own = (contains: string) => listen('event.chat_message', { includeOwnMessages: true, contains });
+  /** Esecuzione che scrive in chat, accodata con il contrassegno dato, come la lascerebbe un ripristino. */
+  const writes = (text: string, mark?: unknown, args: Record<string, unknown> = {}, before: SubActionNode[] = []): string => {
+    const [id, a] = [ulid(Date.now()), action([...before, node('chat.send', { platform: 'twitch', message: text })])];
+    db().run("INSERT INTO automation_runs (id, action_id, action_name, queue_id, status, attempt, source, args, queued_at) VALUES (?, ?, ?, 'parallela', 'queued', 1, 'manual:admin', ?, ?)", [
+      id, a, a, JSON.stringify({ __actor: ACTOR_ADMIN, ...args, ...(mark === undefined ? {} : { __restored: mark }) }), Date.now(),
+    ]);
+    engine().pump();
+    return id;
+  };
+  const says = (login: string, text: string): string =>
+    bus().publish({ platform: 'twitch', type: 'chat_message', sourceId: `chat:${++seq}`, user: { id: login, login, displayName: login }, message: text, data: { messageId: `msg-${seq}`, roles: [] } } as never).event.id;
+  const chat = (text: string) => db().all<Ev>("SELECT id, type, platform, data, user_login FROM events WHERE type = 'chat_message' AND message = ? ORDER BY rowid", [text]);
+  const echoes = async (text: string, n = 1) => {
+    await waitUntil(() => chat(text).length >= n, 10_000);
+    await idle();
+    expect(chat(text)).toHaveLength(n);
+    return chat(text);
+  };
+  const origin = (e: Ev) => readOrigin(JSON.parse(e.data) as Record<string, unknown>);
+  const result = (e: Ev) => runsOf(e.id).map((r) => [r.status, markIn(r.args), holds(r.id).join()]);
+
+  it.each([
+    ['completo', MARK, 'run_blocked'],
+    ['incompleto', { v: 1, ids: [KNOWN], incomplete: true }, 'run_blocked'],
+    ['malformato', 'vero', ''],
+    ['versione sconosciuta', { v: 2, ids: [KNOWN], altro: 1 }, ''],
+    ['assente', undefined, ''],
+  ])('comando scritto da un’esecuzione, contrassegno %s: la risposta ne conserva l’origine e chi la ascolta ne eredita la restrizione', async (_name, mark, reason) => {
+    const c = command();
+    const l = own(c.reply());
+    const run = writes(`${c.alias} ciao`, mark);
+    const [e] = await echoes(c.reply('ciao'));
+    // Soltanto `runId` in più: niente azione, che cambierebbe la protezione dai cicli, e niente identità.
+    expect(origin(e!)).toEqual({ kind: 'streamforge', source: 'command', commandId: c.id, chain: 1, root: `run:${run}`, runId: run });
+    expect(JSON.parse(e!.data)).not.toHaveProperty('__actor');
+    expect(markIn(e!.data)).toBeUndefined();
+    expect(result(e!)).toEqual([mark === undefined ? ['done', undefined, ''] : ['interrupted', mark, reason]]);
+    expect(calls).toEqual([`ordinario:${l}`, ...(mark === undefined ? [`vietato:${l}`] : [])]);
+    expect(said.map((x) => x.text)).toEqual([`${c.alias} ciao`, c.reply('ciao')]);
+  });
+
+  it('comando rifiutato per l’attesa: anche quella risposta conserva l’origine', async () => {
+    ownRoles = [];
+    const c = command({ globalCooldownSec: 600, cooldownReply: 'attendi-%command% %user%', reply: '' });
+    says('anna', c.alias);
+    await idle();
+    own(`attendi-${c.id}`);
+    const run = writes(c.alias, MARK);
+    const [e] = await echoes(`attendi-${c.id} Streamer`);
+    expect([origin(e!)!.runId, ...result(e!)]).toEqual([run, ['interrupted', MARK, 'run_blocked']]);
+    expect(forbidden()).toEqual([]);
+  });
+
+  it('comando di uno spettatore: nessuna esecuzione d’origine e nessuna restrizione', async () => {
+    const c = command();
+    const l = own(c.reply());
+    const id = says('anna', `${c.alias} ciao`);
+    const [e] = await echoes(c.reply('ciao'));
+    expect(origin(e!)).toEqual({ kind: 'streamforge', source: 'command', commandId: c.id, chain: 0, root: `command:${id}` });
+    expect(result(e!)).toEqual([['done', undefined, '']]);
+    expect(forbidden()).toEqual([`vietato:${l}`]);
+  });
+
+  it('comandi contemporanei con risposte identiche: ognuna segue il proprio, anche mentre l’esecuzione limitata è in corso', async () => {
+    const c = command();
+    own(c.reply());
+    let free = () => {};
+    const wait = new Promise<void>((r) => (free = r));
+    hold.send = (t) => (t === 'resto in corso' ? wait : undefined);
+    const busy = writes('resto in corso', MARK);
+    await waitUntil(() => said.length === 1, 5000);
+    // Lo stesso spettatore due volte, un altro spettatore, un'esecuzione libera e due limitate da ripristini diversi.
+    const other = { v: 1, ids: [uuid(7)] };
+    const roots: Record<string, unknown> = {};
+    const text = `${c.alias} uguale`;
+    for (const who of ['anna', 'anna', 'bruno']) roots[`command:${says(who, text)}`] = undefined;
+    for (const m of [MARK, undefined, other]) roots[`run:${writes(text, m)}`] = m;
+    const got = await (async () => {
+      await waitUntil(() => chat(c.reply('uguale')).length === 6, 10_000);
+      expect(db().get('SELECT status FROM automation_runs WHERE id = ?', [busy])).toEqual({ status: 'running' });
+      free();
+      return echoes(c.reply('uguale'), 6);
+    })();
+    expect(Object.fromEntries(got.map((e) => [origin(e)!.root, markIn(runsOf(e.id)[0]!.args)]))).toEqual(roots);
+    for (const e of got) {
+      const m = roots[origin(e)!.root];
+      expect(origin(e)!.runId).toBe(origin(e)!.root.startsWith('run:') ? origin(e)!.root.slice(4) : undefined);
+      expect(result(e).map((r) => r[0])).toEqual([m ? 'interrupted' : 'done']);
+    }
+    expect(forbidden()).toHaveLength(4);
+  }, 30_000);
+
+  it('comandi ricevuti durante un’elaborazione limitata di Community: liberi, e l’invio non porta mai i due contesti insieme', async () => {
+    const c = command();
+    own(c.reply());
+    played('chattante', past(MARK));
+    withRestriction({ stored: MARK }, () => {
+      says('anna', `${c.alias} dentro`);
+      played('chattante2');
+    });
+    const run = writes(`${c.alias} limitato`, MARK);
+    const [[a], [b]] = [await echoes(c.reply('dentro')), await echoes(c.reply('limitato'))];
+    expect([origin(a!)!.runId, ...result(a!)]).toEqual([undefined, ['done', undefined, '']]);
+    expect([origin(b!)!.runId, ...result(b!)]).toEqual([run, ['interrupted', MARK, 'run_blocked']]);
+    expect(said.map((x) => x.restricted)).toEqual([false, false, false]);
+    expect(COMMUNITY_TYPES.map((t) => markIn(events(t, 'chattante')[0]!.data))).toEqual([MARK, MARK, MARK]);
+  });
+
+  it('testo, argomenti e variabili non possono indicare un’altra esecuzione', async () => {
+    const c = command();
+    const l = own(c.reply());
+    const target = past(MARK);
+    const fake = { runId: target, __origin: originOf(target), commandId: 'altro' };
+    // Uno spettatore che scrive l'id, e un'esecuzione libera che lo mette nei propri argomenti e nel messaggio.
+    says('anna', `${c.alias} runId=${target}`);
+    const run = writes(`${c.alias} %runId% __origin=${target}`, undefined, fake, [node('core.set_argument', { name: 'runId', value: target }), node('core.set_argument', { name: '__origin', value: target })]);
+    await waitUntil(() => said.length === 3, 5000);
+    await idle();
+    const got = db().all<Ev>("SELECT id, type, platform, data, user_login FROM events WHERE type = 'chat_message' AND message LIKE ? ORDER BY rowid", [`${c.reply()}%`]);
+    expect(got.map((e) => origin(e)!.runId).sort()).toEqual([run, undefined]);
+    expect(got.map(result)).toEqual([[['done', undefined, '']], [['done', undefined, '']]]);
+    expect(forbidden()).toEqual([`vietato:${l}`, `vietato:${l}`]);
+  });
+
+  it('identità, catena e provenienza sono quelle di prima: resta un evento derivato, senza l’autorità di chi ha scritto il comando', async () => {
+    const c = command();
+    const l = own(c.reply());
+    for (const [x, mark] of [['limitato', MARK], ['libero', undefined]] as const) {
+      const run = writes(`${c.alias} ${x}`, mark);
+      const [e] = await echoes(c.reply(x));
+      const [r] = runsOf(e!.id);
+      const a = JSON.parse(r!.args) as Record<string, unknown>;
+      // L'esecuzione che ha scritto il comando è amministrativa; chi ascolta la risposta no.
+      expect([a.__actor, a.__chain, a.__root, a.userLogin]).toEqual(['twitch:streamer', 2, `run:${run}`, 'streamer']);
+      expect(resolveProvenance({ eventId: e!.id, runId: r!.id }, 'twitch:streamer', (id) => bus().getEvent(id), eventActor)).toMatchObject({ status: 'derived', chain: 2, root: `run:${run}` });
+    }
+    expect(seen.map((x) => [x.action, x.actor])).toEqual([[l, 'twitch:streamer'], [l, 'twitch:streamer']]);
+  });
+
+  it('protezione dai cicli invariata: il comando non si riattiva e la catena si ferma allo stesso punto', async () => {
+    const c = command({ reply: '' });
+    store().saveCommand({ ...store().command(c.id)!, reply: `${c.alias} ancora` });
+    writes(c.alias, MARK);
+    await echoes(`${c.alias} ancora`);
+    expect(said).toHaveLength(2);
+    // Azione che scrive un comando e ne ascolta la risposta: può ripartire, come prima, fino al limite della catena di chat.
+    const count = async (mark: unknown) => {
+      const k = command();
+      const a = action([node('chat.send', { platform: 'twitch', message: k.alias })]);
+      store().saveTrigger({ id: `t${++seq}`, actionId: a, type: 'event.chat_message', enabled: true, criteria: { includeOwnMessages: true, contains: k.reply() } } as never);
+      said = [];
+      db().run("INSERT INTO automation_runs (id, action_id, action_name, queue_id, status, attempt, source, args, queued_at) VALUES (?, ?, ?, 'parallela', 'queued', 1, 'manual:admin', ?, ?)", [
+        ulid(Date.now()), a, a, JSON.stringify({ __actor: ACTOR_ADMIN, ...(mark ? { __restored: mark } : {}) }), Date.now(),
+      ]);
+      engine().pump();
+      await echoes(k.alias, 2);
+      return [runsBy(a).map((r) => [r.status, markIn(r.args)]), said.map((x) => x.text)];
+    };
+    const [limited, free] = [await count(MARK), await count(undefined)];
+    expect([limited[0], free[0]]).toEqual([[['done', MARK], ['done', MARK]], [['done', undefined], ['done', undefined]]]);
+    expect([limited[1]!.length, free[1]!.length]).toEqual([4, 4]);
+  });
+
+  it('eco consegnata dopo un riavvio: vale la riga d’origine; se è stata eliminata il contrassegno è incompleto', async () => {
+    const c = command();
+    const l = own(c.reply());
+    const late: (() => void)[] = [];
+    hold.echo = (t, go) => t.startsWith('risposta') && late.push(go) > 0;
+    const runs = { resta: writes(`${c.alias} resta`, MARK), persa: writes(`${c.alias} persa`, MARK), libera: writes(`${c.alias} libera`) };
+    await waitUntil(() => late.length === 3, 5000);
+    // Il lavoro del comando è concluso; l'eco arriva e il server si ferma prima di elaborarla.
+    await idle();
+    for (const go of late) go();
+    const text = (x: string) => c.reply(x);
+    await waitUntil(() => Object.keys(runs).every((x) => chat(text(x)).length === 1), 5000);
+    const ids = Object.keys(runs).map((x) => chat(text(x))[0]!.id);
+    await restart((d) => {
+      d.run('DELETE FROM automation_runs WHERE action_id = ? OR id = ?', [l, runs.persa]);
+      d.run(`UPDATE event_deliveries SET status = 'pending', attempts = 0, next_attempt_at = 0 WHERE subscriber LIKE 'automation%' AND event_id IN (${ids.map(() => '?').join()})`, ids);
+      calls = [];
+    });
+    await waitUntil(() => runsBy(l).length === 3, 10_000);
+    await idle();
+    expect(Object.keys(runs).map((x) => [x, ...result(chat(text(x))[0]!)])).toEqual([['resta', ['interrupted', MARK, 'run_blocked']], ['persa', ['interrupted', LOST, '']], ['libera', ['done', undefined, '']]]);
+    expect(forbidden()).toEqual([`vietato:${l}`]);
+  }, 30_000);
+
+  it('lettura dell’origine fallita: nessuna esecuzione parte, il nuovo tentativo riesce una volta; una riconsegna non aggiunge nulla', async () => {
+    const c = command();
+    const l = own(c.reply());
+    const st = store();
+    const raw = st.runRaw.bind(st);
+    let run = '';
+    let fails = 0;
+    let atFailure = -1;
+    hold.echo = (t, go) => {
+      if (!t.startsWith('risposta')) return false;
+      st.runRaw = (id) => {
+        if (id !== run || fails++) return raw(id);
+        setImmediate(() => (atFailure = runsBy(l).length));
+        throw new Error('disk I/O error');
+      };
+      go();
+      return true;
+    };
+    try {
+      run = writes(`${c.alias} guasto`, MARK);
+      await waitUntil(() => runsBy(l).length === 1, 10_000);
+    } finally {
+      delete (st as unknown as { runRaw?: unknown }).runRaw;
+    }
+    const [e] = await echoes(c.reply('guasto'));
+    const delivery = () => db().get<{ status: string; attempts: number }>("SELECT status, attempts FROM event_deliveries WHERE event_id = ? AND subscriber LIKE 'automation%'", [e!.id]);
+    expect([fails > 1, atFailure, delivery()]).toEqual([true, 0, { status: 'done', attempts: 2 }]);
+    expect(result(e!)).toEqual([['interrupted', MARK, 'run_blocked']]);
+    db().run("UPDATE event_deliveries SET status = 'pending', attempts = 0, next_attempt_at = 0 WHERE event_id = ? AND subscriber LIKE 'automation%'", [e!.id]);
+    says('sveglia', 'altro');
+    await waitUntil(() => delivery()!.status === 'done' && delivery()!.attempts === 1, 10_000);
+    await idle();
+    expect([result(e!).length, said.length, forbidden()]).toEqual([1, 2, []]);
+  }, 20_000);
+
+  /** Le letture della riga `id` falliscono finché `fails` lo dice; `onFail` guarda lo stato appena il tentativo è finito. */
+  const breakReads = (id: () => string, fails: (n: number) => boolean, onFail: () => void = () => {}) => {
+    const st = store();
+    const raw = st.runRaw.bind(st);
+    let n = 0;
+    st.runRaw = (x) => {
+      if (x !== id() || !fails(++n)) return raw(x);
+      setImmediate(onFail);
+      throw new Error('disk I/O error');
+    };
+    return () => void delete (st as unknown as { runRaw?: unknown }).runRaw;
+  };
+  const count = (sql: string, ...a: string[]) => db().get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${sql}`, a)!.n;
+  /** Tutto ciò che un messaggio lascia passando dai comandi: risposte, eventi, uso (attesa e contatori), conteggio di chi scrive. */
+  const effects = (c: { id: string }, out: string) => ({
+    risposte: said.filter((x) => x.text.startsWith(out)).length,
+    comandi: count("events WHERE type = 'command' AND json_extract(data, '$.commandId') = ?", c.id),
+    attese: count("events WHERE type = 'command_cooldown' AND json_extract(data, '$.commandId') = ?", c.id),
+    uso: db().get<{ count: number }>("SELECT count FROM automation_command_usage WHERE command_id = ? AND user = '*'", [c.id])?.count ?? 0,
+    messaggi: db().get<{ messages: number }>("SELECT messages FROM automation_chatters WHERE user = 'twitch:streamer'")?.messages ?? 0,
+  });
+  const delivered = (e: Ev) => db().get<{ status: string; attempts: number }>("SELECT status, attempts FROM event_deliveries WHERE event_id = ? AND subscriber LIKE 'automation%'", [e.id]);
+
+  it.each(['messaggio di un’azione', 'risposta di un altro comando'])('E4-30, %s che è a sua volta un comando: se la restrizione non si legge non c’è alcun effetto, poi tutto avviene una volta', async (from) => {
+    // Senza il ruolo di proprietario del canale valgono anche le attese: un secondo passaggio darebbe la risposta di attesa.
+    ownRoles = [];
+    const c = command({ globalCooldownSec: 600, cooldownReply: 'attendi' });
+    const first = command({ reply: `${c.alias} x` });
+    const [l, l2] = [own(`${c.alias} x`), own(c.reply('x'))];
+    let run = '';
+    let before: ReturnType<typeof effects> | undefined;
+    let failed: ReturnType<typeof effects> | undefined;
+    let started = -1;
+    let repair = () => {};
+    hold.echo = (t, go) => {
+      if (t !== `${c.alias} x`) return false;
+      before = effects(c, c.reply());
+      repair = breakReads(() => run, (n) => n === 1, () => {
+        failed = effects(c, c.reply());
+        started = runsBy(l).length;
+      });
+      go();
+      return true;
+    };
+    run = writes(from.startsWith('messaggio') ? `${c.alias} x` : first.alias, MARK);
+    try {
+      await waitUntil(() => runsBy(l2).length > 0, 10_000);
+      await idle();
+    } finally {
+      repair();
+    }
+    expect([before, failed, started]).toEqual([{ risposte: 0, comandi: 0, attese: 0, uso: 0, messaggi: before!.messaggi }, before, 0]);
+    // Il secondo messaggio in più è l'eco della risposta.
+    expect(effects(c, c.reply())).toEqual({ risposte: 1, comandi: 1, attese: 0, uso: 1, messaggi: before!.messaggi + 2 });
+    expect(said.filter((x) => x.text === 'attendi')).toEqual([]);
+    const [[e], [r]] = [chat(`${c.alias} x`), chat(c.reply('x'))];
+    expect([delivered(e!), delivered(r!)]).toEqual([{ status: 'done', attempts: 2 }, { status: 'done', attempts: 1 }]);
+    expect([result(e!), result(r!), forbidden()]).toEqual([[['interrupted', MARK, 'run_blocked']], [['interrupted', MARK, 'run_blocked']], []]);
+    expect(origin(r!)!.runId).toBe(run);
+  }, 20_000);
+
+  it('E4-30, risposta di attesa, senza nessuna automazione in ascolto: nemmeno quella parte prima della lettura', async () => {
+    ownRoles = [];
+    const c = command({ globalCooldownSec: 600, cooldownReply: `attendi-${ulid()}`, reply: '' });
+    const wait = store().command(c.id)!.cooldownReply;
+    says('anna', c.alias);
+    await idle();
+    let run = '';
+    let failed: ReturnType<typeof effects> | undefined;
+    let repair = () => {};
+    hold.echo = (t, go) => {
+      if (t !== c.alias) return false;
+      repair = breakReads(() => run, (n) => n === 1, () => (failed = effects(c, wait)));
+      go();
+      return true;
+    };
+    run = writes(c.alias, MARK);
+    try {
+      await waitUntil(() => chat(wait).length > 0, 10_000);
+      await idle();
+    } finally {
+      repair();
+    }
+    expect(failed).toMatchObject({ risposte: 0, comandi: 1, attese: 0, uso: 1 });
+    expect(effects(c, wait)).toMatchObject({ risposte: 1, comandi: 1, attese: 1, uso: 1 });
+    expect(delivered(chat(c.alias).at(-1)!)).toEqual({ status: 'done', attempts: 2 });
+  }, 20_000);
+
+  it('E4-30, messaggio che nessun comando riconosce: dopo la lettura fallita resta il primo della diretta e conta una riga sola', async () => {
+    const text = `primo-${String(++seq).padStart(5, '0')}`;
+    listen('event.chat_message', { includeOwnMessages: true, contains: text, firstWords: true });
+    db().run("DELETE FROM automation_chatters WHERE user = 'twitch:streamer'");
+    const line = Scheduler.prototype.chatLine;
+    let lines = 0;
+    Scheduler.prototype.chatLine = function () {
+      lines++;
+      line.call(this);
+    };
+    let run = '';
+    let failed: number[] = [];
+    let repair = () => {};
+    hold.echo = (t, go) => {
+      if (t !== text) return false;
+      repair = breakReads(() => run, (n) => n === 1, () => (failed = [lines, count("automation_chatters WHERE user = 'twitch:streamer'")]));
+      go();
+      return true;
+    };
+    run = writes(text, MARK);
+    try {
+      await waitUntil(() => delivered(chat(text)[0] ?? ({ id: '' } as Ev))?.status === 'done', 10_000);
+      await idle();
+    } finally {
+      repair();
+      Scheduler.prototype.chatLine = line;
+    }
+    expect([failed, lines]).toEqual([[0, 0], 1]);
+    expect(result(chat(text)[0]!)).toEqual([['interrupted', MARK, 'run_blocked']]);
+  }, 20_000);
+
+  it('E4-30: una lettura per ogni messaggio proprio, usata da comandi e automazioni; nessuna per chi scrive da sé', async () => {
+    const c = command();
+    own(`${c.alias} due`);
+    own('solo-trigger');
+    const run = past(MARK);
+    const st = store();
+    const raw = st.runRaw.bind(st);
+    let reads: string[] = [];
+    st.runRaw = (id) => (reads.push(id), raw(id));
+    try {
+      for (const [text, replies, runs] of [[`${c.alias} uno`, 1, 0], ['solo-trigger', 0, 1], [`${c.alias} due`, 1, 1], ['niente', 0, 0]] as const) {
+        for (const o of [originOf(run), undefined]) {
+          reads = [];
+          said = [];
+          const id = bus().publish({ platform: 'twitch', type: 'chat_message', sourceId: `letture:${++seq}`, user: { id: '1001', login: 'streamer', displayName: 'Streamer' }, message: text, data: { messageId: `l-${seq}`, roles: [], ...(o ? { isBot: true, __origin: o } : {}) } } as never).event.id;
+          await waitUntil(() => chat(c.reply(text.split(' ')[1])).length > 0 || !replies, 5000);
+          await idle();
+          // Le altre letture sono delle esecuzioni nate dal messaggio, non della sua origine.
+          const started = runsOf(id).map((r) => r.id);
+          expect([text, !!o, said.length, started.length, reads.filter((x) => x === run).length]).toEqual([text, !!o, replies, o && runs ? 1 : o ? 0 : runs, o ? (replies ? 2 : 1) : 0]);
+          expect(reads.filter((x) => x !== run && !started.includes(x))).toEqual([]);
+          expect(runsOf(id).map((r) => markIn(r.args))).toEqual(runs ? [o ? MARK : undefined] : []);
+        }
+      }
+    } finally {
+      delete (st as unknown as { runRaw?: unknown }).runRaw;
+    }
+  }, 20_000);
+
+  it('E4-30: vale il contrassegno letto all’inizio, anche se la riga d’origine sparisce mentre il comando risponde', async () => {
+    const c = command();
+    own(`${c.alias} x`);
+    let run = '';
+    hold.send = (t) => {
+      if (t === c.reply('x')) db().run('DELETE FROM automation_runs WHERE id = ?', [run]);
+      return undefined;
+    };
+    run = writes(`${c.alias} x`, MARK);
+    await echoes(c.reply('x'));
+    expect(result(chat(`${c.alias} x`)[0]!)).toEqual([['interrupted', MARK, 'run_blocked']]);
+  });
+
+  it('E4-30: guasto che dura fino al riavvio: nessun effetto prima, una sola risposta dopo, con la restrizione', async () => {
+    const c = command();
+    const l = own(c.reply());
+    let run = '';
+    let repair = () => {};
+    hold.echo = (t, go) => {
+      if (t !== `${c.alias} x`) return false;
+      repair = breakReads(() => run, () => true);
+      go();
+      return true;
+    };
+    run = writes(`${c.alias} x`, MARK);
+    await waitUntil(() => chat(`${c.alias} x`).length === 1 && delivered(chat(`${c.alias} x`)[0]!)!.attempts > 0, 5000);
+    const [e] = chat(`${c.alias} x`);
+    try {
+      expect(delivered(e!)!.status).toBe('pending');
+      expect(effects(c, c.reply())).toMatchObject({ risposte: 0, comandi: 0, attese: 0, uso: 0 });
+      await restart((d) => d.run('UPDATE event_deliveries SET next_attempt_at = 0 WHERE event_id = ?', [e!.id]));
+    } finally {
+      repair();
+    }
+    const [r] = await echoes(c.reply('x'));
+    expect(effects(c, c.reply())).toMatchObject({ risposte: 1, comandi: 1, attese: 0, uso: 1 });
+    expect([delivered(e!)!.status, runsBy(l).length, result(r!), forbidden()]).toEqual(['done', 1, [['interrupted', MARK, 'run_blocked']], []]);
+  }, 30_000);
+
+  it('il contrassegno non compare all’esterno; `runId` solo dentro `__origin`, come per i messaggi delle azioni', async () => {
+    const secret = uuid(515151);
+    const c = command();
+    const l = own(c.reply());
+    const ws = new WebSocket(`${srv.wsBase}/ws/admin`, { headers: { cookie: s.cookie, origin: srv.base } });
+    const got: string[] = [];
+    ws.on('message', (d) => got.push(String(d)));
+    try {
+      await new Promise((ok, no) => (ws.once('open', ok), ws.once('error', no)));
+      const run = writes(`${c.alias} vista`, { v: 1, ids: [secret] });
+      const [e] = await echoes(c.reply('vista'));
+      await waitUntil(() => got.some((x) => x.includes(e!.id)), 5000);
+      const list = (await call<StreamEvent[]>(srv.base, s, 'GET', '/api/v1/events?limit=50')).body;
+      const { __origin, ...rest } = list.find((x) => x.id === e!.id)!.data as { __origin: { runId: string } };
+      expect([__origin.runId, JSON.stringify(rest).includes(run)]).toEqual([run, false]);
+      // Il messaggio scritto dall'azione e l'evento del comando lo mostravano già, nello stesso campo.
+      const already = list.filter((x) => x.id !== e!.id && (x.data.__origin as { runId?: string } | undefined)?.runId === run).map((x) => x.type);
+      expect(already.sort()).toEqual(['chat_message', 'command']);
+      const [r] = runsBy(l);
+      const texts = [...got, JSON.stringify(list), ...(await Promise.all([`runs/${r!.id}`, 'runs?limit=500', 'export'].map(async (p) => JSON.stringify((await call(srv.base, s, 'GET', `/api/v1/automation/${p}`)).body)))), JSON.stringify(seen.map((x) => x.args)), srv.logs.text];
+      for (const t of texts) {
+        expect(t).not.toContain('__restored');
+        expect(t).not.toContain(secret);
+      }
+    } finally {
+      ws.close();
+    }
+  });
+});
+
 describe('contesto', () => {
   const R = { stored: MARK };
   it('resta nella propria elaborazione: attese, microtask, annidamento e lavoro concorrente', async () => {
@@ -641,6 +1123,9 @@ describe('arresto improvviso (SIGKILL in un processo figlio)', () => {
     import { writeSync } from 'node:fs';
     import { startServer } from ${JSON.stringify(new URL('./helpers.ts', import.meta.url).href)};
     import { EventBus } from ${JSON.stringify(new URL('../src/core/events/bus.ts', import.meta.url).href)};
+    import { IntegrationRegistry } from ${JSON.stringify(new URL('../src/core/integrations.ts', import.meta.url).href)};
+    import { AutomationStore } from ${JSON.stringify(new URL('../src/modules/automation/store.ts', import.meta.url).href)};
+    import { SentRegistry, currentOrigin, detached, freshOrigin } from ${JSON.stringify(new URL('../src/core/origin.ts', import.meta.url).href)};
     process.on('disconnect', () => process.kill(process.pid, 'SIGKILL'));
     const point = process.argv[3];
     const die = () => { writeSync(1, '#confine ' + point + '\\n'); process.kill(process.pid, 'SIGKILL'); for (;;); };
@@ -650,7 +1135,24 @@ describe('arresto improvviso (SIGKILL in un processo figlio)', () => {
       if (here && point === 'prima') die();
       const r = publish.call(this, e);
       if (here && point === 'dopo') die();
+      if (point === 'eco' && e.type === 'chat_message' && e.message.startsWith('risposta')) die();
       return r;
+    };
+    // «lettura»: salvata l'eco del comando, la riga d'origine non si legge; il processo muore appena il bus ha registrato il tentativo fallito.
+    const runRaw = AutomationStore.prototype.runRaw;
+    AutomationStore.prototype.runRaw = function (id) {
+      if (point !== 'lettura' || !globalThis.echoed) return runRaw.call(this, id);
+      setImmediate(die);
+      throw new Error('disk I/O error');
+    };
+    // Chat simulata: l'eco porta l'origine registrata all'invio.
+    const sent = new SentRegistry();
+    let n = 0;
+    IntegrationRegistry.prototype.invoke = async (platform, name, p) => {
+      const id = 'eco-' + process.pid + '-' + ++n;
+      sent.confirm(sent.begin(p.message, currentOrigin() ?? freshOrigin('other')), id);
+      detached(() => setImmediate(() => (globalThis.echoed = true) && srv.sf.ctx.bus.publish({ platform, type: 'chat_message', sourceId: id, user: { id: '1001', login: 'streamer', displayName: 'Streamer' }, message: p.message, data: { messageId: id, roles: ['broadcaster'], isBot: true, __origin: sent.match(id, p.message, true) } })));
+      return null;
     };
     const srv = await startServer({ dataDir: process.argv[2] });
     const ops = {
@@ -794,5 +1296,84 @@ describe('arresto improvviso (SIGKILL in un processo figlio)', () => {
     const lost = { conteggi: { sounds: 1, quests: 1 }, eventi: [], run: [] };
     expect(frozen(w.data)).toMatchObject({ anna: lost, lavoro: 0, vietati: 0 });
     expect(await resumed(w.data, 1)).toEqual({ anna: lost, bruno: free, lavoro: 1, vietati: 1 });
+  }, 60_000);
+
+  it.each(['presente', 'eliminata'])('risposta di un comando: ucciso dopo aver salvato l’eco, origine %s al riavvio', async (kept) => {
+    const w = world();
+    const run = ulid(Date.now());
+    opened(w.data, (d) => {
+      const to = new AutomationStore(d);
+      to.saveCommand(defaultCommand({ id: 'eco', name: 'eco', aliases: ['!eco'], ignoreBot: false, reply: 'risposta %rawInput%' }));
+      to.saveTrigger({ id: 'eco', actionId: 'ascolta', type: 'event.chat_message', enabled: true, criteria: { includeOwnMessages: true, contains: 'risposta' } } as never);
+      const a = action([node('chat.send', { platform: 'twitch', message: '!eco limitata' })], 'scrive', to);
+      d.run("INSERT INTO automation_runs (id, action_id, action_name, queue_id, status, attempt, source, args, queued_at) VALUES (?, ?, ?, 'parallela', 'queued', 1, 'manual:admin', ?, ?)", [run, a, a, JSON.stringify({ __actor: ACTOR_ADMIN, __restored: MARK }), Date.now()]);
+    });
+    const look = (d: Database) => {
+      expect([d.all('PRAGMA integrity_check'), d.all('PRAGMA foreign_key_check')]).toEqual([[{ integrity_check: 'ok' }], []]);
+      return {
+        eco: d.all<Ev>("SELECT id, data FROM events WHERE type = 'chat_message' AND message LIKE 'risposta %' ORDER BY rowid").map((e) => [readOrigin(JSON.parse(e.data) as Record<string, unknown>)?.runId ?? null, ...runsOf(e.id, d).map((r) => [r.status, markIn(r.args) ?? null, holds(r.id, d).join()])]),
+        scritti: d.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type = 'chat_message' AND message = '!eco limitata'")!.n,
+        lavoro: d.get<{ n: number }>("SELECT COALESCE(SUM(value), 0) AS n FROM automation_counters WHERE name = 'lavoro'")!.n,
+        vietati: d.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE type = 'custom'")!.n,
+      };
+    };
+    // Il server può raggiungere il confine, e morire, prima ancora di dirsi pronto.
+    const c = spawn(process.execPath, [script, w.data, 'eco'], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    children.add(c);
+    let out = '';
+    for (const x of [c.stdout!, c.stderr!]) x.on('data', (b) => (out += String(b)));
+    expect(await new Promise((r) => c.on('close', (code, sig) => (children.delete(c), r(sig ?? code)))), out.slice(-1500)).toBe('SIGKILL');
+    expect(out).toContain('#confine eco');
+    const copy = join(root, `c${++seq}`);
+    mkdirSync(copy);
+    for (const f of ['streamforge.db', 'streamforge.db-wal']) if (existsSync(join(w.data, f))) copyFileSync(join(w.data, f), join(copy, f));
+    expect(opened(copy, look)).toEqual({ eco: [[run]], scritti: 1, lavoro: 0, vietati: 0 });
+    if (kept === 'eliminata') opened(w.data, (d) => d.run('DELETE FROM automation_runs WHERE id = ?', [run]));
+    const again = await launch(w.data);
+    await again.ask('publish', [{ platform: 'twitch', type: 'chat_message', sourceId: 'libera', user: { id: '9', login: 'anna', displayName: 'anna' }, message: '!eco libera', data: { messageId: 'm9', roles: [] } }]);
+    await waitUntil(async () => (await again.ask<unknown[]>('all', "SELECT id FROM automation_runs WHERE source LIKE 'event:%' AND status NOT IN ('queued', 'running')")).length === 2, 20_000);
+    await waitUntil(async () => (await again.ask<unknown[]>('all', "SELECT event_id FROM event_deliveries WHERE status NOT IN ('done', 'dead')")).length === 0, 20_000);
+    await again.close();
+    // Il lavoro ordinario di entrambe è eseguito; il nodo vietato solo dal comando dello spettatore. Nulla è stato riscritto in chat.
+    expect(opened(w.data, look)).toEqual({ eco: [[run, kept === 'presente' ? ['interrupted', MARK, 'run_blocked'] : ['interrupted', LOST, '']], [null, ['done', null, '']]], scritti: 1, lavoro: 2, vietati: 1 });
+  }, 60_000);
+
+  it('E4-30: ucciso dopo la lettura fallita di un comando scritto in chat: nessun effetto salvato, poi una sola risposta', async () => {
+    const w = world();
+    const run = ulid(Date.now());
+    opened(w.data, (d) => {
+      const to = new AutomationStore(d);
+      to.saveCommand(defaultCommand({ id: 'eco', name: 'eco', aliases: ['!eco'], ignoreBot: false, reply: 'risposta %rawInput%' }));
+      to.saveTrigger({ id: 'eco', actionId: 'ascolta', type: 'event.chat_message', enabled: true, criteria: { includeOwnMessages: true, contains: 'risposta' } } as never);
+      const a = action([node('chat.send', { platform: 'twitch', message: '!eco limitata' })], 'scrive', to);
+      d.run("INSERT INTO automation_runs (id, action_id, action_name, queue_id, status, attempt, source, args, queued_at) VALUES (?, ?, ?, 'parallela', 'queued', 1, 'manual:admin', ?, ?)", [run, a, a, JSON.stringify({ __actor: ACTOR_ADMIN, __restored: MARK }), Date.now()]);
+    });
+    const look = (d: Database) => {
+      expect([d.all('PRAGMA integrity_check'), d.all('PRAGMA foreign_key_check')]).toEqual([[{ integrity_check: 'ok' }], []]);
+      const n = (sql: string) => d.get<{ n: number }>(`SELECT ${sql}`)!.n;
+      const of = (text: string) => d.all<Ev>("SELECT id, data FROM events WHERE type = 'chat_message' AND message = ?", [text]).map((e) => runsOf(e.id, d).map((r) => [r.status, markIn(r.args) ?? null]));
+      return {
+        consegna: d.get("SELECT status, attempts FROM event_deliveries JOIN events ON events.id = event_id WHERE message = '!eco limitata' AND subscriber LIKE 'automation%'"),
+        limitata: of('risposta limitata'), libera: of('risposta libera'),
+        comandi: n("COUNT(*) AS n FROM events WHERE type = 'command'"), uso: n("COALESCE(SUM(count), 0) AS n FROM automation_command_usage WHERE user = '*'"),
+        scrittori: n('COUNT(*) AS n FROM automation_chatters'), vietati: n("COUNT(*) AS n FROM events WHERE type = 'custom'"),
+      };
+    };
+    const c = spawn(process.execPath, [script, w.data, 'lettura'], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    children.add(c);
+    let out = '';
+    for (const x of [c.stdout!, c.stderr!]) x.on('data', (b) => (out += String(b)));
+    expect(await new Promise((r) => c.on('close', (code, sig) => (children.delete(c), r(sig ?? code)))), out.slice(-1500)).toBe('SIGKILL');
+    expect(out).toContain('#confine lettura');
+    const copy = join(root, `c${++seq}`);
+    mkdirSync(copy);
+    for (const f of ['streamforge.db', 'streamforge.db-wal']) if (existsSync(join(w.data, f))) copyFileSync(join(w.data, f), join(copy, f));
+    expect(opened(copy, look)).toEqual({ consegna: { status: 'pending', attempts: 1 }, limitata: [], libera: [], comandi: 0, uso: 0, scrittori: 0, vietati: 0 });
+    const again = await launch(w.data);
+    await again.ask('publish', [{ platform: 'twitch', type: 'chat_message', sourceId: 'libera', user: { id: '9', login: 'anna', displayName: 'anna' }, message: '!eco libera', data: { messageId: 'm9', roles: [] } }]);
+    await waitUntil(async () => (await again.ask<unknown[]>('all', "SELECT id FROM automation_runs WHERE source LIKE 'event:%' AND status NOT IN ('queued', 'running')")).length === 2, 30_000);
+    await waitUntil(async () => (await again.ask<unknown[]>('all', "SELECT event_id FROM event_deliveries WHERE status NOT IN ('done', 'dead')")).length === 0, 20_000);
+    await again.close();
+    expect(opened(w.data, look)).toEqual({ consegna: { status: 'done', attempts: 2 }, limitata: [[['interrupted', MARK]]], libera: [[['done', null]]], comandi: 2, uso: 2, scrittori: 2, vietati: 1 });
   }, 60_000);
 });
