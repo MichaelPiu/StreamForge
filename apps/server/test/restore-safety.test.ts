@@ -16,7 +16,7 @@ import { ADMIN_PASSWORD, call, cleanup, login, startServer, tempDir, type Sessio
 // il test, a riaprire il database originale. Il codice di produzione non cambia: nel figlio alcune funzioni sono avvolte per fermarsi o fallire.
 //
 // SIGKILL non è una mancanza di corrente: ciò che il processo ha già consegnato al sistema operativo sopravvive comunque. Gli errori di disco
-// sono simulati, salvo dove è detto. Mancano ancora il recupero amministrativo e la riattivazione (4.6.3).
+// sono simulati, salvo dove è detto. Rilascio e recupero amministrativo: `restore-recovery.test.ts`.
 // Regole e casi delle sospensioni: channel-rewards-restore.test.ts e channel-rewards-restore-runs.test.ts.
 
 interface Rule { on: 'open' | 'rename' | 'rm' | 'fsync' | 'run' | 'exec' | 'commit'; match: string; when?: 'before' | 'after'; error?: string; /** L'errore si presenta una volta sola. */ once?: boolean; /** Quante corrispondenze lasciar passare. */ skip?: number }
@@ -198,8 +198,8 @@ async function expectCompleted(dir: string, b: Boot = {}, opts: { already?: bool
   const s = state(dir)!;
   expect(s).toMatchObject({ sessions: 0, activeBridges: 0, replaced: false, audits: 1, holds: opts.holds ?? 0, run: 'done', integrity: 'ok' });
   expect(s.finalizations).toHaveLength(1);
-  expect(s.finalizations[0]).toMatchObject({ protocol: 4, sessions_revoked: 1, bridge_devices_revoked: opts.bridges ?? 1 });
-  expect(s.details[0]).toMatchObject({ restoreId: s.finalizations[0]!.restore_id, protocol: 4, sessionsRevoked: 1, bridgeDevicesRevoked: opts.bridges ?? 1 });
+  expect(s.finalizations[0]).toMatchObject({ protocol: 5, sessions_revoked: 1, bridge_devices_revoked: opts.bridges ?? 1 });
+  expect(s.details[0]).toMatchObject({ restoreId: s.finalizations[0]!.restore_id, protocol: 5, sessionsRevoked: 1, bridgeDevicesRevoked: opts.bridges ?? 1 });
   expect(readdirSync(join(dir, 'restore'))).toEqual([]);
   return { r, s };
 }
@@ -572,7 +572,7 @@ describe.concurrent('marker residuo dopo il commit', () => {
     await killed(residual, { on: 'rm', match: 'finalize\\.json$', when: 'before' });
   }, 30_000);
 
-  for (const [name, value] of [['il protocollo 1, di una versione precedente', '1'], ['il protocollo 2, di una versione precedente', '2'], ['il protocollo 3, di una versione precedente', '3'], ['un protocollo successivo', '5'], ['un protocollo sconosciuto', '99'], ['un valore che non è un numero', "'x'"]] as const) {
+  for (const [name, value] of [['il protocollo 1, di una versione precedente', '1'], ['il protocollo 2, di una versione precedente', '2'], ['il protocollo 3, di una versione precedente', '3'], ['il protocollo 4, di una versione precedente', '4'], ['un protocollo successivo', '6'], ['un protocollo sconosciuto', '99'], ['un valore che non è un numero', "'x'"]] as const) {
     it(`registrazione con ${name}: bloccato, marker conservato, nessuna revoca né audit`, async () => {
       const dir = fresh(residual);
       sql(live(dir), (db) => db.exec(`UPDATE restore_finalizations SET protocol = ${value}; ${DEVICE('nuovo')}`));
@@ -584,7 +584,7 @@ describe.concurrent('marker residuo dopo il commit', () => {
       expect(state(dir)).toEqual(was);
       expect(was).toMatchObject({ activeBridges: 1, audits: 1 });
       // Era davvero il protocollo a fermarlo.
-      sql(live(dir), (db) => db.exec('UPDATE restore_finalizations SET protocol = 4'));
+      sql(live(dir), (db) => db.exec('UPDATE restore_finalizations SET protocol = 5'));
       const again = await boot(dir);
       expect(again.steps).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
       expect(state(dir)).toMatchObject({ activeBridges: 1, audits: 1 });
@@ -689,7 +689,7 @@ describe.concurrent('sospensioni Channel Points', () => {
     expectHeld(dir);
   });
 
-  it('protocollo 1 nel backup: registrazione conservata, nuova finalizzazione a 4; una sospensione attiva resta l’originale', async () => {
+  it('protocollo 1 nel backup: registrazione conservata, nuova finalizzazione a 5; una sospensione attiva resta l’originale', async () => {
     const dir = loaded();
     const OLD = { id: 'h', restore_id: 'vecchio', kind: 'redemption', ref: 'twitch:1:a', reason: 'originale', previous: '{"a":1}', held_at: '2026-01-01', released_at: null, released_by: null };
     sql(file(dir, 'pending.db'), (db) => {
@@ -699,7 +699,7 @@ describe.concurrent('sospensioni Channel Points', () => {
     const r = await boot(dir);
     expect(r.steps, r.out.slice(-2000)).toEqual(['finalizzato', 'init', 'moduli', 'bus', 'integrazioni']);
     const s = state(dir)!;
-    expect(s.finalizations.map((f) => [f.restore_id === 'vecchio', f.protocol, f.sessions_revoked]).sort()).toEqual([[false, 4, 1], [true, 1, 3]]);
+    expect(s.finalizations.map((f) => [f.restore_id === 'vecchio', f.protocol, f.sessions_revoked]).sort()).toEqual([[false, 5, 1], [true, 1, 3]]);
     expect(rows(dir).holds.filter((h) => h.ref === 'twitch:1:a')).toEqual([OLD]);
     expect(s).toMatchObject({ holds: 5, audits: 1 });
     expect(s.details[0]).toMatchObject({ ...COUNTS, redemptionsHeld: 2, holdsAlreadyActive: 1 });
@@ -718,7 +718,7 @@ describe.concurrent('sospensioni Channel Points', () => {
     expect(state(dir)!.finalizations).toMatchObject([{ restore_id: 'vecchio', protocol: 1 }]);
   });
 
-  it('ripristino applicato da una versione precedente ma non finalizzato: si completa con il protocollo 4', async () => {
+  it('ripristino applicato da una versione precedente ma non finalizzato: si completa con il protocollo 5', async () => {
     const dir = loaded();
     // Lo stesso `pending.json` delle versioni senza identità, interrotto dopo l’installazione del database.
     const p = readJson(dir, 'pending.json');
@@ -831,8 +831,8 @@ describe.concurrent('sospensioni di esecuzioni e consegne', () => {
     expect(second.ready, second.out.slice(-2000)).toMatchObject({ old: 401 });
     const s = state(dir)!;
     expect(s).toMatchObject({ audits: 1, holds: 6, links: 0, sessions: 0, activeBridges: 0, integrity: 'ok' });
-    expect(s.finalizations).toMatchObject([{ protocol: 4 }]);
-    expect(s.details[0]).toMatchObject({ protocol: 4, linksHeld: 1, redemptionsHeld: 1, runsHeld: 2, deliveriesHeld: 2 });
+    expect(s.finalizations).toMatchObject([{ protocol: 5 }]);
+    expect(s.details[0]).toMatchObject({ protocol: 5, linksHeld: 1, redemptionsHeld: 1, runsHeld: 2, deliveriesHeld: 2 });
     const was = rows(dir);
     expect([...was.runs, ...was.deliveries].map((r) => r.status)).toEqual(['interrupted', 'interrupted', 'dead', 'dead']);
     sql(live(dir), (db) => db.exec("UPDATE automation_queues SET paused = 0; UPDATE event_deliveries SET next_attempt_at = 0; UPDATE automation_runs SET not_before = 0"));
@@ -1350,7 +1350,7 @@ describe.concurrent('protocollo 4: derivate, contrassegni e timer', () => {
     const r = await boot(dir);
     expect(r.steps, r.out.slice(-2000)).toEqual(['finalizzato', 'init', 'moduli', 'bus', 'integrazioni']);
     const s = state(dir)!;
-    expect(s.finalizations.map((f) => f.protocol).sort()).toEqual([3, 4]);
+    expect(s.finalizations.map((f) => f.protocol).sort()).toEqual([3, 5]);
     expect(s.details[0]).toMatchObject({ runsHeld: 0, runHoldsAlreadyActive: 1, runsDerivedHeld: 1 });
     expect(look(dir)).toMatchObject({ holds: ['A:run_redemption', 'B:run_derived'], foreignKeys: 0 });
     expect(s.integrity).toBe('ok');
@@ -1370,6 +1370,235 @@ describe.concurrent('protocollo 4: derivate, contrassegni e timer', () => {
     expect(next.steps, next.out.slice(-2000)).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
     expect(look(dir).holds).toEqual(was.holds);
     expect(state(dir)).toMatchObject({ audits: 1, integrity: 'ok' });
+  });
+});
+
+describe('protocollo 5: chiavi API esterne', () => {
+  // `sfk_<id>_<segreto>`: nel database c'è solo l'impronta della chiave intera.
+  const KEY = (id: string) => `sfk_${id}_segreto-sintetico-${id}`;
+  const add = (db: DatabaseSync, id: string, revoked: string | null = null) =>
+    db.prepare("INSERT INTO api_keys (id, name, hash, scopes, created_at, revoked_at) VALUES (?, ?, ?, '[\"status:read\"]', '2026-01-01', ?)").run(id, id, createHash('sha256').update(KEY(id)).digest('hex'), revoked);
+  const keys = (dir: string) => {
+    const copy = join(root, `c${++seq}`);
+    mkdirSync(copy);
+    for (const x of ['', '-wal', '-shm']) if (existsSync(live(dir) + x)) cpSync(live(dir) + x, live(copy) + x);
+    return sql(live(copy), (db) => Object.fromEntries(db.prepare('SELECT id, revoked_at FROM api_keys').all().map((r) => [String(r.id), r.revoked_at as string | null])));
+  };
+  const EARLIER = '2026-01-02T00:00:00.000Z';
+  /** Nel backup: una chiave attiva, una attiva che poi è stata revocata (il backup non lo sa) e una già revocata. */
+  const loaded = () => {
+    const dir = fresh();
+    sql(file(dir, 'pending.db'), (db) => {
+      add(db, 'attiva');
+      add(db, 'revocatadopo');
+      add(db, 'gia', EARLIER);
+    });
+    sql(live(dir), (db) => add(db, 'revocatadopo', '2026-02-01T00:00:00.000Z'));
+    return dir;
+  };
+  const status = (base: string, key: string) => fetch(`${base}/api/ext/v1/status`, { headers: { authorization: `Bearer ${key}` } }).then((r) => r.status);
+
+  it('tutte revocate con le altre protezioni; quelle già revocate conservano la data; audit e log senza segreti', async () => {
+    const dir = loaded();
+    const { r, s } = await expectCompleted(dir);
+    const at = String(s.finalizations[0]!.finalized_at);
+    expect(keys(dir)).toEqual({ attiva: at, revocatadopo: at, gia: EARLIER });
+    expect(s.finalizations[0]!.protocol).toBe(5);
+    expect(s.details[0]!.apiKeysRevoked).toBe(2);
+    for (const id of ['attiva', 'revocatadopo', 'gia']) for (const secret of [KEY(id), createHash('sha256').update(KEY(id)).digest('hex')]) expect(JSON.stringify(s.details) + r.out).not.toContain(secret);
+  });
+
+  for (const [name, rule] of [
+    ['prima della revoca', { on: 'run', match: '^UPDATE api_keys SET revoked_at', when: 'before' }],
+    ['dopo la revoca, prima del commit', { on: 'run', match: '^UPDATE api_keys SET revoked_at', when: 'after' }],
+    ['dopo l’audit, prima del commit', { on: 'run', match: 'backup\\.restored', when: 'after' }],
+  ] as [string, Rule][]) {
+    it.concurrent(`SIGKILL reale — ${name}: tutto annullato, nessun servizio avviato, il riavvio revoca`, async () => {
+      const dir = loaded();
+      await killed(dir, rule);
+      expect(state(dir)).toMatchObject(UNTOUCHED);
+      expect(keys(dir)).toEqual({ attiva: null, revocatadopo: null, gia: EARLIER });
+      const { s } = await expectCompleted(dir);
+      expect(s.details[0]!.apiKeysRevoked).toBe(2);
+    });
+  }
+
+  it('SIGKILL reale dopo il commit: già revocate prima di ogni servizio; una chiave nuova resta valida, anche dopo i riavvii', async () => {
+    const dir = loaded();
+    await killed(dir, { on: 'commit', match: '' });
+    const after = keys(dir);
+    expect(after.attiva).not.toBeNull();
+    let fresh1 = '';
+    for (let i = 0; i < 2; i++) {
+      const s = await startServer({ dataDir: dir });
+      try {
+        if (!fresh1) {
+          const admin = await login(s.base);
+          const made = await call<{ key: string }>(s.base, admin, 'POST', '/api/v1/extapi/keys', { name: 'nuova', scopes: ['status:read'] });
+          expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
+          fresh1 = made.body.key;
+        }
+        expect(await Promise.all([KEY('attiva'), KEY('revocatadopo'), KEY('gia'), fresh1].map((k) => status(s.base, k)))).toEqual([401, 401, 401, 200]);
+      } finally {
+        await s.close();
+      }
+    }
+    expect(keys(dir)).toMatchObject(after);
+    expect(state(dir)).toMatchObject({ audits: 1 });
+  });
+
+  it('secondo ripristino dello stesso backup: le chiavi tornano attive nel backup e si revocano di nuovo', async () => {
+    const dir = loaded();
+    await expectCompleted(dir);
+    const s = await startServer({ dataDir: dir });
+    try {
+      await stageOnline(s.base, await login(s.base));
+    } finally {
+      await s.close();
+    }
+    sql(file(dir, 'pending.db'), (db) => add(db, 'attiva'));
+    const { s: again } = await expectCompleted(dir);
+    expect(again.details[0]!.apiKeysRevoked).toBe(1);
+    expect(keys(dir)).toEqual({ attiva: again.finalizations[0]!.finalized_at });
+  });
+
+  it('finalizzazione già conclusa con il protocollo 4: niente di retroattivo, le chiavi attive restano tali', async () => {
+    const dir = fresh();
+    cancelRestore(dir);
+    sql(live(dir), (db) => {
+      add(db, 'attiva');
+      db.exec("INSERT INTO restore_finalizations VALUES ('vecchio', 4, 'b', '2026-01-01', '2026-01-02', 3, 4)");
+    });
+    const r = await boot(dir);
+    expect(r.ready, r.out.slice(-2000)).toMatchObject({ old: 200 });
+    expect(keys(dir)).toEqual({ attiva: null });
+    expect(state(dir)!.finalizations).toMatchObject([{ restore_id: 'vecchio', protocol: 4 }]);
+  });
+});
+
+describe('protocollo 5: webhook in entrata', () => {
+  const TOKEN = (id: string) => `wh_segreto-sintetico-${id}`;
+  const hash = (id: string) => createHash('sha256').update(TOKEN(id)).digest('hex');
+  const add = (db: DatabaseSync, id: string, enabled = 1) => db.prepare("INSERT INTO webhooks (id, name, hash, hint, enabled, created_at) VALUES (?, ?, ?, ?, ?, '2026-01-01')").run(id, id, hash(id), TOKEN(id).slice(-4), enabled);
+  const hooks = (dir: string) => {
+    const copy = join(root, `w${++seq}`);
+    mkdirSync(copy);
+    for (const x of ['', '-wal', '-shm']) if (existsSync(live(dir) + x)) cpSync(live(dir) + x, live(copy) + x);
+    return sql(live(copy), (db) => Object.fromEntries(db.prepare('SELECT id, name, hash, hint, enabled FROM webhooks').all().map(({ id, ...r }) => [String(id), { ...r }])));
+  };
+  const valid = (id: string, enabled = 1) => ({ name: id, hash: hash(id), hint: TOKEN(id).slice(-4), enabled });
+  const revoked = (id: string) => ({ name: id, hash: `revoked:${id}`, hint: 'revocato', enabled: 0 });
+  /** Nel backup: uno poi eliminato, uno ancora in uso e uno spento. */
+  const loaded = () => {
+    const dir = fresh();
+    sql(file(dir, 'pending.db'), (db) => {
+      add(db, 'eliminatodopo');
+      add(db, 'inuso');
+      add(db, 'spento', 0);
+    });
+    sql(live(dir), (db) => add(db, 'inuso'));
+    return dir;
+  };
+  const BEFORE = { eliminatodopo: valid('eliminatodopo'), inuso: valid('inuso'), spento: valid('spento', 0) };
+  const AFTER = { eliminatodopo: revoked('eliminatodopo'), inuso: revoked('inuso'), spento: revoked('spento') };
+  const post = (base: string, path: string) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status);
+
+  it('gli indirizzi del backup non valgono più, neppure riattivando la riga; azioni collegate intatte; uno nuovo funziona anche dopo un riavvio', async () => {
+    const dir = loaded();
+    const def = JSON.stringify({ id: 'collegata', name: 'collegata', enabled: true, subActions: [] });
+    sql(file(dir, 'pending.db'), (db) => db.prepare("INSERT INTO automation_actions (id, name, enabled, def, created_at, updated_at) VALUES ('collegata', 'collegata', 1, ?, '2026-01-01', '2026-01-01')").run(def));
+    let path = '';
+    for (let i = 0; i < 2; i++) {
+      const s = await startServer({ dataDir: dir });
+      try {
+        const { db } = s.sf.ctx;
+        db.run('UPDATE webhooks SET enabled = 1');
+        for (const id of Object.keys(BEFORE)) expect(await post(s.base, `/hooks/${TOKEN(id)}`), id).toBe(404);
+        expect(await post(s.base, '/hooks/revoked:inuso')).toBe(404);
+        expect(db.get("SELECT COUNT(*) AS n FROM events WHERE platform = 'webhook'")).toMatchObject({ n: i });
+        if (!path) path = (await call<{ path: string }>(s.base, await login(s.base), 'POST', '/api/v1/extapi/webhooks', { name: 'nuovo' })).body.path;
+        expect(await post(s.base, path)).toBe(202);
+        expect(db.get("SELECT def FROM automation_actions WHERE id = 'collegata'")).toMatchObject({ def });
+      } finally {
+        await s.close();
+      }
+    }
+    expect(state(dir)).toMatchObject({ audits: 1 });
+  });
+
+  it('revocati con le altre protezioni: resta il nome per ricrearli; audit e log hanno solo il conteggio', async () => {
+    const dir = loaded();
+    const { r, s } = await expectCompleted(dir);
+    expect(hooks(dir)).toEqual(AFTER);
+    expect(s.finalizations[0]!.protocol).toBe(5);
+    expect(s.details[0]!.webhooksRevoked).toBe(3);
+    for (const id of Object.keys(BEFORE)) for (const secret of [TOKEN(id), hash(id), id]) expect(JSON.stringify(s.details) + r.out).not.toContain(secret);
+  });
+
+  for (const [name, rule] of [
+    ['prima della revoca', { on: 'run', match: '^UPDATE webhooks SET enabled', when: 'before' }],
+    ['dopo la revoca, prima del commit', { on: 'run', match: '^UPDATE webhooks SET enabled', when: 'after' }],
+  ] as [string, Rule][]) {
+    it.concurrent(`SIGKILL reale — ${name}: tutto annullato, nessun servizio avviato, il riavvio revoca`, async () => {
+      const dir = loaded();
+      await killed(dir, rule);
+      expect(state(dir)).toMatchObject(UNTOUCHED);
+      expect(hooks(dir)).toEqual(BEFORE);
+      await expectCompleted(dir);
+      expect(hooks(dir)).toEqual(AFTER);
+    });
+  }
+
+  it.concurrent('SIGKILL reale dopo il commit: già revocati prima di ogni servizio, nulla si ripete', async () => {
+    const dir = loaded();
+    await killed(dir, { on: 'commit', match: '' });
+    expect(hooks(dir)).toEqual(AFTER);
+    const r = await boot(dir);
+    expect(r.ready, r.out.slice(-2000)).not.toBeNull();
+    expect(state(dir)).toMatchObject({ audits: 1 });
+    expect(hooks(dir)).toEqual(AFTER);
+  });
+
+  it.concurrent('errore SQL vero nella revoca: tutto annullato e avvio bloccato; tolta la causa si completa', async () => {
+    const dir = loaded();
+    sql(file(dir, 'pending.db'), (db) => db.exec("CREATE TRIGGER guasto BEFORE UPDATE ON webhooks BEGIN SELECT RAISE(ABORT, 'guasto'); END"));
+    const r = await boot(dir);
+    expect(r.ready).toBeNull();
+    expect(state(dir)).toMatchObject(UNTOUCHED);
+    expect(hooks(dir)).toEqual(BEFORE);
+    sql(live(dir), (db) => db.exec('DROP TRIGGER guasto'));
+    await expectCompleted(dir);
+    expect(hooks(dir)).toEqual(AFTER);
+  });
+
+  it('secondo ripristino: si revocano quelli di nuovo validi; i già revocati non si contano due volte', async () => {
+    const dir = loaded();
+    await expectCompleted(dir);
+    const s = await startServer({ dataDir: dir });
+    try {
+      await stageOnline(s.base, await login(s.base));
+    } finally {
+      await s.close();
+    }
+    sql(file(dir, 'pending.db'), (db) => {
+      add(db, 'inuso');
+      db.exec("INSERT INTO webhooks (id, name, hash, hint, enabled, created_at) VALUES ('gia', 'gia', 'revoked:gia', 'revocato', 0, '2026-01-01')");
+    });
+    const { s: again } = await expectCompleted(dir);
+    expect(again.details[0]!.webhooksRevoked).toBe(1);
+    expect(hooks(dir)).toEqual({ inuso: revoked('inuso'), gia: revoked('gia') });
+  });
+
+  it('finalizzazione già conclusa con il protocollo 4: niente di retroattivo', async () => {
+    const dir = fresh();
+    cancelRestore(dir);
+    sql(live(dir), (db) => {
+      add(db, 'inuso');
+      db.exec("INSERT INTO restore_finalizations VALUES ('vecchio', 4, 'b', '2026-01-01', '2026-01-02', 3, 4)");
+    });
+    const r = await boot(dir);
+    expect(r.ready, r.out.slice(-2000)).toMatchObject({ old: 200 });
+    expect(hooks(dir)).toEqual({ inuso: valid('inuso') });
   });
 });
 

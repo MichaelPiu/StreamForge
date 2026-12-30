@@ -16,6 +16,7 @@ API esterna fuori processo per integrazioni dedicate (plugin ufficiale Elgato St
   - `GET /api/v1/extapi/keys` — elenca `id`, `name`, `scopes`, `createdAt`, `lastUsed`, `revokedAt`, `status` (`active` | `revoked`).
   - `POST /api/v1/extapi/keys` — crea una nuova chiave `{ name, scopes }`.
   - `DELETE /api/v1/extapi/keys/:id` — revoca **permanentemente** la chiave impostando `revoked_at` (migrazione `extapi/0002_key_revocation`) e chiude immediatamente tutte le sessioni WebSocket attive associate con codice `4401 key_revoked`. Una chiave revocata non può essere riattivata.
+- **Ripristino di un backup (in sviluppo per la 0.4.0):** revoca **tutte** le chiavi ripristinate, perché il backup non può sapere quali siano state revocate dopo. Vanno create di nuovo e sostituite nei programmi che le usano. Lo stesso vale per i **webhook in entrata** (`/hooks/…`): vanno ricreati, e l'indirizzo nuovo va inserito nei servizi esterni; se un trigger indica l'id del webhook, va aggiornato anche quello.
 
 ---
 

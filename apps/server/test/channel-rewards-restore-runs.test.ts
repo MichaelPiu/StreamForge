@@ -591,7 +591,7 @@ describe('una sola transazione', () => {
     expect(dump(db, CHANGED)).toEqual(before);
     expect(net).not.toHaveBeenCalled();
     expect(details).toEqual({
-      restoreId: 'r1', protocol: 4, backupCreatedAt: '2026-01-01', preRestoreDir: 'pre', sessionsRevoked: 1, bridgeDevicesRevoked: 0,
+      restoreId: 'r1', protocol: 5, backupCreatedAt: '2026-01-01', preRestoreDir: 'pre', sessionsRevoked: 1, bridgeDevicesRevoked: 0,
       linksHeld: 0, linksDisabled: 0, linkAnomalies: 0, redemptionsHeld: 0, redemptionAnomalies: 0, holdsAlreadyActive: 0, duplicateActiveHolds: 0,
       ...NONE, runsHeld: 3, runsUnchanged: 1, deliveriesHeld: 3,
       runsDerivedHeld: 0, runsDerivedIndeterminate: 0, runsRestricted: 1, runsAlreadyRestricted: 0, timersRestricted: 0, timerEventsRestricted: 0,

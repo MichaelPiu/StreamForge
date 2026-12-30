@@ -313,7 +313,7 @@ describe('una sola transazione', () => {
     expect(dump(db, CHANGED)).toEqual(before);
     expect(net).not.toHaveBeenCalled();
     expect(details).toEqual({ restoreId: 'r1', protocol: RESTORE_PROTOCOL, backupCreatedAt: '2026-01-01', preRestoreDir: 'pre', sessionsRevoked: 1, bridgeDevicesRevoked: 1, ...NONE, linksHeld: 1, linksDisabled: 1, redemptionsHeld: 5 });
-    expect(rows(db, 'SELECT protocol, sessions_revoked, bridge_devices_revoked FROM restore_finalizations')).toEqual([{ protocol: 4, sessions_revoked: 1, bridge_devices_revoked: 1 }]);
+    expect(rows(db, 'SELECT protocol, sessions_revoked, bridge_devices_revoked FROM restore_finalizations')).toEqual([{ protocol: 5, sessions_revoked: 1, bridge_devices_revoked: 1 }]);
     expect(existsSync(join(dir, 'restore', 'finalize.json'))).toBe(false);
   });
 
@@ -350,7 +350,7 @@ describe('una sola transazione', () => {
     expect(dump(db)).toEqual(was);
   });
 
-  for (const protocol of [1, 2, 3, 5]) {
+  for (const protocol of [1, 2, 3, 4, 6]) {
     it(`stesso ripristino registrato con il protocollo ${protocol}: bloccato, nulla cambia`, () => {
       const { db, dir } = seeded();
       insert(db, 'restore_finalizations', { restore_id: 'r1', protocol, binding: 'b-r1', backup_created_at: '2026-01-01', finalized_at: 'x', sessions_revoked: 0, bridge_devices_revoked: 0 });
@@ -363,7 +363,7 @@ describe('una sola transazione', () => {
 
   it('nessun collegamento e nessun riscatto: finalizzato con conteggi a zero', () => {
     const { db, dir } = open();
-    expect(restore(db, dir, 'r1')).toMatchObject({ ...NONE, protocol: 4 });
+    expect(restore(db, dir, 'r1')).toMatchObject({ ...NONE, protocol: 5 });
     expect(holds(db)).toEqual([]);
   });
 

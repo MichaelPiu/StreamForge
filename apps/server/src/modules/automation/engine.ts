@@ -1,7 +1,7 @@
 import { SUBACTION_CATALOG, TRIGGER_CATALOG, subActionEffect, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
-import { CANCEL_ARG, EXECUTION_MODE_ARG, REPLAY_ARG, RESTORED_ARG, mergeRestoreMarks, readRestoreMark, type AutomationStore, type RestoreMark } from './store.ts';
+import { addRestore, CANCEL_ARG, EXECUTION_MODE_ARG, REPLAY_ARG, RESTORED_ARG, mergeRestoreMarks, readRestoreMark, type AutomationStore, type RestoreMark } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
@@ -583,6 +583,12 @@ export interface EngineOptions {
    * attribuirla. Se non riesce deve lanciare. Senza, resta la protezione che il motore ricava dalla riga (vedi `heldByRestore`).
    */
   holdRun?: (h: RunHold, durable: boolean) => boolean;
+  /**
+   * Ripristini la cui sospensione di questa esecuzione è stata rilasciata, e ripristini che hanno sospeso la consegna di un evento ad
+   * Automation (anche se rilasciata). Se non si possono leggere devono lanciare. Senza, nessun rilascio: ogni restrizione resta.
+   */
+  releasedRestores?: (runId: string) => readonly string[];
+  deliveryRestores?: (eventId: string) => readonly string[];
   /** Chiamata quando la protezione sospende (disattiva) un'azione. */
   onSuspend?: (actionId: string) => void;
 }
@@ -634,6 +640,8 @@ export class AutomationEngine {
   onTimersChanged: (() => void) | null = null;
   private readonly runHeld: (runId: string) => boolean;
   private readonly holdRun: (h: RunHold, durable: boolean) => boolean;
+  private readonly releasedRestores: (runId: string) => readonly string[];
+  private readonly deliveryRestores: (eventId: string) => readonly string[];
   /**
    * Esecuzioni riprese da un backup e fermate su un nodo vietato (F4) o dall'arresto del server, dal riconoscimento alla chiusura della
    * riga; se la riga non si riesce a chiudere, fino al riavvio. `unsaved`: la sospensione non è stata scritta.
@@ -662,6 +670,8 @@ export class AutomationEngine {
     this.tasks = o.tasks ?? null;
     this.runHeld = o.runHeld;
     this.holdRun = o.holdRun ?? (() => false);
+    this.releasedRestores = o.releasedRestores ?? (() => []);
+    this.deliveryRestores = o.deliveryRestores ?? (() => []);
     this.audit = o.audit ?? null;
     this.onSuspend = o.onSuspend ?? null;
   }
@@ -889,7 +899,7 @@ export class AutomationEngine {
         continue;
       }
       // Una sola lettura per evento, prima di qualunque effetto: se fallisce non parte nessuna azione e il bus riprova la consegna.
-      if (restored === undefined) restored = this.restrictionOf(e, origin);
+      if (restored === undefined) restored = mergeRestoreMarks(this.restrictionOf(e, origin), this.redelivered(e));
       if (!this.passCooldown(a, e.user?.login ?? '')) continue;
       // La catena prosegue da quella dell'origine; un evento esterno ne inizia una nuova.
       const chain = origin ? origin.chain + 1 : 0;
@@ -910,6 +920,14 @@ export class AutomationEngine {
    */
   restrictionOf(e: StreamEvent, origin: StreamForgeOrigin | null = readOrigin(e.data)): RestoreMark | null {
     return mergeRestoreMarks(this.restoredFrom(origin), mayBeRestricted(e) ? readRestoreMark(e.data) : this.restoredTick(e));
+  }
+  /**
+   * Riscatto la cui consegna ad Automation è stata sospesa da un ripristino e poi rilasciata e ripetuta da un operatore (4.6.3): le azioni
+   * partono, ma non rifanno gli effetti sul riscatto, che ha un recupero proprio. Rilasciare una sospensione non dà quell'autorità.
+   */
+  private redelivered(e: StreamEvent): RestoreMark | null {
+    if (e.platform !== 'twitch' || e.type !== 'channel_points') return null;
+    return this.deliveryRestores(e.id).reduce<RestoreMark | null>(addRestore, null);
   }
   /** Scatto di una pianificazione rimasto in attesa nel backup: vale solo il contrassegno nella riga salvata, che scrive solo la finalizzazione. */
   private restoredTick(e: StreamEvent): RestoreMark | null {
@@ -970,22 +988,36 @@ export class AutomationEngine {
    * fermato su un nodo vietato o dall'arresto del server, o trovato in corso all'avvio. Così resta protetta anche quando la sospensione non è attribuibile a un
    * ripristino, o la sua scrittura non è riuscita. Vale anche se una riga già partita torna in coda: il motore non lo fa mai (un nuovo
    * tentativo è un'altra riga), quindi non deve ripartire.
+   *
+   * Solo questa protezione ricavata dalla riga cade quando un operatore ha rilasciato **ogni** ripristino del contrassegno per questa
+   * esecuzione (4.6.3): mai se il contrassegno non è leggibile per intero. Il contrassegno resta: chi la ripete non raggiunge i nodi vietati.
    */
   private heldByRestore(runId: string): boolean {
+    return this.restoreBlockOf(runId) !== null;
+  }
+  /** Esecuzione che impedisce di ripetere `runId`: lei stessa o una precedente della stessa catena. */
+  restoreBlockOf(runId: string): string | null {
     const seen = new Set<string>();
     let id: string | undefined = runId;
     while (id !== undefined && !seen.has(id)) {
-      if (this.runHeld(id) || this.restoreBlocks.has(id)) return true;
+      if (this.runHeld(id) || this.restoreBlocks.has(id)) return id;
       const raw = this.store.runRaw(id);
-      if (raw && readRestoreMark(raw.args)) {
+      const mark = raw && readRestoreMark(raw.args);
+      if (mark) {
         const r = this.store.run(id, false);
-        if ((r?.status === 'interrupted' || r?.status === 'queued') && r.startedAt !== null) return true;
+        if (r?.startedAt != null && (r.status === 'queued' || (r.status === 'interrupted' && this.unreleased(id, mark).length > 0))) return id;
       }
       seen.add(id);
       const replay = raw?.source.startsWith('debug:') ? raw.args[REPLAY_ARG] : undefined;
       id = typeof replay === 'string' ? replay : /^(?:requeue|retry|run_real):(.+)$/.exec(raw?.source ?? '')?.[1];
     }
-    return false;
+    return null;
+  }
+  /** Ripristini del contrassegno non ancora rilasciati; se non è leggibile per intero non se ne può rilasciare nessuno. */
+  private unreleased(runId: string, mark: RestoreMark): readonly string[] {
+    if (mark.state !== 'valid') return mark.ids.length ? mark.ids : ['?'];
+    const released = new Set(this.releasedRestores(runId));
+    return mark.ids.filter((id) => !released.has(id));
   }
 
   /** Per chi parte da solo (code, nuovi tentativi): se non si può sapere non parte nulla, e resta nel log. */

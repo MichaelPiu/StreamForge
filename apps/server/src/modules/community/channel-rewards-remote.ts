@@ -131,7 +131,7 @@ export class ChannelRewardRemote {
 
   /**
    * Rilegge un'intenzione aperta, anche dopo un riavvio. Non richiede né ottiene un'autorizzazione all'invio. Se è sospesa non legge e non
-   * scrive nulla, neppure nell'audit (G6): la lettura voluta da un amministratore sarà un'operazione distinta (4.6.3).
+   * scrive nulla, neppure nell'audit (G6): la lettura voluta da un amministratore è un'operazione distinta (`ChannelRewardRecovery.inspect`).
    */
   async reconcile(key: RewardRedemptionKey): Promise<RemoteResult> {
     const row = this.store.redemption(key);

@@ -1,7 +1,7 @@
 /**
  * Rotte interne dei collegamenti dei Channel Points: configurazione (Step 4.6.1) e consultazione del registro dei
  * riscatti (Step 4.6.2b). Il permesso di ogni rotta lo decide core/permissions.ts (prefisso + metodo): lettura =
- * community:read, scrittura = community:write. Non esistono rotte per elaborare riscatti o aggiornare Twitch.
+ * community:read, scrittura = community:write. Recupero manuale: `channel-rewards-recovery-api.ts`. Nessuna rotta aggiorna Twitch.
  *
  * I corpi si leggono a mano, come per l'inventario: Fastify converte i tipi (`"5"` → 5), qui un tipo
  * sbagliato o una proprietà non prevista è un errore.
@@ -75,7 +75,7 @@ function cursor(v: string): RedemptionCursor {
 }
 
 /** Solo i campi utili a chi consulta: restano interni i campi remoti, che oggi non dicono nulla, e l'id di esecuzione. */
-const toRedemptionDto = (r: RewardRedemptionRow): ChannelRewardRedemption => ({
+export const toRedemptionDto = (r: RewardRedemptionRow): ChannelRewardRedemption => ({
   platform: r.platform,
   broadcasterId: r.broadcasterId,
   redemptionId: r.redemptionId,

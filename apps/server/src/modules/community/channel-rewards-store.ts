@@ -3,7 +3,7 @@
  *
  * Nessun metodo elimina righe: un collegamento si archivia, un riscatto registrato resta. In questa
  * versione nessun metodo attiva un collegamento (`enabled` resta 0). Il registro lo scrive solo
- * `ChannelRewardDelivery` (Step 4.6.2b) e, per i soli campi remoti, `ChannelRewardRemote` (Step 4.6.2c.2c), per i collegamenti
+ * `ChannelRewardDelivery` (Step 4.6.2b), il recupero manuale (`ChannelRewardRecovery`, Step 4.6.3) e, per i soli campi remoti, `ChannelRewardRemote` (Step 4.6.2c.2c), per i collegamenti
  * attivi: in pratica mai, finché nessuno si può attivare.
  */
 import type { ChannelRewardKind, ChannelRewardLink } from '@streamforge/shared';
@@ -276,9 +276,7 @@ export class ChannelRewardsStore {
       const key: RewardRedemptionKey = { platform: l.platform, broadcasterId: l.broadcasterId, redemptionId: r.redemptionId };
       const known = this.redemption(key);
       if (known) return { created: false, row: known };
-      // Un oggetto inesistente non ha una durata da fissare: l'inventario rifiuta la consegna.
-      const ttlSec = l.kind === 'inventory' ? (this.items.item(l.itemId!)?.ttlSec ?? null) : null;
-      const applied: AppliedConfig = { kind: l.kind, itemId: l.itemId, quantity: l.quantity, expiresInSec: l.expiresInSec ?? ttlSec, targetActionId: l.targetActionId, autoFulfill: l.autoFulfill, autoCancel: l.autoCancel };
+      const applied = this.appliedNow(l);
       this.db.run(
         `INSERT INTO community_reward_redemptions (platform, broadcaster_id, redemption_id, reward_id, link_id, user, redeemed_at, applied, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -286,6 +284,13 @@ export class ChannelRewardsStore {
       );
       return { created: true, row: this.redemption(key)! };
     });
+  }
+
+  /** Configurazione che un'acquisizione fisserebbe adesso. */
+  appliedNow(l: ChannelRewardLink): AppliedConfig {
+    // Un oggetto inesistente non ha una durata da fissare: l'inventario rifiuta la consegna.
+    const ttlSec = l.kind === 'inventory' ? (this.items.item(l.itemId!)?.ttlSec ?? null) : null;
+    return { kind: l.kind, itemId: l.itemId, quantity: l.quantity, expiresInSec: l.expiresInSec ?? ttlSec, targetActionId: l.targetActionId, autoFulfill: l.autoFulfill, autoCancel: l.autoCancel };
   }
 
   redemption(k: RewardRedemptionKey): RewardRedemptionRow | null {
@@ -307,6 +312,19 @@ export class ChannelRewardsStore {
       [to.status, to.status === 'delivered' ? to.opId : null, to.status === 'rejected' ? to.errorCode : null, at, k.platform, k.broadcasterId, k.redemptionId],
     );
     if (changes !== 1) throw new Error('Riscatto Channel Points non più in attesa');
+  }
+
+  /**
+   * Solo recupero manuale (D-88): un riscatto rifiutato risulta consegnato da un operatore. Mai se è annullato su Twitch o se un annullamento
+   * è ancora in attesa. Non crea intenzioni: l'unica possibile è quella di `settle`.
+   */
+  recoverRejected(k: RewardRedemptionKey, opId: string, at: number): void {
+    const { changes } = this.db.run(
+      `UPDATE community_reward_redemptions SET local_status = 'delivered', op_id = ?, error_code = NULL, updated_at = MAX(updated_at, ?)
+       WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND local_status = 'rejected' AND remote_pending IS NULL AND remote_status <> 'canceled'`,
+      [opId, at, k.platform, k.broadcasterId, k.redemptionId],
+    );
+    if (changes !== 1) throw new Error('Riscatto Channel Points non più recuperabile');
   }
 
   /** Annota un problema senza cambiare stato; ripeterlo non modifica la riga. */

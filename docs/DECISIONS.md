@@ -985,7 +985,7 @@ Precisa la «ripubblicazione con l'origine salvata» di D-70.
 ### D-88 — Recupero manuale e permessi
 - Un operatore potrà elaborare di nuovo un riscatto rifiutato e aggiornare Twitch a mano. Servirà `community:adjust`; la configurazione resta `community:write`, la lettura `community:read`.
 - La modifica di `core/permissions.ts` è autorizzata solo per lo Step 4.6.3.
-- **Non realizzato** (Step 4.6.3): non esistono rotte di elaborazione o aggiornamento.
+- **Realizzato (4.6.3):** consultazione, recupero di un riscatto, verifica e chiusura di un aggiornamento incerto, tutti con `community:adjust`. **Non realizzato:** l'invio manuale di uno stato a Twitch; nessuna rotta di recupero modifica Twitch.
 
 ## Provenienza dei riscatti: decisioni complementari (Step 4.6.2a)
 
@@ -1007,3 +1007,26 @@ Precisa la «ripubblicazione con l'origine salvata» di D-70.
 - Le operazioni amministrative esplicite già supportate si preservano, dopo aver verificato le autorizzazioni effettive.
 - Per un riscatto autentico si usano solo gli identificativi autorevoli. Per eventi derivati o non verificabili gli argomenti ordinari non sono un ripiego.
 - **Non realizzato** (Step 4.6.2c): `twitch.redemption_status` usa ancora gli argomenti, come nella 0.3.0.
+
+## Consegna, ripristino e sessioni: decisioni registrate con lo Step 4.6.3
+
+> Approvate durante gli Step 4.6.2b–4.6.3 e registrate qui il 2026-12-30. Nessun collegamento è attivabile.
+
+### D-92 — Durata effettiva ed errori separati
+- L'acquisizione di un riscatto fissa la durata **effettiva**: quella del collegamento, altrimenti quella del catalogo in quel momento. Nel registro `null` significa solo «senza scadenza». Le modifiche successive non cambiano i riscatti già acquisiti.
+- Gli errori restano separati: rifiuto definitivo dell'inventario, condizione temporanea, errore di configurazione, conflitto di integrità, errore inatteso. Solo il primo rende il riscatto `rejected`.
+- **Realizzato (4.6.2b).** Il recupero manuale usa la stessa configurazione fissata.
+
+### D-93 — Protezione dopo il ripristino di un backup
+- Un backup riporta autorizzazioni e lavoro che nel frattempo possono essere cambiati o conclusi. Prima che parta qualunque modulo, una sola transazione durevole revoca sessioni, dispositivi Bridge, **tutte** le chiavi API esterne e **tutti** i webhook in entrata, spegne e sospende i collegamenti, sospende riscatti, esecuzioni (con le derivate) e consegne pertinenti e contrassegna ciò che riparte con limiti. Se non riesce, il server non parte.
+- Una sospensione o un contrassegno limitano l'autorità esistente e non la ampliano mai. Dati illeggibili, incompleti o di versione sconosciuta restano restrittivi.
+- Rilasciare è un atto amministrativo individuale, motivato e registrato, e **non** autorizza a eseguire di nuovo: non avvia nulla e non invia nulla a Twitch.
+- I riscatti assenti dal backup non si recuperano da soli: scelta individuale, verifica remota aggiornata e conferma esplicita che la consegna può essere duplicata (A7).
+- Il protocollo di finalizzazione è il 5; le finalizzazioni concluse con un protocollo precedente non si convertono.
+- **Limiti accettati:** F4 non è una protezione causale universale; un evento esterno autentico non collegabile è un fatto nuovo; le pianificazioni periodiche producono scatti nuovi; un timer a scatto singolo può ripetere effetti ordinari, non quelli vietati; `SIGKILL` non equivale a una mancanza di corrente; il ritorno a una versione precedente richiede la sua immagine e il backup precedente alle migrazioni. Nessuna promessa di una sola consegna attraverso un ripristino che cancella la storia successiva.
+- **Realizzato (4.6.2c.3.1–4.6.3).** Non realizzato: interfaccia nella Dashboard.
+
+### D-94 — Sessioni OAuth separate
+- Ogni operazione su Twitch appartiene alla sessione OAuth in cui è nata: dopo una disconnessione, un nuovo collegamento o un cambio di account il suo risultato non modifica la sessione corrente. Lo stesso vale per i token arrivati tardi.
+- L'account si verifica sul token usato, non su quanto salvato in precedenza. Il rinnovo è uno solo per volta e credenziali e stato si salvano in un'unica transazione.
+- **Realizzato (4.6.2c.1c).** Dettagli in [CHANNEL_POINTS_INTEGRATION.md](CHANNEL_POINTS_INTEGRATION.md#collegamento-twitch-sessioni-rinnovi-e-disconnessione-in-sviluppo-per-la-040).

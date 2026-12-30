@@ -107,7 +107,7 @@ interface AuthenticRedemption extends RewardRedemptionKey {
 const ID = /^[0-9A-Za-z_-]{1,80}$/;
 const DEFINITIVE: ReadonlySet<InventoryErrorCode> = new Set(['not_found', 'disabled', 'limit', 'blocked']);
 /** Identificativo stabile con cui l'inventario registra chi ha consegnato: non dipende da azione, nodo o collegamento. */
-const SOURCE_ID = 'channel-rewards';
+export const SOURCE_ID = 'channel-rewards';
 
 /** Riferimento canonico `piattaforma:canale:riscatto`: al massimo 108 caratteri, mai troncato. */
 export const redemptionRef = (k: RewardRedemptionKey): string => `${k.platform}:${k.broadcasterId}:${k.redemptionId}`;
@@ -129,7 +129,7 @@ export function parseRedeemedAt(v: unknown): number | null {
 }
 
 /** SQLITE_BUSY o SQLITE_LOCKED, anche nelle varianti estese. */
-const isBusy = (e: unknown): boolean => {
+export const isBusy = (e: unknown): boolean => {
   const code = e instanceof Error ? (e as Error & { errcode?: unknown }).errcode : undefined;
   return typeof code === 'number' && [5, 6].includes(code & 0xff);
 };
@@ -185,6 +185,13 @@ export class ChannelRewardDelivery {
     if (row.localStatus === 'rejected') return op === null;
     const a = this.snapshot(row.applied);
     return row.localStatus === 'delivered' && a !== null && op !== null && op.id === row.opId && this.matches(op, row, a);
+  }
+
+  /** Che cosa prova l'inventario su questo riscatto: la sua operazione, se c'è, e se è proprio la sua consegna. Sola lettura. */
+  proof(row: RewardRedemptionRow): { op: InventoryOperation | null; matches: boolean; snapshot: { itemId: string; quantity: number; expiresInSec: number | null } | null } {
+    const op = this.inventory.store.operationByKey(redemptionIdemKey(row));
+    const snapshot = this.snapshot(row.applied);
+    return { op, matches: op !== null && snapshot !== null && this.matches(op, row, snapshot) && (row.opId === null || row.opId === op.id), snapshot };
   }
 
   private run(prov: EventProvenance): { outcome: DeliveryOutcome; intent: FirstSendGrant | null } {

@@ -23,6 +23,11 @@ const RULES: Rule[] = [
   { prefix: '/api/v1/backup', read: 'security:manage', write: 'security:manage' },
   { prefix: '/api/v1/security', read: 'security:manage', write: 'security:manage' },
   { prefix: '/api/v1/bridge/', read: 'bridge:use', write: 'bridge:use' },
+  // Recupero dopo un ripristino (Step 4.6.3, D-88): si legge con il permesso dell'elemento, si rilascia con community:adjust. Le rotte
+  // di esecuzioni e consegne chiedono in più il permesso di scrittura dell'elemento (`guards.can`).
+  { prefix: '/api/v1/recovery/runs', read: 'automation:read', write: 'community:adjust' },
+  { prefix: '/api/v1/recovery/deliveries', read: 'events:read', write: 'community:adjust' },
+  { prefix: '/api/v1/recovery', read: 'community:read', write: 'community:adjust' },
   { prefix: '/api/v1/chat/', read: 'chat:read', write: 'chat:moderate' },
   { prefix: '/api/v1/moderation/test', read: 'chat:read', write: 'chat:read' },
   { prefix: '/api/v1/moderation/settings', read: 'chat:read', write: 'moderation:write' },

@@ -917,6 +917,31 @@ export class AutomationStore {
     ).changes;
   }
 
+  /**
+   * Prima di rilasciare la sospensione di un'esecuzione (4.6.3): la riga porta il contrassegno di quel ripristino, così chi la ripete resta
+   * soggetto alle restrizioni di F4. `missing`: la riga non c'è più. `live`: è in coda o in corso. `unwritable`: argomenti non modificabili.
+   */
+  markReleased(id: string, restoreId: string): 'ok' | 'missing' | 'live' | 'unwritable' {
+    const r = this.db.get<{ status: string; args: string }>('SELECT status, args FROM automation_runs WHERE id = ?', [id]);
+    if (!r) return 'missing';
+    if (r.status === 'queued' || r.status === 'running') return 'live';
+    const args = JSON.parse(r.args) as unknown;
+    if (args === null || typeof args !== 'object' || Array.isArray(args)) return 'unwritable';
+    const mark = addRestore(readRestoreMark(args as Record<string, unknown>), restoreId);
+    this.db.run(`UPDATE automation_runs SET args = json_set(args, '$.${RESTORED_ARG}', json(?)) WHERE id = ?`, [JSON.stringify(mark.stored), id]);
+    return 'ok';
+  }
+  /** Esecuzioni interrotte protette dal solo contrassegno (nessuna sospensione attiva propria), dalla più recente. */
+  markedWithoutHold(before: string | null, limit: number): { id: string; args: Record<string, unknown> }[] {
+    return this.db
+      .all<{ id: string; args: string }>(
+        `SELECT id, args FROM automation_runs r WHERE status = 'interrupted' AND started_at IS NOT NULL AND json_type(args, '$.${RESTORED_ARG}') IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM restore_holds h WHERE h.kind = 'run' AND h.ref = r.id AND h.released_at IS NULL) AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?`,
+        [before, before, limit],
+      )
+      .map((r) => ({ id: r.id, args: JSON.parse(r.args) as Record<string, unknown> }));
+  }
+
   // --- Versioni, bozze, template ----------------------------------------------
   /**
    * Fotografa l'azione salvata (definizione e trigger). Non crea una versione se nulla è

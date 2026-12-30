@@ -43,6 +43,8 @@ import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekSt
 import { CommunityStore } from './store.ts';
 import { registerChannelRewardRoutes } from './channel-rewards-api.ts';
 import { ChannelRewardDelivery, redemptionRef, type DeliveryOutcome, type FirstSend } from './channel-rewards-delivery.ts';
+import { ChannelRewardRecovery } from './channel-rewards-recovery.ts';
+import { registerRecoveryRoutes } from './channel-rewards-recovery-api.ts';
 import { ChannelRewardExclusivity } from './channel-rewards-exclusivity.ts';
 import { ChannelRewardRemote } from './channel-rewards-remote.ts';
 import { ChannelRewardsStore, type RewardRedemptionKey } from './channel-rewards-store.ts';
@@ -393,6 +395,20 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       ctx.log.warn({ err: e, ...key }, 'Channel Points: aggiornamento su Twitch interrotto da un errore, consegna locale invariata');
     }
   };
+  // Recupero manuale (Step 4.6.3): legge Twitch, non lo modifica mai. `reconcile` rilegge soltanto; senza controllo D-86 un invio non può partire.
+  const twitchOps = (id: string) => (stopped || !ctx.modules.isEnabled('twitch') ? null : ((ctx.integrations.get('twitch') as TwitchConnector | null)?.redemptions(id) ?? null));
+  const channelRewardRecovery = new ChannelRewardRecovery(
+    channelRewardsStore,
+    inventory,
+    channelRewardDelivery,
+    new ChannelRewardRemote(channelRewardsStore, channelRewardDelivery, {
+      now: ports.now,
+      exclusivity: null,
+      redemptions: twitchOps,
+      warn: (what, e, key) => ctx.log.warn({ err: e, what, ...key }, 'Channel Points: esito della verifica su Twitch non registrato'),
+    }),
+    { now: ports.now, redemptions: twitchOps },
+  );
   const OWNER = 'community';
 
   const who = (req: FastifyRequest) => req.session!.user.username;
@@ -840,6 +856,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       }, (id) => store.deleteItem(id), COMMUNITY_LIMITS.maxItems, 'premi');
 
       registerChannelRewardRoutes({ app, guards, service: channelRewards, audit });
+      registerRecoveryRoutes({ app, guards, recovery: channelRewardRecovery });
 
       // --- Inventario (Step 4.5.6, D-66, D-69, D-73) -------------------------------------------------
       // Il permesso di ogni rotta lo decide core/permissions.ts (prefisso + metodo): lettura = community:read,

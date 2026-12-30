@@ -33,6 +33,8 @@ import { MODERATION_MIGRATIONS } from './modules/moderation/store.ts';
 import { COMMUNITY_MIGRATIONS } from './modules/community/store.ts';
 import { holdChannelRewards } from './modules/community/channel-rewards-restore.ts';
 import { holdAutomation } from './modules/community/channel-rewards-restore-runs.ts';
+import { ChannelRewardsStore } from './modules/community/channel-rewards-store.ts';
+import { recoveryModule } from './modules/recovery/module.ts';
 import { SOUNDBOARD_MIGRATIONS } from './modules/soundboard/store.ts';
 import { CREATOR_MIGRATIONS } from './modules/creator/store.ts';
 import type { CreatorModule } from './modules/creator/module.ts';
@@ -128,6 +130,18 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   registerIntegrationSubActions(automation.engine, ctx);
   const bridgeMod = bridgeModule(ctx, { automation: automation.engine, enabled: () => registry.isEnabled('bridge') });
   host.add(bridgeMod);
+  // Sempre attivo: le sospensioni si devono poter consultare e rilasciare anche con Community o Twitch spenti.
+  const rewards = new ChannelRewardsStore(db);
+  host.add(
+    recoveryModule(ctx, {
+      automation,
+      link: (id) => rewards.link(id),
+      redemption: (ref) => {
+        const [platform, broadcasterId, redemptionId] = ref.split(':');
+        return platform === 'twitch' && broadcasterId && redemptionId ? rewards.redemption({ platform, broadcasterId, redemptionId }) : null;
+      },
+    }),
+  );
   host.add(systemModule(ctx, { overlayClients: () => overlays.gateway.count() }));
   // Schema di tutti i moduli, anche di quelli disattivati: il database resta coerente e i dati di
   // un modulo spento tornano disponibili quando lo si riattiva.
@@ -215,7 +229,15 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
       revokeBridgeDevices: () => db.run('UPDATE bridge_devices SET revoked_at = ? WHERE revoked_at IS NULL', [new Date().toISOString()]).changes,
       // Anche con Community spento o Twitch non configurato: le tabelle esistono sempre.
       // Prima di `host.init()`: il motore e il bus riprendono solo ciò che trovano ancora in coda o in corso.
-      hold: (restoreId, at) => ({ ...holdChannelRewards(db, restoreId, at), ...holdAutomation(db, automation.store, (id) => bus.getEvent(id), restoreId, at) }),
+      hold: (restoreId, at) => ({
+        ...holdChannelRewards(db, restoreId, at),
+        ...holdAutomation(db, automation.store, (id) => bus.getEvent(id), restoreId, at),
+        // Tutte, non solo quelle revocate dopo il backup: il backup non può saperlo. Quelle già revocate conservano la loro data.
+        apiKeysRevoked: db.run('UPDATE api_keys SET revoked_at = ? WHERE revoked_at IS NULL', [at]).changes,
+        // Lo stesso vale per i webhook in entrata. Un'impronta è esadecimale: questo valore non corrisponde a nessun indirizzo, neppure
+        // riaccendendo la riga, che resta con il suo nome per sapere quali ricreare.
+        webhooksRevoked: db.run("UPDATE webhooks SET enabled = 0, hash = 'revoked:' || id, hint = 'revocato' WHERE hash NOT LIKE 'revoked:%'").changes,
+      }),
     });
   }
 

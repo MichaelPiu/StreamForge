@@ -1,6 +1,6 @@
 /**
  * Operazioni remote tipizzate sui riscatti Channel Points (Step 4.6.2c.2b). Solo primitive: nessuna decide quando agire, ripete un
- * aggiornamento, rilegge da sola o salva qualcosa. Non sono raggiungibili da automazioni, API o Dashboard.
+ * aggiornamento, rilegge da sola o salva qualcosa. Dalle API si raggiunge solo `inspect`, per il recupero manuale (4.6.3).
  *
  * La domanda a cui ogni esito risponde è «Twitch può avere applicato la richiesta?» (`certainty`):
  * - `not_sent`: la richiesta non è mai partita;
@@ -19,6 +19,13 @@ export interface RemoteRedemption {
   rewardId: string;
   redemptionId: string;
   status: RemoteStatus;
+}
+
+/** Lettura voluta da un operatore: anche chi ha riscattato e quando, come li riporta Twitch. */
+export interface RedemptionDetails extends RemoteRedemption {
+  login: string;
+  displayName: string;
+  redeemedAt: string;
 }
 
 /** Perché una richiesta è stata trattenuta prima dell'invio. */
@@ -78,6 +85,7 @@ export type Failure =
   | ({ outcome: 'session_changed'; certainty: 'uncertain'; httpStatus: number | null } & Sent);
 
 export type ReadOutcome = { outcome: 'observed'; certainty: 'observed'; redemption: RemoteRedemption } | Failure;
+export type InspectOutcome = { outcome: 'observed'; certainty: 'observed'; redemption: RedemptionDetails } | Failure;
 export type UpdateOutcome = ({ outcome: 'confirmed'; certainty: 'confirmed'; redemption: RemoteRedemption } & Sent) | Failure;
 
 /**
@@ -129,14 +137,16 @@ function interpret(x: Exchange): { body: string; httpStatus: number } & Sent | F
 }
 
 /** L'unico elemento della risposta, solo se è esattamente il riscatto richiesto e in uno stato conosciuto. */
-function onlyRedemption(body: string, broadcasterId: string, rewardId: string, redemptionId: string): RemoteRedemption | null {
+function onlyRedemption(body: string, broadcasterId: string, rewardId: string, redemptionId: string): (RemoteRedemption & { raw: Record<string, unknown> }) | null {
   const data = parse(body)?.data;
   if (!Array.isArray(data) || data.length !== 1) return null;
   const r = record(data[0]);
   if (!r || r.id !== redemptionId || r.broadcaster_id !== broadcasterId || record(r.reward)?.id !== rewardId) return null;
   const { status } = r;
-  return status === 'UNFULFILLED' || status === 'FULFILLED' || status === 'CANCELED' ? { broadcasterId, rewardId, redemptionId, status } : null;
+  return status === 'UNFULFILLED' || status === 'FULFILLED' || status === 'CANCELED' ? { broadcasterId, rewardId, redemptionId, status, raw: r } : null;
 }
+
+const bare = ({ broadcasterId, rewardId, redemptionId, status }: RemoteRedemption): RemoteRedemption => ({ broadcasterId, rewardId, redemptionId, status });
 
 /** Id delle ricompense elencate; `null` se l'elenco non è valido, è parziale o riguarda anche un altro canale. */
 function rewardIds(body: string, broadcasterId: string): Set<string> | null {
@@ -184,8 +194,20 @@ export class TwitchRedemptions {
     if (!valid(b, rewardId, redemptionId)) return INVALID_INPUT;
     const r = this.current(interpret(await this.send('GET', this.path(rewardId, redemptionId), undefined, () => true)));
     if ('outcome' in r) return r;
-    const redemption = onlyRedemption(r.body, b, rewardId, redemptionId);
-    return redemption ? { outcome: 'observed', certainty: 'observed', redemption } : this.incoherent(r);
+    const x = onlyRedemption(r.body, b, rewardId, redemptionId);
+    return x ? { outcome: 'observed', certainty: 'observed', redemption: bare(x) } : this.incoherent(r);
+  }
+
+  /** La stessa lettura con spettatore e data, per il recupero manuale (Step 4.6.3): se mancano, la risposta non è utilizzabile. */
+  async inspect(rewardId: string, redemptionId: string): Promise<InspectOutcome> {
+    const b = this.broadcasterId;
+    if (!valid(b, rewardId, redemptionId)) return INVALID_INPUT;
+    const r = this.current(interpret(await this.send('GET', this.path(rewardId, redemptionId), undefined, () => true)));
+    if ('outcome' in r) return r;
+    const x = onlyRedemption(r.body, b, rewardId, redemptionId);
+    const { user_login: login, user_name: name, redeemed_at: redeemedAt } = x?.raw ?? {};
+    if (!x || typeof login !== 'string' || !login || typeof redeemedAt !== 'string') return this.incoherent(r);
+    return { outcome: 'observed', certainty: 'observed', redemption: { ...bare(x), login, displayName: typeof name === 'string' && name ? name.slice(0, 100) : login, redeemedAt } };
   }
 
   /**
@@ -198,9 +220,9 @@ export class TwitchRedemptions {
     if (!valid(b, rewardId, redemptionId) || (status !== 'FULFILLED' && status !== 'CANCELED')) return INVALID_INPUT;
     const r = interpret(await this.send('PATCH', this.path(rewardId, redemptionId), { status }, beforeSend));
     if ('outcome' in r) return r;
-    const redemption = onlyRedemption(r.body, b, rewardId, redemptionId);
-    if (redemption?.status !== status) return this.incoherent(r);
-    return { outcome: 'confirmed', certainty: 'confirmed', redemption, requests: r.requests, sessionChanged: r.sessionChanged };
+    const x = onlyRedemption(r.body, b, rewardId, redemptionId);
+    if (x?.status !== status) return this.incoherent(r);
+    return { outcome: 'confirmed', certainty: 'confirmed', redemption: bare(x), requests: r.requests, sessionChanged: r.sessionChanged };
   }
 
   private path(rewardId: string, redemptionId: string): string {

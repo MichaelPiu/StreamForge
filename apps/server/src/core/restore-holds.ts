@@ -3,7 +3,8 @@ import type { Database } from './db/database.ts';
 
 /**
  * Sospensioni registrate dopo un ripristino (D-93, Step 4.6.2c.3.4b). La tabella è del Core (`restore-safety.ts`): bus e moduli chiedono
- * qui se un elemento è sospeso, senza conoscere altro. L'unica scrittura è `holdRun`; tutte le altre sono della finalizzazione.
+ * qui se un elemento è sospeso, senza conoscere altro. Qui l'unica scrittura è `holdRun`; le altre sono della finalizzazione e del
+ * rilascio amministrativo (`restore-recovery.ts`).
  *
  * - Una sospensione vale finché non è rilasciata; più sospensioni attive dello stesso elemento valgono come una.
  * - La lettura è sincrona, senza scritture né cache: una ricerca sull'indice parziale `restore_holds_active`.

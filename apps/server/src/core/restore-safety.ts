@@ -19,10 +19,11 @@ import type { Logger } from './logger.ts';
  * 1 = revoca di sessioni e dispositivi Bridge, con audit; 2 = protocollo 1, più collegamenti Channel Points spenti e sospesi e riscatti
  * aperti sospesi; 3 = protocollo 2, più esecuzioni e consegne ad Automation pertinenti fermate e sospese; 4 = protocollo 3, più le derivate
  * delle esecuzioni sospese, anche concluse (G12), e il contrassegno di ciò che riparte con limiti (F4): esecuzioni pertinenti in coda, timer a
- * scatto singolo accesi, scatti già in attesa. Chi in futuro aggiungerà protezioni dovrà usare un numero maggiore; le righe già scritte non
+ * scatto singolo accesi, scatti già in attesa; 5 = protocollo 4, più la revoca di tutte le chiavi API esterne e di tutti i webhook
+ * in entrata ripristinati: ciò che era stato revocato dopo il backup tornerebbe valido, quindi si rigenera tutto. Chi in futuro aggiungerà protezioni dovrà usare un numero maggiore; le righe già scritte non
  * si convertono.
  */
-export const RESTORE_PROTOCOL = 4;
+export const RESTORE_PROTOCOL = 5;
 
 export const RESTORE_SAFETY_MIGRATIONS: Migration[] = [
   {
@@ -370,7 +371,8 @@ function durably(db: Database, log: Logger, write: () => void): void {
 /**
  * Applica le protezioni del protocollo corrente in una sola transazione, poi toglie il marker. Va chiamata dopo migrazioni e
  * `keys.open()`, prima di `host.init()`. Se lancia, il server non deve partire: il marker resta e il prossimo avvio ripete tutto.
- * `hold` registra le sospensioni in `restore_holds` e restituisce solo conteggi: quali tabelle guardi lo sa chi la fornisce.
+ * `hold` applica le altre protezioni (sospensioni in `restore_holds`, revoca di chiavi API e webhook) e restituisce solo conteggi, mai
+ * identità né segreti: quali tabelle guardi lo sa chi la fornisce.
  */
 export function finalizeRestore(
   db: Database,
@@ -406,7 +408,7 @@ export function finalizeRestore(
       }),
     );
     if (!isFinalized(db, m)) throw new RestoreSafetyError('not_confirmed', 'La finalizzazione del ripristino non risulta registrata');
-    log.warn({ restoreId: m.restoreId, protocol: RESTORE_PROTOCOL, ...held }, 'Ripristino finalizzato: sessioni e dispositivi Bridge revocati, collegamenti, riscatti, esecuzioni e consegne Channel Points sospesi');
+    log.warn({ restoreId: m.restoreId, protocol: RESTORE_PROTOCOL, ...held }, 'Ripristino finalizzato: sessioni, dispositivi Bridge, chiavi API esterne e webhook in entrata revocati, collegamenti, riscatti, esecuzioni e consegne Channel Points sospesi');
   }
   // Il marker si toglie per ultimo: finché resta un temporaneo o una cartella non è sincronizzata, o se ci si ferma a metà, il prossimo avvio
   // riprende da qui.

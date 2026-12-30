@@ -16,7 +16,8 @@ import type { AppModule } from '../../core/modules.ts';
 import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { ulid } from '../../core/ids.ts';
-import { holdRun, isHeld } from '../../core/restore-holds.ts';
+import { deliveryRef, holdRun, isHeld } from '../../core/restore-holds.ts';
+import { holdsOf } from '../../core/restore-recovery.ts';
 import { AUTOMATION_MIGRATIONS, AutomationStore } from './store.ts';
 import { LEDGER_QUERY_SCHEMA, ledgerHistory, type LedgerQuery } from './ledger.ts';
 import { AUTOMATION_SUBSCRIBER, AutomationEngine, MAX_CHAT_CHAIN, RunReplayError } from './engine.ts';
@@ -61,6 +62,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
     tasks: ctx.scheduler,
     runHeld: (id) => isHeld(ctx.db, 'run', id),
     holdRun: (h, durable) => holdRun(ctx.db, h, durable),
+    releasedRestores: (id) => holdsOf(ctx.db, 'run', id).filter((h) => h.releasedAt !== null).map((h) => h.restoreId),
+    deliveryRestores: (id) => holdsOf(ctx.db, 'delivery', deliveryRef(id, AUTOMATION_SUBSCRIBER)).map((h) => h.restoreId),
     onRun: (run) => ctx.adminHub.broadcast({ type: 'action_run', run: { ...run, args: undefined, log: undefined, trace: undefined } }),
     // Protezione dai cicli (SR-02): blocchi e sospensioni nell'audit log, sospensioni anche in dashboard.
     audit: (e) => ctx.audit.record({ actorType: 'system', action: e.action, target: e.target, details: e.details }),

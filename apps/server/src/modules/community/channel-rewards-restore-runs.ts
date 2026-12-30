@@ -7,7 +7,7 @@ import { automationSnapshot, reach, SCAN_MAX_NODES, type AutomationSnapshot, typ
 import { readActor } from './channel-rewards-exclusivity.ts';
 
 /**
- * Sospensione di esecuzioni e consegne dopo un ripristino (D-93, protocollo 4, Step 4.6.2c.3.3b e .3.4e, F1–F6, G12).
+ * Sospensione di esecuzioni e consegne dopo un ripristino (D-93, dal protocollo 4, Step 4.6.2c.3.3b e .3.4e, F1–F6, G12).
  *
  * Il backup riporta lavoro che nel frattempo può essere già stato svolto. Motore e bus riprendono all'avvio solo ciò che trovano in coda
  * o in corso: qui, prima che partano, ciò che è pertinente diventa `interrupted` o `dead` e si registra in `restore_holds`.
