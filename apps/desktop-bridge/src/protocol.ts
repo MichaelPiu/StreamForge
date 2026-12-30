@@ -1,7 +1,7 @@
 // Protocollo del Desktop Bridge (autonomo, zero dipendenze esterne).
 // Allineato a packages/shared/src/bridge.ts (protocollo versione 1).
 
-export const BRIDGE_VERSION = '0.4.0-dev';
+export const BRIDGE_VERSION = '0.4.0';
 export const BRIDGE_PROTOCOL_VERSION = 1;
 
 export type BridgePlatform = 'darwin' | 'win32' | 'linux';

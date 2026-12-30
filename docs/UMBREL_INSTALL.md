@@ -1,5 +1,7 @@
 # Installare StreamForge 0.3.0 su Umbrel
 
+> **Candidata 0.4.0 (non pubblicata):** per provarla usa [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md), passo C.
+
 > **Modo più semplice: dallo store.** Umbrel → App Store → **⋯** → **Community App Stores** → `https://github.com/MichaelPiu/umbrel-store-michaelpiu` → **StreamForge** → Install. Nessun SSH. Dettagli: [UMBREL_STORE_RELEASE_REPORT.md](UMBREL_STORE_RELEASE_REPORT.md). I metodi qui sotto restano come alternativa manuale.
 
 > **Per il Mac Pro 6,1 usa la guida operativa [INSTALL_MACPRO.md](INSTALL_MACPRO.md):** solo immagine amd64 per digest, prerequisiti, verifiche, aggiornamento, rollback e disinstallazione in un unico percorso. Questo documento resta il riferimento generale per qualsiasi server Umbrel.

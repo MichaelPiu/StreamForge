@@ -1,5 +1,7 @@
 # StreamForge: roadmap tecnica di "Master Expansion & Complete Platform"
 
+> **Documento storico della 0.3.0**, pubblicata il 2026-12-04. Per la 0.4.0 e la 0.4.1: [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md) e D-95.
+>
 > **Stato al 2026-12-01:**
 > - fase 0 completata;
 > - **M1 approvata** dal proprietario il 2026-12-01 ([M1_REPORT.md](M1_REPORT.md), con lo scostamento RAM di +1 MB accettato e documentato);

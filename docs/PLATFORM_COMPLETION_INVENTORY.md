@@ -276,18 +276,20 @@ Stato del codice locale, non pubblicato. «Verificato» significa test automatic
 | Fase 4: punti, permanenza, moltiplicatori, storico, inventario | completato e verificato |
 | Fase 4: Channel Points → inventario e azioni, registro, recupero dopo un ripristino | completato e verificato con Twitch simulato; da provare con un account reale |
 | Fase 4: widget classifica, saldo, ultimo riscatto | implementato; resa nel browser da verificare in CI e in OBS |
-| Fase 5: MIDI (scelta dei dispositivi, mapping, profili, LED, ricollegamento) | **mancante**; esiste solo l'inoltro grezzo della 0.3.0 |
+| Fase 5: MIDI (scelta dei dispositivi, mapping, profili, LED, ricollegamento) | **rinviato alla 0.4.1**; resta l'inoltro grezzo della 0.3.0 |
 | Fase 6: consenso esplicito per Web Speech | implementato |
-| Fase 6: comandi vocali, parola di attivazione, push-to-talk, lingua, motore locale | **mancante** |
-| Fase 7: StreamElements, Streamlabs, bot Discord | **mancante** (Discord ha solo il webhook in uscita) |
+| Fase 6: comandi vocali, parola di attivazione, push-to-talk, lingua, motore locale | **rinviato alla 0.4.1** |
+| Fase 7: StreamElements, Streamlabs, bot Discord | **rinviato alla 0.4.1** (Discord ha solo il webhook in uscita) |
 | Fase 7: Kick in ingresso | bloccato: richiede un URL pubblico |
-| Fase 7: scope dell'API esterna per il Loyalty (L-6) | **mancante** |
-| Fase 8: pagine Stream Deck, MIDI e Voce; sezioni delle integrazioni mancanti; nome «Plugin e API» | **mancante**; dipende in gran parte dalle fasi 5–7 |
+| Fase 7: scope dell'API esterna per il Loyalty (L-6) | **rinviato alla 0.4.1** |
+| Fase 8: pagine Stream Deck, MIDI e Voce; sezioni delle integrazioni mancanti; nome «Plugin e API» | **rinviato alla 0.4.1** |
 | Profili Stream Deck, Marketplace, eventi Discord in entrata | rinviati dal proprietario (Step 3.4, D-3, D-6) |
 
-Per le voci «mancante» non esiste una decisione di rinvio alla 0.4.1: la scelta spetta al proprietario.
+**D-95 (2026-12-30):** il proprietario ha rinviato queste voci alla 0.4.1 e bloccato le funzioni della 0.4.0. Kick in entrata resta subordinato a un URL pubblico.
 
 ### Validazione finale prevista
+
+Procedura operativa: [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md). Il punto 2 è superato in locale con la 0.3.0 vera (processi, non immagini Docker).
 
 1. CI privata: suite completa, prove nel browser, immagini Docker AMD64 e ARM64 con la suite sull'architettura reale.
 2. Aggiornamento da una copia **sintetica** di un'installazione 0.3.0 e rollback tramite `pre-migration` e `.sfbak` ([ROLLBACK.md](ROLLBACK.md)).

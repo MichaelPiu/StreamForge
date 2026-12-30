@@ -2,7 +2,7 @@
 
 Piattaforma self-hosted per streamer (automazioni, alert, overlay e integrazioni), installabile su Umbrel OS.
 
-**Versione 0.3.0.**
+**Ultima versione pubblicata: 0.3.0.** La 0.4.0 è una candidata non pubblicata: [note di rilascio](docs/RELEASE_NOTES_0.4.0.md), [piano](docs/RELEASE_PLAN_0.4.0.md).
 - **Automazioni:** azioni con sub-action, trigger, code, variabili, comandi di chat, timer e pianificazioni.
 - **Overlay Studio:** editor visuale con 37 template originali, import ed export `.sf-overlay` (anche widget StreamElements, con revisione di sicurezza).
 - **Interactive GIF & Sound:** GIPHY e Tenor, suoni, Channel Points, richieste dalla chat.
@@ -98,6 +98,7 @@ docs/            architettura, decisioni, sicurezza, roadmap, report degli sprin
 | Documento | Contenuto |
 |---|---|
 | [docs/RELEASE_MILESTONE_REPORT.md](docs/RELEASE_MILESTONE_REPORT.md) | **Rilascio 0.2.0**: cosa c'è, cosa manca, test, digest, stato di GitHub, GHCR e store |
+| [docs/RELEASE_NOTES_0.4.0.md](docs/RELEASE_NOTES_0.4.0.md) · [docs/RELEASE_PLAN_0.4.0.md](docs/RELEASE_PLAN_0.4.0.md) · [docs/REAL_TESTS_PLAN_0.4.0.md](docs/REAL_TESTS_PLAN_0.4.0.md) | **Candidata 0.4.0**: note, piano di CI e pubblicazione, installazione di prova e collaudo reale |
 | [docs/STREAMERBOT_FEATURE_PARITY.md](docs/STREAMERBOT_FEATURE_PARITY.md) | Parità con Streamer.bot, riga per riga |
 | [docs/OVERLAY_STUDIO.md](docs/OVERLAY_STUDIO.md) · [docs/OVERLAY_LIBRARY.md](docs/OVERLAY_LIBRARY.md) | Overlay Studio, template, libreria |
 | [docs/OVERLAY_IMPORT_EXPORT.md](docs/OVERLAY_IMPORT_EXPORT.md) · [docs/OVERLAY_FORMAT_SPEC.md](docs/OVERLAY_FORMAT_SPEC.md) · [docs/OVERLAY_SECURITY.md](docs/OVERLAY_SECURITY.md) | Import/export, formato `.sf-overlay`, sicurezza |

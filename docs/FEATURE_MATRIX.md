@@ -40,7 +40,7 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Import/export | ✅ (stringa compressa) | ❌ | ✅ JSON versionato | 3 | |
 | Tasti/hotkey/avvio programmi sul PC | ✅ | ❌ | ✅ via Desktop Bridge locale (0.4.0: app da allowlist, audio, finestre, media, eventi OS) + Bridge browser | 6 | Il server non è il PC di gioco; vedi `DESKTOP_BRIDGE.md` (prove OS reali da fare) |
 | Stream Deck | ✅ plugin | ❌ | ✅ plugin Elgato dedicato (0.4.0: stato, scena OBS, stream/registrazione/replay, mute, esecuzione azioni; aggiornamento live) + API HTTP/WS per Companion e altri client | 6 | macOS e Windows; profili non inclusi; vedi `STREAMDECK.md` (prova nell'app reale da fare) |
-| MIDI, controller, voice control | ✅ | ❌ | ❌ v1 (eventuale plugin + Bridge) | — | Richiede hardware sul PC |
+| MIDI, controller, voice control | ✅ | ❌ | 🟡 inoltro grezzo dal Bridge nel browser; mapping MIDI e comandi vocali rinviati alla 0.4.1 | — | Richiede hardware sul PC |
 | Gruppi/cartelle, abilita/disabilita in blocco | ✅ | — | ✅ | 3 | |
 | Credits di fine live | ✅ | ❌ | 🟡 widget overlay "credits" | 5 | |
 
@@ -92,7 +92,7 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Filtri spam (link, caps, simboli, parole) | 🟡 | ✅ | ✅ | 5 | |
 | Blacklist/whitelist | ✅ | ✅ | ✅ | 5 | |
 | Timer messaggi | ✅ | ✅ | ✅ | 3 | |
-| Sistema punti/loyalty, giochi chat | ✅ (via script) | ✅ | ✅ modulo Community; inventario e Channel Points nella 0.4.0 (in sviluppo) | 6 | |
+| Sistema punti/loyalty, giochi chat | ✅ (via script) | ✅ | ✅ modulo Community; inventario e Channel Points nella 0.4.0 | 6 | |
 | Quote, contatori, giveaway | ✅ | ✅ | 🟡 template di automazione | 6 | |
 
 ## 5. Integrazioni
@@ -104,8 +104,8 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Kick (API pubblica) | ✅ | 🟡 | 🟡 | 2 | Media-bassa: eventi **solo webhook HTTPS pubblici**. |
 | OBS (obs-websocket v5) | ✅ | 🟡 (SE.Live) | ✅ | 2 | Alta. |
 | Meld Studio | ✅ | ❌ | 🟡 via Desktop Bridge | 2b | Server solo su 127.0.0.1, nessuna auth. |
-| StreamElements (tip, activity) | ✅ | — | ❌ non implementato | 2 | Alta. Richiede JWT dell'utente. |
-| Streamlabs (donazioni) | ✅ | — | ❌ non implementato | 2 | Alta col socket token; OAuth app da verificare. |
+| StreamElements (tip, activity) | ✅ | — | ❌ rinviato alla 0.4.1 | 2 | Alta. Richiede JWT dell'utente. |
+| Streamlabs (donazioni) | ✅ | — | ❌ rinviato alla 0.4.1 | 2 | Alta col socket token; OAuth app da verificare. |
 | Ko-fi, Patreon, Throne, Fourthwall... | ✅ molte | 🟡 | 🔌 webhook generico + plugin | 6 | Ko-fi/altri inviano webhook → serve tunnel |
 | Discord (webhook) | ✅ | ✅ | ✅ azione "Discord webhook" | 3 | In uscita, nessun vincolo |
 | Spotify, VTube Studio, Voicemod, Philips Hue | ✅ | ❌ | 🔌 plugin | 6 | VTube/Voicemod sono locali al PC → Bridge |

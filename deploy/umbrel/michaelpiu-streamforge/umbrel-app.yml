@@ -6,7 +6,7 @@ storage:
   dataRoot: data
 category: media
 name: StreamForge
-version: "0.3.0"
+version: "0.4.0"
 tagline: Self-hosted streaming automation, alerts and overlays
 # Community App Store: l'icona è un URL (lo store ufficiale la ospita altrove).
 icon: https://raw.githubusercontent.com/MichaelPiu/StreamForge/main/assets/icon.svg
@@ -22,7 +22,12 @@ description: >-
 
 
   - Automation engine: triggers, actions with sub-actions, queues, variables,
-    conditions, chat commands, timers and schedules, history and import/export.
+    conditions, chat commands, timers and schedules, history, import/export and
+    JavaScript steps that run in an isolated sandbox.
+
+
+  - Community: points, levels, badges, quests, shop, virtual inventory and
+    Twitch Channel Points rewards that deliver items or run actions.
 
   - Overlay Studio: visual editor, 37 original templates, advanced animations,
     custom HTML/CSS/JS in a sandbox, .sf-overlay import/export with a security
@@ -33,7 +38,8 @@ description: >-
     mode with moderation, queue modes.
 
   - Twitch (EventSub, chat, Helix) and OBS WebSocket 5 integrations; external
-    API keys and incoming webhooks for Stream Deck and scripts.
+    API keys and incoming webhooks for Stream Deck and scripts; optional Desktop
+    Bridge that connects your PC to this server.
 
   - Encrypted secrets with a recovery key, encrypted backups, persistent event
     bus with missed-event recovery.
@@ -44,14 +50,16 @@ description: >-
   and webhook routes are also excluded and protected by API keys and webhook
   tokens (stored as hashes, revocable).
 releaseNotes: >-
-  Modular core (turn modules on or off), visual automation editor with test
-  runs and a debugger, versions and templates, chat moderation, Community and
-  Soundboard modules, Creator Tools and new Overlay Studio features. Includes
-  the 0.2.1 security fix and new protections: automations can no longer
-  trigger themselves in a loop, and messages sent by StreamForge no longer
-  start chat triggers unless you turn that on. Downloading a backup now asks
-  for your password. The database is migrated automatically and a copy is
-  saved in data/backups first. Download an encrypted backup before updating.
+  JavaScript steps in automations (isolated sandbox), virtual inventory with
+  shop and chat commands, Channel Points rewards that deliver items or run
+  actions, watch-time points and multipliers, three new overlay widgets, a
+  Desktop Bridge for your PC and the API used by the Stream Deck plugin. New
+  modules and rewards stay off until you turn them on. IMPORTANT: restoring a
+  backup now revokes API keys, incoming webhooks and paired devices; create
+  them again afterwards. Updating does not revoke anything. The database is
+  migrated automatically and a copy is saved in data/backups first. Before
+  updating, download an encrypted backup and check that you have your recovery
+  key: going back to 0.3.0 needs the data from before the update.
 developer: MichaelPiu
 website: https://github.com/MichaelPiu/StreamForge
 dependencies: []

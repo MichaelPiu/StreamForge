@@ -1,9 +1,11 @@
-// Aggiornamento 0.2.0 → commit corrente e rollback con processi locali (stessa macchina, build native):
-// la versione di partenza scrive i dati, la candidata migra il database, la 0.2.0 si rifiuta di partire
-// sul database migrato, la copia pre-migration la riporta ai dati di prima. Le verifiche sono quelle
-// di upgrade-check.mjs (usato anche dentro umbrelOS da umbrel-update.yml).
+// Aggiornamento da una versione pubblicata al commit corrente e rollback con processi locali (stessa
+// macchina, build native): la versione di partenza scrive i dati, la candidata migra il database, la
+// versione di partenza si rifiuta di partire sul database migrato, la copia pre-migration la riporta ai
+// dati di prima. Le verifiche sono quelle di upgrade-check.mjs (partenza 0.2.0) o di
+// upgrade-check-0.3.0.mjs (partenza 0.3.0), usati anche dentro umbrelOS da umbrel-update.yml.
 //
 //   SF_BASE_SERVER_DIR=/percorso/v0.2.0/apps/server node scripts/upgrade-local.mjs
+//   SF_OLD_VERSION=0.3.0 SF_BASE_SERVER_DIR=/percorso/v0.3.0/apps/server node scripts/upgrade-local.mjs
 
 import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
@@ -18,7 +20,8 @@ if (!oldDir) {
   process.exit(2);
 }
 const newDir = fileURLToPath(new URL('../apps/server/', import.meta.url));
-const check = fileURLToPath(new URL('./upgrade-check.mjs', import.meta.url));
+const OLD = process.env.SF_OLD_VERSION ?? '0.2.0';
+const check = fileURLToPath(new URL(OLD === '0.3.0' ? './upgrade-check-0.3.0.mjs' : './upgrade-check.mjs', import.meta.url));
 const PORT = Number(process.env.SF_UPGRADE_PORT ?? 39982);
 const PASSWORD = 'aggiornamento-password-123';
 const data = mkdtempSync(join(tmpdir(), 'sf-upgrade-'));
@@ -50,8 +53,8 @@ function phase(name) {
 }
 
 try {
-  console.log('— 0.2.0: dati di partenza');
-  let p = start(oldDir, '0.2.0');
+  console.log(`— ${OLD}: dati di partenza`);
+  let p = start(oldDir, OLD);
   await phase('seed');
   await stop(p);
 
@@ -68,7 +71,7 @@ try {
   await phase('restarted');
   await stop(p);
 
-  console.log('— rollback, passo 1: la 0.2.0 sul database migrato');
+  console.log(`— rollback, passo 1: la ${OLD} sul database migrato`);
   // Il file principale deve restare identico; aprire il database in WAL può creare un -wal vuoto (nessun dato).
   const hash = () => {
     const wal = join(data, 'streamforge.db-wal');
@@ -76,21 +79,21 @@ try {
     return `${createHash('sha256').update(readFileSync(join(data, 'streamforge.db'))).digest('hex')} wal:${walBytes}B`;
   };
   const before = hash();
-  p = start(oldDir, '0.2.0 su database migrato');
+  p = start(oldDir, `${OLD} su database migrato`);
   const code = await Promise.race([p.exited, new Promise((r) => setTimeout(() => r('ancora in esecuzione'), 15_000))]);
   if (code === 0 || code === 'ancora in esecuzione' || !/versione più recente/.test(p.out)) {
     if (code === 'ancora in esecuzione') await stop(p).catch(() => {});
-    throw new Error(`la 0.2.0 non si è rifiutata di partire sul database migrato (${code})\n${p.out.slice(-1500)}`);
+    throw new Error(`la ${OLD} non si è rifiutata di partire sul database migrato (${code})\n${p.out.slice(-1500)}`);
   }
-  if (hash() !== before) throw new Error(`la 0.2.0 ha modificato il database migrato: ${before} → ${hash()}`);
-  console.log(`✓ la 0.2.0 si rifiuta di partire sul database migrato (uscita ${code}); file del database identico (sha256), nessun dato nel WAL`);
+  if (hash() !== before) throw new Error(`la ${OLD} ha modificato il database migrato: ${before} → ${hash()}`);
+  console.log(`✓ la ${OLD} si rifiuta di partire sul database migrato (uscita ${code}); file del database identico (sha256), nessun dato nel WAL`);
 
   console.log('— rollback, passo 2: copia pre-migration (ROLLBACK.md, punto B)');
   const aside = join(data, 'backups', `rollback-${Date.now()}`);
   mkdirSync(aside);
   for (const f of ['streamforge.db', 'streamforge.db-wal', 'streamforge.db-shm']) if (existsSync(join(data, f))) renameSync(join(data, f), join(aside, f));
   copyFileSync(join(data, 'backups', pre.at(-1)), join(data, 'streamforge.db'));
-  p = start(oldDir, '0.2.0 dopo il rollback');
+  p = start(oldDir, `${OLD} dopo il rollback`);
   await phase('rolled-back');
   console.log('— R2: ripristino del .sfbak fatto prima dell’aggiornamento (riavvio nello stesso processo)');
   await phase('sfbak-restore');
@@ -100,7 +103,7 @@ try {
   const aside2 = join(data, 'backups', `no-copy-${Date.now()}`);
   mkdirSync(aside2);
   for (const f of ['streamforge.db', 'streamforge.db-wal', 'streamforge.db-shm']) if (existsSync(join(data, f))) renameSync(join(data, f), join(aside2, f));
-  p = start(oldDir, '0.2.0 su database vuoto');
+  p = start(oldDir, `${OLD} su database vuoto`);
   await phase('no-copy');
   await stop(p);
 

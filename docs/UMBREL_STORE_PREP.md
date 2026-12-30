@@ -2,6 +2,8 @@
 
 > **Stato: PUBBLICATO** il 2026-11-29 nello store `umbrel-store-michaelpiu` (commit `fed39fe`), su autorizzazione del responsabile. Dettagli e risultati: [UMBREL_STORE_RELEASE_REPORT.md](UMBREL_STORE_RELEASE_REPORT.md).
 
+> **0.4.0:** pacchetto preparato in `deploy/umbrel/michaelpiu-streamforge/` (versione e note di rilascio); l'immagine resta la 0.3.0 fino alla pubblicazione. Lo store non è stato modificato. Passi: [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md), D.
+
 ## Fonti dei requisiti
 
 Linee guida attuali del repository ufficiale [getumbrel/umbrel-apps](https://github.com/getumbrel/umbrel-apps), lette il 2026-11-28:

@@ -6,6 +6,10 @@
 .data
 data
 docs
+# Materiale locale o privato: non deve entrare nemmeno nel contesto di build
+.private
+.claude
+logs
 **/*.log
 **/.DS_Store
 # Mai nell'immagine: segreti, chiavi, database e backup locali

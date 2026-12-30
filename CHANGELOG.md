@@ -4,6 +4,56 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
+## [0.4.0] — Platform Completion (non ancora pubblicata)
+
+Funzioni bloccate dal 2026-12-30 (D-95). Le verifiche automatiche usano servizi simulati: ciò che resta da provare con account e dispositivi reali è in [REAL_TESTS_PLAN_0.4.0.md](docs/REAL_TESTS_PLAN_0.4.0.md).
+
+### Comportamenti cambiati
+- **Ripristino di un backup:** revoca sessioni, dispositivi Bridge, **tutte** le chiavi API e **tutti** i webhook in entrata, spegne i collegamenti Channel Points e sospende il lavoro legato ai riscatti. Chiavi e webhook vanno rigenerati. Il semplice **aggiornamento** non revoca nulla.
+- **Riesecuzione di una simulazione:** resta una simulazione; il passaggio agli effetti reali va chiesto in modo esplicito.
+- **Stato dei riscatti Twitch dalle automazioni:** si modifica solo il riscatto che ha avviato l'esecuzione, se la sua origine è verificata.
+- **Sub-action dei punti:** un nuovo tentativo non accredita e non addebita una seconda volta.
+- **Riconoscimento vocale nel browser:** parte solo dopo un consenso esplicito, perché alcuni browser inviano l'audio ai propri server.
+
+### Automazioni
+- **Script JavaScript** («Esegui script»): QuickJS in un processo separato, senza file, rete, processi né segreti, con limiti di tempo e memoria ([SCRIPTING.md](docs/SCRIPTING.md)).
+- Limite alle esecuzioni parallele; scelte casuali e decisioni conservate tra un tentativo e l'altro; annullamento durevole.
+- Provenienza dell'esecuzione verificata e propagata anche ad azioni chiamate, comandi e timer.
+
+### Community
+- **Inventario virtuale:** catalogo, lotti con scadenza, assegnazione, consumo, trasferimento e cronologia; premi dello Shop che consegnano oggetti; comandi `!buy`, `!inv`, `!use`, installati disattivati ([INVENTORY_GUIDE.md](docs/INVENTORY_GUIDE.md)).
+- **Channel Points:** una ricompensa Twitch consegna un oggetto o avvia un'azione, con una sola consegna locale per riscatto, registro, controllo dei conflitti e riconciliazione con Twitch. I collegamenti nascono spenti ([CHANNEL_POINTS_INTEGRATION.md](docs/CHANNEL_POINTS_INTEGRATION.md)).
+- Punti per il tempo di permanenza, moltiplicatori configurabili, cronologia delle transazioni con filtri e pagine.
+
+### Recupero dopo un ripristino
+- Pagina **Recupero**: ripristini registrati, elementi sospesi, rilascio individuale con motivo, recupero dei riscatti assenti dal backup con conferma del rischio di doppia consegna.
+- La finalizzazione di un ripristino è durevole: se non riesce, il server non parte ([ROLLBACK.md](docs/ROLLBACK.md), F5).
+
+### Desktop Bridge e Stream Deck
+- **Desktop Bridge:** programma per il PC che si collega in uscita al server; abbinamento monouso, permessi per dispositivo, allowlist locale delle applicazioni, revoca immediata, audit ([DESKTOP_BRIDGE.md](docs/DESKTOP_BRIDGE.md)).
+- **Plugin Stream Deck** e API esterna con permessi per stato, scene e controlli OBS. Il plugin non è nel Marketplace ([STREAMDECK.md](docs/STREAMDECK.md)).
+
+### Overlay
+- Tre widget: ultimi riscatti, saldo punti, oggetti ricevuti.
+
+### Twitch e affidabilità
+- Sessioni OAuth separate: un risultato arrivato tardi non modifica il collegamento corrente; credenziali e stato si salvano insieme.
+- Transazioni SQLite più robuste dopo un errore.
+
+### Distribuzione
+- Sette migrazioni, con copia automatica del database prima di applicarle. Lockfile invariato rispetto all'ultimo commit di sviluppo.
+- Prova di aggiornamento e rollback con partenza dalla 0.3.0 (`scripts/upgrade-check-0.3.0.mjs`), usata in locale e da `umbrel-update.yml`.
+- `deploy/docker-compose.yml` indicava ancora la 0.2.0: ora la 0.3.0, ultima pubblicata.
+- Il contesto di build Docker esclude anche `.private`, `.claude` e `logs`.
+
+### Rinviato alla 0.4.1 (D-95)
+MIDI completo, comandi vocali, motore vocale locale, StreamElements, Streamlabs, bot Discord, API esterna per il Loyalty, altre pagine dedicate. Kick in entrata richiede un URL pubblico.
+
+### Limiti noti
+- Un'automazione con uno script si esporta con l'indicazione «richiede 0.3.0» invece di 0.4.0. La 0.3.0 rifiuta comunque l'intero file senza scrivere nulla.
+- Il trigger «file modificato» è elencato ma nessun componente lo produce.
+- Nessuna garanzia di consegna unica attraverso un ripristino che cancella la storia successiva, né di rimborso automatico dei Channel Points.
+
 ## [0.3.0] — Platform Expansion (2026-12-04)
 
 Milestone Platform Expansion (M1–M5) più le correzioni dell'audit di rilascio del 2026-12-03. Include tutte le correzioni della [0.2.1](#021--aggiornamento-di-sicurezza).

@@ -1025,9 +1025,17 @@ Precisa la «ripubblicazione con l'origine salvata» di D-70.
 - I riscatti assenti dal backup non si recuperano da soli: scelta individuale, verifica remota aggiornata e conferma esplicita che la consegna può essere duplicata (A7).
 - Il protocollo di finalizzazione è il 5; le finalizzazioni concluse con un protocollo precedente non si convertono.
 - **Limiti accettati:** F4 non è una protezione causale universale; un evento esterno autentico non collegabile è un fatto nuovo; le pianificazioni periodiche producono scatti nuovi; un timer a scatto singolo può ripetere effetti ordinari, non quelli vietati; `SIGKILL` non equivale a una mancanza di corrente; il ritorno a una versione precedente richiede la sua immagine e il backup precedente alle migrazioni. Nessuna promessa di una sola consegna attraverso un ripristino che cancella la storia successiva.
-- **Realizzato (4.6.2c.3.1–4.6.3).** Non realizzato: interfaccia nella Dashboard.
+- **Realizzato (4.6.2c.3.1–4.6.3);** interfaccia nella Dashboard, pagina Recupero, con il commit 89.
 
 ### D-94 — Sessioni OAuth separate
 - Ogni operazione su Twitch appartiene alla sessione OAuth in cui è nata: dopo una disconnessione, un nuovo collegamento o un cambio di account il suo risultato non modifica la sessione corrente. Lo stesso vale per i token arrivati tardi.
 - L'account si verifica sul token usato, non su quanto salvato in precedenza. Il rinnovo è uno solo per volta e credenziali e stato si salvano in un'unica transazione.
 - **Realizzato (4.6.2c.1c).** Dettagli in [CHANNEL_POINTS_INTEGRATION.md](CHANNEL_POINTS_INTEGRATION.md#collegamento-twitch-sessioni-rinnovi-e-disconnessione-in-sviluppo-per-la-040).
+
+## Rilascio 0.4.0
+
+### D-95 — Perimetro definitivo e blocco delle funzioni (2026-12-30)
+- La 0.4.0 comprende ciò che è nel commit 89 (`fd87e82`). Da qui si correggono solo problemi che bloccano il rilascio.
+- **Rinviati alla 0.4.1:** MIDI completo, comandi vocali, motore vocale locale, StreamElements, Streamlabs, bot Discord, API esterna per il Loyalty (L-6), altre pagine dedicate.
+- **Kick in entrata** resta subordinato alla disponibilità di un URL pubblico.
+- Push, tag, immagine GHCR e Community App Store richiedono ciascuno un'autorizzazione distinta: [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md).

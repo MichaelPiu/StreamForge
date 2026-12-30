@@ -1,5 +1,7 @@
 # Guida operativa: StreamForge 0.2.0 sul Mac Pro 6,1 (umbrelOS, amd64)
 
+> **Guida scritta per la 0.2.0.** L'ultima versione pubblicata è la 0.3.0 ([UMBREL_INSTALL.md](UMBREL_INSTALL.md)); per la candidata 0.4.0 vedi [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md), passo C.
+
 > **Stato: NON VERIFICATO sul Mac Pro.**
 > - **Già verificati su runner Linux amd64 e arm64 nativi:** l'immagine e i controlli della sezione 4 ([RELEASE_MILESTONE_REPORT.md](RELEASE_MILESTONE_REPORT.md)).
 > - **Verificati in umbrelOS 2.0.2 containerizzato (non su hardware reale):** installazione dal Community App Store, aggiornamento 0.1.0 → 0.2.0 con `umbreld client apps.update.mutate` e rollback con la copia pre-migration (sezioni 6–7), riavvii, persistenza.

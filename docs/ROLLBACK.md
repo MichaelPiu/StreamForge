@@ -4,7 +4,7 @@
 >
 > **Rollback 0.2.0 → 0.1.0 verificato in umbrelOS 2.0.2 containerizzato** (amd64 e arm64, workflow `umbrel-update.yml`): installazione della 0.1.0 dallo store, aggiornamento con `umbreld`, ritorno al pacchetto 0.1.0 con `apps.update.mutate` (umbreld lo accetta anche se la versione è più bassa), la 0.1.0 si ferma sul database migrato come previsto, ripristino della copia pre-migration (punto B, strada manuale), dati di prima dell'aggiornamento presenti. Comandi pronti per il Mac Pro: [INSTALL_MACPRO.md](INSTALL_MACPRO.md), sezione 7. Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
 
-> **0.3.0 → 0.2.0 (R2, D-60):** procedura completa nella sezione [E](#e-rollback-dalla-030-alla-020). Ogni caso dichiarato lì ha un test che lo prova; i casi senza prova sono elencati come tali. La 0.3.0 **non è pubblicata**: la sezione vale per le prove e per quando la pubblicazione sarà approvata.
+> **0.3.0 → 0.2.0 (R2, D-60):** procedura completa nella sezione [E](#e-rollback-dalla-030-alla-020). Ogni caso dichiarato lì ha un test che lo prova; i casi senza prova sono elencati come tali. La 0.3.0 è pubblicata dal 2026-12-04.
 
 ## Regole che rendono possibile il rollback
 
@@ -197,9 +197,14 @@ Come in E1: scarica un `.sfbak`, verifica di avere la recovery key e copia `keys
 | Aggiornamento: punti, registro, premi, riscatti, profili, overlay e account identici; copia pre-migration presente | 0.3.0 vera |
 | La 0.3.0 si ferma su un database 0.4.0 e non lo modifica | 0.3.0 vera |
 | La 0.3.0 riparte dalla copia pre-migration con i dati di prima | 0.3.0 vera |
-| Ritorno alla 0.3.0 con il `.sfbak` precedente | **no** |
-| Master key ruotata dopo l'aggiornamento (E3) | **no**, per questa coppia di versioni |
+| Ritorno alla 0.3.0 con il `.sfbak` precedente, dopo la copia pre-migration o su un database nuovo con la stessa `keys/` | 0.3.0 vera |
+| Master key ruotata dopo l'aggiornamento (E3): con la copia pre-migration i segreti risultano bloccati; il `.sfbak` di F1 con la recovery key di allora li riporta a «pronto» | 0.3.0 vera |
+| Un `.sfbak` della 0.4.0 e un'automazione con script sono rifiutati dalla 0.3.0, senza scrivere nulla | 0.3.0 vera |
+| `.sfbak` della 0.3.0 ripristinato sulla 0.4.0: dati identici, chiavi API e webhook revocati | 0.3.0 vera |
+| Aggiornamento diretto 0.2.0 → 0.4.0 e ritorno alla 0.2.0 (sezione E) | 0.2.0 vera |
 | Immagini Docker, UmbrelOS, Mac Pro | **no** |
+
+Prove ripetibili: `SF_OLD_VERSION=0.3.0 SF_BASE_SERVER_DIR=<build del tag v0.3.0>/apps/server node scripts/upgrade-local.mjs`, anche con `SF_ROTATE=1`.
 
 ### F3. Cosa si perde
 Tutto ciò che è stato fatto dopo l'aggiornamento, compresi catalogo, inventari, cronologia e acquisti di oggetti. Anche i punti tornano quelli della copia: chi ha comprato oggetti riavrà i punti spesi e non avrà gli oggetti.

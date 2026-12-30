@@ -14,6 +14,8 @@ services:
 
   web:
     # Immagine pubblica multi-arch (linux/amd64, linux/arm64), fissata con tag + digest dell'indice.
+    # La 0.4.0 non è pubblicata: qui resta la 0.3.0 finché il commit di rilascio non mette il digest nuovo
+    # (docs/RELEASE_PLAN_0.4.0.md). Per le prove la riga viene sostituita con l'immagine candidata.
     image: ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
     user: "1000:1000"
     init: true

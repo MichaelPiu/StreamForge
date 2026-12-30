@@ -7,7 +7,7 @@ name: Prova di aggiornamento e rollback su umbrelOS
 #   2. copia il pacchetto candidato (deploy/umbrel di questo commit) nella copia locale dello store
 #      dentro umbrelOS e lancia l'aggiornamento di umbreld, come farebbe l'utente da Umbrel;
 #   3. verifica dati, migrazione con copia automatica, routing, login, overlay, API esterne;
-#      automazioni (scripts/upgrade-check.mjs): migrazioni applicate, integrità, azioni/trigger/code/
+#      automazioni (scripts/upgrade-check-0.3.0.mjs dalla 0.3.0, upgrade-check.mjs dalla 0.2.0): migrazioni applicate, integrità, azioni/trigger/code/
 #      esecuzioni in attesa della versione precedente identiche, poi versioni, bozze, macro e template
 #      creati sulla candidata e ritrovati dopo un riavvio;
 #   4. rollback: rimette il pacchetto precedente, verifica che la versione vecchia si fermi sul
@@ -30,7 +30,7 @@ on:
         default: michaelpiu-streamforge
       from_version:
         description: Versione attualmente nello store
-        default: 0.1.0
+        default: 0.3.0
       candidate_image:
         description: "Immagine candidata con digest (vuoto = build locale da questo commit)"
         default: ""
@@ -57,6 +57,8 @@ jobs:
       C: ${{ inputs.app_id }}_web_1
       DATA: /home/umbrel/umbrel/app-data/${{ inputs.app_id }}/data
       REG: localhost:5555
+      # Verifiche per la versione di partenza: la 0.3.0 ha già Community, Soundboard e Creator.
+      CHECK: scripts/upgrade-check${{ inputs.from_version == '0.3.0' && '-0.3.0' || '' }}.mjs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -109,10 +111,10 @@ jobs:
             echo "::error::container non healthy"; return 1
           }
           image_label() { D image inspect "$(D inspect "$C" --format '{{.Image}}')" --format '{{index .Config.Labels "org.opencontainers.image.version"}}'; }
-          in_app() { docker exec -e SF_PASSWORD="$APP_PASSWORD" umbrelos-test docker exec -e SF_PASSWORD "$C" "$@"; }
+          in_app() { docker exec -e SF_PASSWORD="$APP_PASSWORD" -e SF_OLD_VERSION="${{ inputs.from_version }}" umbrelos-test docker exec -e SF_PASSWORD -e SF_OLD_VERSION "$C" "$@"; }
           # Script di verifica delle automazioni nella cartella dati dell'app: c'è anche nelle immagini
           # che non lo includono (la versione dello store) e sopravvive alla sostituzione del container.
-          put_check() { docker exec -i umbrelos-test sh -c "cat > '$DATA/upgrade-check.mjs' && chown 1000:1000 '$DATA/upgrade-check.mjs'" < scripts/upgrade-check.mjs; }
+          put_check() { docker exec -i umbrelos-test sh -c "cat > '$DATA/upgrade-check.mjs' && chown 1000:1000 '$DATA/upgrade-check.mjs'" < "$CHECK"; }
           # Impronta logica del database (schema e righe), letta su una copia nel runner: il checkpoint
           # del WAL cambia i byte del file ma non i dati.
           db_sum() {

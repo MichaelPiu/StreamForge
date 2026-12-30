@@ -8,6 +8,15 @@
 - **Ogni milestone produce un'immagine Docker installabile** sul tuo store Umbrel come versione `0.x` di prova.
 - **Strategia di test**: unit (Vitest), integrazione con server mock per ogni provider (`test/mocks/`), E2E dashboard e overlay (Playwright), test di carico eventi, test manuali documentati contro servizi reali.
 
+## Stato al 2026-12-30 — versione 0.4.0 (candidata, funzioni bloccate)
+
+| Versione | Contenuto | Stato |
+|---|---|---|
+| 0.3.0 | Platform Expansion, M1–M5 | pubblicata il 2026-12-04 |
+| 0.4.0 | Platform Completion: script in sandbox, Desktop Bridge, plugin Stream Deck, inventario, Channel Points, recupero dopo un ripristino, widget | funzioni bloccate (D-95); mancano CI, prove reali e pubblicazione: [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md) |
+| 0.4.1 | MIDI completo, comandi vocali, motore vocale locale, StreamElements, Streamlabs, bot Discord, API esterna Loyalty, altre pagine dedicate | rinviata, non iniziata |
+| da definire | Kick in entrata | richiede un URL pubblico |
+
 ## Stato al 2026-11-29 — versione 0.2.0
 
 La milestone "Overlay Studio, import/export e parità con Streamer.bot" (più la Fase 11, Interactive GIF & Sound) ha anticipato parti delle fasi 2–6. Dettaglio riga per riga in [STREAMERBOT_FEATURE_PARITY.md](STREAMERBOT_FEATURE_PARITY.md); riepilogo in [RELEASE_MILESTONE_REPORT.md](RELEASE_MILESTONE_REPORT.md).
