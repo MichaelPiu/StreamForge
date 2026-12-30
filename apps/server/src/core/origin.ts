@@ -114,11 +114,13 @@ export class SentRegistry {
   private readonly ttlMs: number;
   private readonly max: number;
   private readonly pendingMs: number;
+  private readonly maxPending: number;
   private readonly now: () => number;
-  constructor(o: { ttlMs?: number; max?: number; pendingMs?: number; now?: () => number } = {}) {
+  constructor(o: { ttlMs?: number; max?: number; pendingMs?: number; maxPending?: number; now?: () => number } = {}) {
     this.ttlMs = o.ttlMs ?? 10 * 60_000;
     this.max = o.max ?? 1000;
     this.pendingMs = o.pendingMs ?? 15_000;
+    this.maxPending = o.maxPending ?? 100;
     this.now = o.now ?? Date.now;
   }
 
@@ -127,7 +129,7 @@ export class SentRegistry {
     this.prune();
     const id = ++this.seq;
     this.pending.push({ key: norm(text), origin, at: this.now(), id });
-    if (this.pending.length > 100) this.pending.shift();
+    if (this.pending.length > this.maxPending) this.pending.shift();
     return id;
   }
 
@@ -144,7 +146,7 @@ export class SentRegistry {
     // Senza id l'impronta resta fino alla scadenza: copre comunque l'eco.
   }
 
-  /** Invio fallito: nessuna eco attesa. */
+  /** Invio rifiutato: nessuna eco attesa. Senza una risposta certa non si annulla: l'invio può essere riuscito. */
   cancel(ref: number): void {
     this.pending = this.pending.filter((p) => p.id !== ref);
   }

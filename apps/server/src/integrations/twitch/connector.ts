@@ -162,6 +162,9 @@ export class TwitchError extends Error {
   }
 }
 
+/** Twitch non ha eseguito la richiesta. Un errore di rete, un timeout o un 5xx non lo provano. */
+const refused = (e: unknown): boolean => e instanceof TwitchError && e.status < 500;
+
 /** Il riscatto ha una sospensione attiva dopo un ripristino (D-93)? Sincrona; un errore di lettura si propaga e impedisce l'invio. */
 export type RedemptionHeld = (broadcasterId: string, redemptionId: string) => boolean;
 
@@ -233,6 +236,8 @@ export class TwitchConnector implements Connector {
    * eco in chat riceve `isBot` e l'origine (`__origin`) per la protezione dai cicli.
    */
   private readonly sent = new SentRegistry();
+  /** Ban e timeout chiesti da un'automazione, per tipo, account collegato e id dell'utente: l'evento channel.ban che ne deriva ne porta l'origine. */
+  private readonly bans = new SentRegistry({ pendingMs: 60_000, maxPending: 1000 });
 
   private readonly outbound: OutboundHttp;
   private readonly redemptionHeld: RedemptionHeld;
@@ -700,6 +705,9 @@ export class TwitchConnector implements Connector {
         if (ev && ev.type === 'chat_message') {
           const own = this.sent.match(typeof ev.data?.messageId === 'string' ? ev.data.messageId : null, ev.message, !!ev.user?.id && ev.user.id === this.config().userId);
           if (own) ev.data = { ...ev.data, isBot: true, __origin: own };
+        } else if (ev && (ev.type === 'ban' || ev.type === 'timeout')) {
+          const own = this.bans.match(null, `${ev.type} ${this.config().userId} ${ev.user?.id}`, msg.payload!.event!.moderator_user_id === this.config().userId);
+          if (own) ev.data = { ...ev.data, __origin: own };
         }
         if (ev) run.ctx.emit(ev);
       } else if (t === 'revocation') {
@@ -769,7 +777,7 @@ export class TwitchConnector implements Connector {
         try {
           r = await this.helix(session, 'POST', '/chat/messages', { broadcaster_id: uid, sender_id: uid, message, ...(p.replyTo ? { reply_parent_message_id: String(p.replyTo) } : {}) });
         } catch (e) {
-          this.sent.cancel(ref);
+          if (refused(e)) this.sent.cancel(ref);
           throw e;
         }
         if (r.data[0] && !r.data[0].is_sent) {
@@ -784,8 +792,17 @@ export class TwitchConnector implements Connector {
       case 'chat.shoutout':
         return this.helix(session, 'POST', `/chat/shoutouts?${q({ from_broadcaster_id: uid, to_broadcaster_id: await userId(String(p.user)), moderator_id: uid })}`);
       case 'chat.timeout':
-      case 'chat.ban':
-        return this.helix(session, 'POST', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: await userId(String(p.user)), ...(action === 'chat.timeout' ? { duration: Math.min(Math.max(Number(p.seconds ?? 60), 1), 1_209_600) } : {}), ...(p.reason ? { reason: String(p.reason).slice(0, 500) } : {}) } });
+      case 'chat.ban': {
+        const target = await userId(String(p.user));
+        const origin = currentOrigin();
+        const ref = origin && this.bans.begin(`${action === 'chat.ban' ? 'ban' : 'timeout'} ${uid} ${target}`, origin);
+        try {
+          return await this.helix(session, 'POST', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid })}`, { data: { user_id: target, ...(action === 'chat.timeout' ? { duration: Math.min(Math.max(Number(p.seconds ?? 60), 1), 1_209_600) } : {}), ...(p.reason ? { reason: String(p.reason).slice(0, 500) } : {}) } });
+        } catch (e) {
+          if (ref !== undefined && refused(e)) this.bans.cancel(ref);
+          throw e;
+        }
+      }
       case 'chat.unban':
         return this.helix(session, 'DELETE', `/moderation/bans?${q({ broadcaster_id: uid, moderator_id: uid, user_id: await userId(String(p.user)) })}`);
       case 'chat.warn': {

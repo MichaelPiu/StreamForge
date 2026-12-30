@@ -253,6 +253,16 @@ export function readRestoreMark(args: Record<string, unknown>): RestoreMark | nu
   if ((JSON.stringify(raw) ?? '').length > MAX_RESTORED_CHARS) return { state: 'incomplete', ids: [], stored: { v: 1, ids: [], incomplete: true } };
   return { state: o.v !== undefined && o.v !== 1 ? 'unknown' : 'malformed', ids: [], stored: raw };
 }
+/**
+ * Due restrizioni sullo stesso lavoro (E4-29): valgono entrambe. Gli id si uniscono (prima quelli di `a`) con il limite di sempre: il
+ * primo e gli ultimi 15, dichiarando ciò che manca. Se una delle due è incompleta o illeggibile, lo è anche l'unione.
+ */
+export function mergeRestoreMarks(a: RestoreMark | null, b: RestoreMark | null): RestoreMark | null {
+  if (!a || !b) return a ?? b;
+  if (JSON.stringify(a.stored) === JSON.stringify(b.stored)) return a;
+  const incomplete = a.state !== 'valid' || b.state !== 'valid';
+  return readRestoreMark({ [RESTORED_ARG]: { v: 1, ids: [...a.ids, ...b.ids], ...(incomplete ? { incomplete } : {}) } });
+}
 /** Audit dell'avvio di una sessione del debugger (dalla 0.3.0): il target è l'id dell'esecuzione. */
 const DEBUG_AUDIT: Record<string, 'simulated' | 'real'> = { 'automation.debug_started': 'simulated', 'automation.debug_started_real_effects': 'real' };
 /**

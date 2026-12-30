@@ -403,7 +403,8 @@ export class YouTubeConnector implements Connector {
         try {
           r = await this.api<{ id?: string }>('POST', '/liveChat/messages?part=snippet', QUOTA.insert, { snippet: { liveChatId: c.liveChatId, type: 'textMessageEvent', textMessageDetails: { messageText: text } } });
         } catch (e) {
-          this.sent.cancel(ref);
+          // Senza una risposta certa il messaggio può essere arrivato: la sua eco va ancora riconosciuta.
+          if (e instanceof YouTubeError && e.status < 500) this.sent.cancel(ref);
           throw e;
         }
         this.sent.confirm(ref, r.id);

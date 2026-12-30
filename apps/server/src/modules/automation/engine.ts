@@ -1,7 +1,7 @@
 import { SUBACTION_CATALOG, TRIGGER_CATALOG, subActionEffect, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
-import { CANCEL_ARG, EXECUTION_MODE_ARG, RESTORED_ARG, readRestoreMark, type AutomationStore, type RestoreMark } from './store.ts';
+import { CANCEL_ARG, EXECUTION_MODE_ARG, RESTORED_ARG, mergeRestoreMarks, readRestoreMark, type AutomationStore, type RestoreMark } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
@@ -905,10 +905,10 @@ export class AutomationEngine {
 
   /**
    * Restrizione di un evento: quella dell'esecuzione che l'ha prodotto o, per gli eventi che Community e Creator derivano da un altro
-   * evento, quella salvata alla pubblicazione (E4-18). Se l'origine è libera conta comunque la seconda: nessuna delle due si perde.
+   * evento, quella salvata alla pubblicazione (E4-18). Se ci sono entrambe si uniscono (E4-29): nessuna delle due si perde.
    */
   restrictionOf(e: StreamEvent, origin: StreamForgeOrigin | null = readOrigin(e.data)): RestoreMark | null {
-    return this.restoredFrom(origin) ?? (mayBeRestricted(e) ? readRestoreMark(e.data) : null);
+    return mergeRestoreMarks(this.restoredFrom(origin), mayBeRestricted(e) ? readRestoreMark(e.data) : null);
   }
 
   /**

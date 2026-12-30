@@ -8,6 +8,7 @@ import {
   newEffect,
   type EffectCommand,
   type EffectDef,
+  type EffectJob,
   type EffectsSettings,
   type MediaRef,
   type OverlayServerMessage,
@@ -137,28 +138,21 @@ export function effectsModule(ctx: AppContext, deps: { overlays: OverlaysModule;
     onChange: (j) => {
       ctx.adminHub.broadcast({ type: 'effect_job', job: j });
       // L'evento effect_played porta l'origine di chi ha accodato l'effetto (protezione dai cicli).
-      if (j.status === 'done') automation.engine.publish({ platform: 'system', type: 'effect_played', sourceId: `effect:${j.id}`, user: j.user ? { id: j.user, login: j.user, displayName: j.vars.user ?? j.user } : null, data: { effectId: j.effectId, effectName: j.effectName, jobId: j.id } }, effectOrigins.get(j.id) ?? enqueuing);
-      if (!['pending_approval', 'queued', 'playing'].includes(j.status)) effectOrigins.delete(j.id);
+      if (j.status === 'done') automation.engine.publish({ platform: 'system', type: 'effect_played', sourceId: `effect:${j.id}`, user: j.user ? { id: j.user, login: j.user, displayName: j.vars.user ?? j.user } : null, data: { effectId: j.effectId, effectName: j.effectName, jobId: j.id } }, effectOrigins.get(j) ?? null);
     },
     deliver: (cmd) => deliverCmd(cmd),
   });
 
-  /** Provenienza degli effetti accodati da un'automazione, fino alla fine della riproduzione. */
-  const effectOrigins = new Map<string, StreamForgeOrigin>();
-  let enqueuing: StreamForgeOrigin | null = null;
+  /**
+   * Provenienza degli effetti accodati da un'automazione: vive quanto il job, senza un limite proprio. Scartarne una prima della fine
+   * farebbe sembrare indipendente un effetto chiesto da un'esecuzione ripresa da un backup (E4-25).
+   */
+  const effectOrigins = new WeakMap<EffectJob, StreamForgeOrigin>();
   const enqueueFx = (r: Parameters<EffectQueue['enqueue']>[0]): EnqueueResult => {
-    const o = automation.engine.activeOrigin() ?? null;
-    enqueuing = o;
-    try {
-      const res = queue.enqueue(r);
-      if (o && res.job && ['pending_approval', 'queued', 'playing'].includes(res.job.status)) {
-        effectOrigins.set(res.job.id, o);
-        if (effectOrigins.size > 5000) effectOrigins.delete(effectOrigins.keys().next().value!);
-      }
-      return res;
-    } finally {
-      enqueuing = null;
-    }
+    const o = automation.engine.activeOrigin();
+    const res = queue.enqueue(r);
+    if (o && res.job) effectOrigins.set(res.job, o);
+    return res;
   };
 
   overlays.setEffectsHooks({

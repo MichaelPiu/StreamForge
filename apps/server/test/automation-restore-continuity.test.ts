@@ -479,7 +479,7 @@ describe('autorità', () => {
     await idle();
     const got = ['comando', 'libera', 'altra'].map((u) => events('community_badge', u)[0]!);
     expect(got.map((e) => [markIn(e.data), 'root' in ((JSON.parse(e.data) as { __origin: object }).__origin)])).toEqual([[MARK, true], [MARK, true], [MARK, true]]);
-    expect(got.map((e) => runsOf(e.id).map((r) => [r.status, markIn(r.args)]))).toEqual([[['interrupted', MARK]], [['interrupted', MARK]], [['interrupted', { v: 1, ids: [uuid(7)] }]]]);
+    expect(got.map((e) => runsOf(e.id).map((r) => [r.status, markIn(r.args)]))).toEqual([[['interrupted', MARK]], [['interrupted', MARK]], [['interrupted', { v: 1, ids: [uuid(7), KNOWN] }]]]);
   });
 });
 

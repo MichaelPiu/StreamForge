@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Connector, ConnectorContext } from '../../core/integrations.ts';
 import type { IntegrationConfigStore } from '../config-store.ts';
-import { SentRegistry, currentOrigin } from '../../core/origin.ts';
+import { SentRegistry, currentOrigin, type StreamForgeOrigin } from '../../core/origin.ts';
 
 /**
  * OBS Studio tramite il plugin obs-websocket 5.x (integrato in OBS 28+), dal server Umbrel al PC
@@ -25,6 +25,20 @@ export function obsAuth(password: string, salt: string, challenge: string): stri
 // EventSubscription: General (1) | Scenes (4) | Outputs (64) | SceneItems (128) | MediaInputs (256)
 const EVENT_SUBS = 1 | 4 | 64 | 128 | 256;
 
+/** OBS ha rifiutato la richiesta, o non è partita. Un timeout o una connessione caduta non lo provano. */
+class ObsRefused extends Error {}
+
+/** Avvio o arresto di diretta o registrazione chiesto da un'automazione, finché OBS non ne annuncia l'esito. */
+interface OutputRequest {
+  output: string;
+  stop: boolean;
+  origin: StreamForgeOrigin;
+  /** OBS a cui è stata chiesta: un altro computer non ne annuncia l'esito. */
+  address: string;
+  /** Oltre non si attende più: un minuto, o un'ora se OBS ha accettato (l'esito può seguire il ritardo dello stream, al massimo 30 minuti). */
+  until: number;
+}
+
 export class ObsConnector implements Connector {
   manifest = { id: 'obs', name: 'OBS Studio', capabilities: ['events:scene_changed', 'events:streaming', 'events:recording', 'actions:obs.request'] };
   private readonly cfg: IntegrationConfigStore;
@@ -35,6 +49,8 @@ export class ObsConnector implements Connector {
   private retryTimer: NodeJS.Timeout | null = null;
   /** Cambi di scena chiesti da un'automazione: l'evento scene_changed che ne deriva ne porta l'origine. */
   private readonly sceneRequests = new SentRegistry();
+  private outputRequests: OutputRequest[] = [];
+  private address = '';
   private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private reqSeq = 0;
   private identified = false;
@@ -78,6 +94,9 @@ export class ObsConnector implements Connector {
   }
 
   private failAll(msg: string) {
+    // OBS può annunciare l'esito dopo il ricollegamento, o averlo fatto mentre non eravamo collegati: si attende ancora, ma non per sempre.
+    const until = Date.now() + 60_000;
+    for (const r of this.outputRequests) r.until = Math.min(r.until, until);
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer);
       p.reject(new Error(msg));
@@ -89,6 +108,7 @@ export class ObsConnector implements Connector {
     if (this.stopped) return;
     const c = this.config();
     this.identified = false;
+    this.address = `${c.host}:${c.port}`;
     this.ctx?.setStatus('connecting');
     let ws: WebSocket;
     try {
@@ -129,7 +149,7 @@ export class ObsConnector implements Connector {
         clearTimeout(p.timer);
         const st = msg.d.requestStatus as { result: boolean; code: number; comment?: string };
         if (st.result) p.resolve(msg.d.responseData ?? {});
-        else p.reject(new Error(`OBS: ${st.comment ?? `errore ${st.code}`}`));
+        else p.reject(new ObsRefused(`OBS: ${st.comment ?? `errore ${st.code}`}`));
       }
     };
     ws.onclose = (ev) => {
@@ -153,6 +173,17 @@ export class ObsConnector implements Connector {
     ws.onerror = () => undefined;
   }
 
+  /**
+   * Origine di un avvio o arresto annunciato da OBS: la richiesta ancora aperta per quell'uscita. Un avvio può finire anche in un arresto
+   * (connessione non riuscita); un arresto non spiega un avvio.
+   */
+  private outputOrigin(output: string, active: boolean): { __origin?: StreamForgeOrigin } {
+    const now = Date.now();
+    this.outputRequests = this.outputRequests.filter((r) => now <= r.until);
+    const i = this.outputRequests.findIndex((r) => r.output === output && r.address === this.address && !(r.stop && active));
+    return i < 0 ? {} : { __origin: this.outputRequests.splice(i, 1)[0]!.origin };
+  }
+
   private onEvent(type: string, d: Record<string, unknown>) {
     const at = Date.now();
     switch (type) {
@@ -163,17 +194,17 @@ export class ObsConnector implements Connector {
         break;
       }
       case 'StreamStateChanged':
-        if (d.outputState === 'OBS_WEBSOCKET_OUTPUT_STARTED' || d.outputState === 'OBS_WEBSOCKET_OUTPUT_STOPPED') this.ctx?.emit({ type: 'streaming', data: { state: d.outputActive ? 'started' : 'stopped' } });
+        if (d.outputState === 'OBS_WEBSOCKET_OUTPUT_STARTED' || d.outputState === 'OBS_WEBSOCKET_OUTPUT_STOPPED') this.ctx?.emit({ type: 'streaming', data: { state: d.outputActive ? 'started' : 'stopped', ...this.outputOrigin('Stream', d.outputActive === true) } });
         break;
       case 'RecordStateChanged':
-        if (d.outputState === 'OBS_WEBSOCKET_OUTPUT_STARTED' || d.outputState === 'OBS_WEBSOCKET_OUTPUT_STOPPED') this.ctx?.emit({ type: 'recording', data: { state: d.outputActive ? 'started' : 'stopped', path: String(d.outputPath ?? '') } });
+        if (d.outputState === 'OBS_WEBSOCKET_OUTPUT_STARTED' || d.outputState === 'OBS_WEBSOCKET_OUTPUT_STOPPED') this.ctx?.emit({ type: 'recording', data: { state: d.outputActive ? 'started' : 'stopped', path: String(d.outputPath ?? ''), ...this.outputOrigin('Record', d.outputActive === true) } });
         break;
     }
   }
 
   request<T = Record<string, unknown>>(requestType: string, requestData: Record<string, unknown> = {}, timeoutMs = 8000): Promise<T> {
     const ws = this.ws;
-    if (!ws || !this.identified) return Promise.reject(new Error('OBS non collegato'));
+    if (!ws || !this.identified) return Promise.reject(new ObsRefused('OBS non collegato'));
     const requestId = `sf${++this.reqSeq}`;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -191,12 +222,25 @@ export class ObsConnector implements Connector {
     if (!/^[A-Za-z]{2,60}$/.test(type)) throw new Error('requestType non valido');
     const data = (p.requestData as Record<string, unknown>) ?? {};
     const origin = currentOrigin();
+    const out = /^(Start|Stop|Toggle)(Stream|Record)$/.exec(type);
+    if (origin && out) {
+      const r: OutputRequest = { output: out[2]!, stop: out[1] === 'Stop', origin, address: this.address, until: Date.now() + 60_000 };
+      this.outputRequests = [...this.outputRequests.filter((x) => Date.now() <= x.until), r];
+      try {
+        const res = await this.request(type, data);
+        r.until = Date.now() + 3600_000;
+        return res;
+      } catch (e) {
+        if (e instanceof ObsRefused) this.outputRequests = this.outputRequests.filter((x) => x !== r);
+        throw e;
+      }
+    }
     if (!origin || type !== 'SetCurrentProgramScene') return this.request(type, data);
     const ref = this.sceneRequests.begin(String(data.sceneName ?? ''), origin);
     try {
       return await this.request(type, data);
     } catch (e) {
-      this.sceneRequests.cancel(ref);
+      if (e instanceof ObsRefused) this.sceneRequests.cancel(ref);
       throw e;
     }
   }
