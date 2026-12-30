@@ -1,7 +1,7 @@
 import { SUBACTION_CATALOG, TRIGGER_CATALOG, subActionEffect, type ActionDef, type ActionRunDto, type StreamEvent, type SubActionDescriptor, type SubActionNode, type TraceEntry, type TriggerDef, type TriggerDescriptor } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { EventBus, EventInput } from '../../core/events/bus.ts';
-import { CANCEL_ARG, EXECUTION_MODE_ARG, RESTORED_ARG, mergeRestoreMarks, readRestoreMark, type AutomationStore, type RestoreMark } from './store.ts';
+import { CANCEL_ARG, EXECUTION_MODE_ARG, REPLAY_ARG, RESTORED_ARG, mergeRestoreMarks, readRestoreMark, type AutomationStore, type RestoreMark } from './store.ts';
 import { QueueManager, type Backlog, type Lane } from '../../core/queue.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
 import { compare, getPath, stringify, substitute, type Args } from './vars.ts';
@@ -189,12 +189,13 @@ function runArgs(values: Record<string, unknown>, chain: number, root: string): 
 
 /** Toglie lo stato di un'esecuzione (chiave, decisioni, richiesta di annullamento, contrassegno di ripristino) dagli argomenti di un'esecuzione nuova. */
 function withoutRunState(args: Record<string, unknown>): Record<string, unknown> {
-  if (!(RUN_KEY_ARG in args) && !(DECISIONS_ARG in args) && !(CANCEL_ARG in args) && !(RESTORED_ARG in args)) return args;
+  if (!(RUN_KEY_ARG in args) && !(DECISIONS_ARG in args) && !(CANCEL_ARG in args) && !(RESTORED_ARG in args) && !(REPLAY_ARG in args)) return args;
   const out = { ...args };
   delete out[RUN_KEY_ARG];
   delete out[DECISIONS_ARG];
   delete out[CANCEL_ARG];
   delete out[RESTORED_ARG];
+  delete out[REPLAY_ARG];
   return out;
 }
 
@@ -465,7 +466,7 @@ const DERIVED_FROM_EVENT: ReadonlySet<string> = new Set([
   'creator_goal_progress',
 ]);
 const carriesRestriction = (e: { platform: string; type: string }): boolean => e.platform === 'system' && DERIVED_FROM_EVENT.has(e.type);
-/** Il timer porta la restrizione del suo ciclo, non quella del contesto: solo `publishScheduled` la scrive. */
+/** Il timer porta la restrizione del suo ciclo, non quella del contesto: la scrivono solo `publishScheduled` e la finalizzazione. */
 const mayBeRestricted = (e: { platform: string; type: string }): boolean => carriesRestriction(e) || (e.platform === 'system' && e.type === 'timer');
 
 export function eventArgs(e: StreamEvent): Record<string, unknown> {
@@ -908,7 +909,13 @@ export class AutomationEngine {
    * evento, quella salvata alla pubblicazione (E4-18). Se ci sono entrambe si uniscono (E4-29): nessuna delle due si perde.
    */
   restrictionOf(e: StreamEvent, origin: StreamForgeOrigin | null = readOrigin(e.data)): RestoreMark | null {
-    return mergeRestoreMarks(this.restoredFrom(origin), mayBeRestricted(e) ? readRestoreMark(e.data) : null);
+    return mergeRestoreMarks(this.restoredFrom(origin), mayBeRestricted(e) ? readRestoreMark(e.data) : this.restoredTick(e));
+  }
+  /** Scatto di una pianificazione rimasto in attesa nel backup: vale solo il contrassegno nella riga salvata, che scrive solo la finalizzazione. */
+  private restoredTick(e: StreamEvent): RestoreMark | null {
+    if (e.platform !== 'system' || e.type !== 'schedule' || !(RESTORED_ARG in e.data)) return null;
+    const saved = this.bus.getEvent(e.id);
+    return saved?.platform === 'system' && saved.type === 'schedule' ? readRestoreMark(saved.data) : null;
   }
 
   /**
@@ -975,7 +982,8 @@ export class AutomationEngine {
         if ((r?.status === 'interrupted' || r?.status === 'queued') && r.startedAt !== null) return true;
       }
       seen.add(id);
-      id = /^(?:requeue|retry|run_real):(.+)$/.exec(raw?.source ?? '')?.[1];
+      const replay = raw?.source.startsWith('debug:') ? raw.args[REPLAY_ARG] : undefined;
+      id = typeof replay === 'string' ? replay : /^(?:requeue|retry|run_real):(.+)$/.exec(raw?.source ?? '')?.[1];
     }
     return false;
   }
@@ -1127,13 +1135,14 @@ export class AutomationEngine {
   /**
    * Esecuzione del debugger: nella cronologia come le altre, ma fuori dalle code (non le blocca). La modalità è nella riga da subito,
    * così resta nota anche se il server si ferma prima della fine; senza `mode` la riga risulta di modalità sconosciuta.
-   * `replayOf`: esecuzione che la sessione ripete; il contrassegno di ripristino si copia dalla sua riga, mai dagli argomenti.
+   * `replayOf`: esecuzione che la sessione ripete; il contrassegno di ripristino si copia dalla sua riga, mai dagli argomenti. Il legame
+   * resta nella riga (E4-12): non dipende dall'audit, che scade.
    */
   createDebugRun(a: ActionDef, args: Record<string, unknown>, user: string, mode?: 'simulated' | 'real', replayOf?: string): string {
     const from = replayOf === undefined ? undefined : this.store.runRaw(replayOf);
     if (from === null) throw new Error('Esecuzione da ripetere non trovata');
     const restored = from && readRestoreMark(from.args);
-    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: { ...stripReserved(args), ...(mode ? { [EXECUTION_MODE_ARG]: mode } : {}), ...(restored ? { [RESTORED_ARG]: restored.stored } : {}) }, status: 'running', priority: a.priority });
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: DEBUG_QUEUE_ID, source: `debug:${user}`, args: { ...stripReserved(args), ...(mode ? { [EXECUTION_MODE_ARG]: mode } : {}), ...(restored ? { [RESTORED_ARG]: restored.stored } : {}), ...(from ? { [REPLAY_ARG]: replayOf } : {}) }, status: 'running', priority: a.priority });
     if (!id) throw new Error('Esecuzione di debug non creata');
     this.store.markRunning(id);
     return id;
@@ -1384,6 +1393,8 @@ export class AutomationEngine {
   pump(): void {
     if (!this.running || this.pumping) return;
     this.pumping = true;
+    // Prima di guardare le code: ciò che matura mentre si guardano non è partito e va ancora programmato.
+    const looked = Date.now();
     try {
       const defs = this.store.queues();
       this.queueDefs.clear();
@@ -1396,7 +1407,7 @@ export class AutomationEngine {
         if (!this.running) break;
         this.laneFor(q.id).pump();
       }
-      this.schedule();
+      this.schedule(looked);
     } catch (e) {
       this.log.error({ err: e }, 'Queue manager: errore');
     } finally {
@@ -1405,13 +1416,14 @@ export class AutomationEngine {
   }
 
   /** Ripresa delle esecuzioni ritardate (retry, not_before): un compito singolo dello Scheduler, solo se serve. */
-  private schedule(): void {
+  private schedule(looked: number): void {
     this.dueTask?.cancel();
     this.dueTask = null;
     // Solo scadenze future: le esecuzioni già pronte ma ferme (coda occupata o in pausa) le
     // riprende la fine di un'esecuzione o la ripresa della coda. Nella 0.2.0 qui si riarmava
     // un timer da 50 ms finché la coda restava in pausa con esecuzioni in attesa.
-    const next = this.store.nextDue();
+    // «Future» rispetto a `looked`: una scaduta nel frattempo si riguarda una volta, e al giro dopo non conta più.
+    const next = this.store.nextDue(looked);
     if (next === null || !this.running) return;
     const delay = Math.max(50, Math.min(next - Date.now(), 60_000));
     if (this.tasks) this.dueTask = this.tasks.after('automation', 'due-runs', delay, () => this.pump());
@@ -1480,7 +1492,8 @@ export class AutomationEngine {
     ctx.idem.chain = chain;
     ctx.idem.chainRoot = root;
     // Per una sessione del debugger gli argomenti vengono dal client: vale la riga scritta alla creazione.
-    ctx.idem.restored = readRestoreMark(debug ? (this.store.runRaw(runId)?.args ?? {}) : rawArgs);
+    const rowArgs = debug ? (this.store.runRaw(runId)?.args ?? {}) : rawArgs;
+    ctx.idem.restored = readRestoreMark(rowArgs);
     if (ctx.idem.restored) this.restoredRuns.add(runId);
     const runKey = rawArgs[RUN_KEY_ARG];
     if (typeof runKey === 'string' && runKey.length > 0 && runKey.length <= 60) ctx.idem.runKey = runKey;
@@ -1564,6 +1577,9 @@ export class AutomationEngine {
     // La modalità è quella con cui il motore ha eseguito, qualunque cosa abbia scritto un'automazione negli argomenti.
     delete plainArgs[EXECUTION_MODE_ARG];
     if (debug) plainArgs[EXECUTION_MODE_ARG] = ctx.simulate ? 'simulated' : 'real';
+    // Anche il legame con l'esecuzione ripetuta: solo quello scritto alla creazione, solo per il debugger.
+    delete plainArgs[REPLAY_ARG];
+    if (debug && REPLAY_ARG in rowArgs) plainArgs[REPLAY_ARG] = rowArgs[REPLAY_ARG];
     // La richiesta di annullamento già registrata resta nella riga conclusa; quella scritta da un'automazione no.
     delete plainArgs[CANCEL_ARG];
     if (cancelRequested && !debug) plainArgs[CANCEL_ARG] = true;
@@ -1662,6 +1678,7 @@ export class AutomationEngine {
     delete args[DECISIONS_ARG];
     delete args[EXECUTION_MODE_ARG];
     delete args[CANCEL_ARG];
+    delete args[REPLAY_ARG];
     // Un'azione accodata da un'esecuzione di uno spettatore resta sua (nessun passaggio a «amministrativa»).
     args[ACTOR_ARG] = encodeActor(parent.idem.actor);
     // L'evento di avvio è quello fissato dal motore, non `eventId` (che il chiamante può aver riscritto); se non è verificabile, nemmeno qui.

@@ -263,6 +263,19 @@ export function mergeRestoreMarks(a: RestoreMark | null, b: RestoreMark | null):
   const incomplete = a.state !== 'valid' || b.state !== 'valid';
   return readRestoreMark({ [RESTORED_ARG]: { v: 1, ids: [...a.ids, ...b.ids], ...(incomplete ? { incomplete } : {}) } });
 }
+/**
+ * Aggiunge il ripristino `restoreId` a una restrizione, o ne crea una. Un contrassegno che non si sa leggere resta com'è: limita già, e
+ * riscriverlo perderebbe ciò che un'altra versione vi ha scritto.
+ */
+export function addRestore(mark: RestoreMark | null, restoreId: string): RestoreMark {
+  if (mark && (mark.state === 'unknown' || mark.state === 'malformed')) return mark;
+  return mergeRestoreMarks(mark, readRestoreMark({ [RESTORED_ARG]: { v: 1, ids: [restoreId] } }))!;
+}
+/**
+ * Argomento riservato di una sessione del debugger (E4-12): l'esecuzione che ripete. Lo scrive solo il server alla creazione e non dipende
+ * dall'audit, che scade. Se manca non prova nulla: la riga può essere precedente. In ogni altra esecuzione non significa nulla.
+ */
+export const REPLAY_ARG = '__replayOf';
 /** Audit dell'avvio di una sessione del debugger (dalla 0.3.0): il target è l'id dell'esecuzione. */
 const DEBUG_AUDIT: Record<string, 'simulated' | 'real'> = { 'automation.debug_started': 'simulated', 'automation.debug_started_real_effects': 'real' };
 /**
@@ -280,7 +293,7 @@ function ulidTime(id: string): number {
 
 /** Argomenti di un'esecuzione per le API: decisioni casuali, identità, evento di avvio, modalità, richiesta di annullamento e contrassegno di ripristino restano interni. */
 function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
-  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a) && !(EXECUTION_MODE_ARG in a) && !(CANCEL_ARG in a) && !(RESTORED_ARG in a)) return a;
+  if (!('__decisions' in a) && !('__actor' in a) && !('__eventRef' in a) && !(EXECUTION_MODE_ARG in a) && !(CANCEL_ARG in a) && !(RESTORED_ARG in a) && !(REPLAY_ARG in a)) return a;
   const out = { ...a };
   delete out.__decisions;
   delete out.__actor;
@@ -288,6 +301,7 @@ function publicArgs(a: Record<string, unknown>): Record<string, unknown> {
   delete out[EXECUTION_MODE_ARG];
   delete out[CANCEL_ARG];
   delete out[RESTORED_ARG];
+  delete out[REPLAY_ARG];
   return out;
 }
 
@@ -550,6 +564,16 @@ export class AutomationStore {
     const mark = !t.enabled ? null : old?.enabled ? readRestoreMark(old) : by;
     this.saveDef('automation_timers', t.id, mark ? { ...def, [RESTORED_ARG]: mark.stored } : def);
   }
+  /**
+   * Dopo un ripristino (D-93): un timer che scatta una volta sola e nel backup è acceso può essere già scattato, e scatterebbe di nuovo.
+   * Resta acceso, ma il ciclo in corso prende la restrizione `restoreId`: ciò che avvia non può eseguire i nodi vietati. Un timer periodico no:
+   * i suoi scatti successivi sono lavoro nuovo. Solo per la finalizzazione.
+   */
+  restrictSingleTimers(restoreId: string): number {
+    const once = this.defs<TimerDef & Record<string, unknown>>('automation_timers').filter((t) => t.enabled && !t.repeat);
+    for (const t of once) this.saveDef('automation_timers', t.id, { ...t, [RESTORED_ARG]: addRestore(readRestoreMark(t), restoreId).stored });
+    return once.length;
+  }
   deleteTimer(id: string): boolean {
     return this.db.run('DELETE FROM automation_timers WHERE id = ?', [id]).changes > 0;
   }
@@ -590,7 +614,7 @@ export class AutomationStore {
     if (!alwaysRunIds.length) return undefined;
     return this.db.get(`SELECT id, action_id, args, attempt, source FROM automation_runs WHERE queue_id = ? AND status = 'queued' AND not_before <= ? AND action_id IN (${alwaysRunIds.map(() => '?').join(',')}) ORDER BY priority DESC, not_before, id LIMIT 1`, [queueId, at, ...alwaysRunIds]);
   }
-  /** Prossima scadenza futura (retry, not_before). Le esecuzioni già pronte non contano: partono con il pump. */
+  /** Prima scadenza dopo `after` (retry, not_before). Le esecuzioni già pronte allora non contano: partono con il pump. */
   nextDue(after = now()): number | null {
     return this.db.get<{ t: number | null }>("SELECT MIN(not_before) AS t FROM automation_runs WHERE status = 'queued' AND not_before > ?", [after])?.t ?? null;
   }

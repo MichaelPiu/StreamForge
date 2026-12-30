@@ -352,6 +352,8 @@ describe('riavvio', () => {
     const event = { rewardId: 'rw', redemptionId: 'rd', rewardTitle: 'T', broadcasterId: '123' };
     let ordinary = '';
     await restart((d) => {
+      // Solo i dati di questa prova: le sospensioni dei test precedenti hanno derivate, che la finalizzazione sospende (G12, restore-genealogy.test.ts).
+      d.exec('DELETE FROM restore_holds; DELETE FROM automation_runs');
       d.run("INSERT INTO events (id, platform, type, source_id, occurred_at, received_at, user_id, user_login, user_display_name, data, is_test) VALUES ('EVT', 'twitch', 'channel_points', 'EVT', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '7', 'u', 'U', ?, 0)", [JSON.stringify(event)]);
       d.run("INSERT INTO event_deliveries (event_id, subscriber, status, attempts, next_attempt_at, updated_at) VALUES ('EVT', ?, 'pending', 1, 0, 1)", [AUTOMATION_SUBSCRIBER]);
       run(d, reward, { id: 'riscatto', status: 'queued', started_at: null, source: 'event:EVT:t', args: JSON.stringify({ __eventRef: { eventId: 'EVT', runId: 'riscatto' }, __actor: 'twitch:u' }) });

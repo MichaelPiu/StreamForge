@@ -1,7 +1,7 @@
 import type { Database } from '../../core/db/database.ts';
 
 /**
- * Sospensione dei Channel Rewards dopo un ripristino (D-93, protocollo 2, Step 4.6.2c.3.2b).
+ * Sospensione dei Channel Rewards dopo un ripristino (D-93, dal protocollo 2, Step 4.6.2c.3.2b).
  *
  * Il backup riporta collegamenti accesi e riscatti a metà che nel frattempo possono essere già stati conclusi. Qui i collegamenti si
  * spengono e ciò che è rimasto aperto si registra in `restore_holds`: nulla si consegna, si rilascia o si chiede a Twitch.
@@ -10,8 +10,7 @@ import type { Database } from '../../core/db/database.ts';
  * - Le righe dei riscatti non cambiano mai: la sospensione esiste solo in `restore_holds`.
  * - Una sola sospensione attiva per elemento (N3): quella già presente resta com'è, con ripristino, motivo e valori originali.
  *
- * Registrare non basta a far rispettare una sospensione: consegna, CP9, E7 ed E8 non la consultano ancora (.3.4). Fino ad allora i
- * riscatti sono fermi solo perché il loro collegamento è spento.
+ * Qui si registra soltanto: a rispettare le sospensioni sono consegna, CP9, E7, E8 e il motore.
  */
 export interface ChannelRewardHolds {
   /** Nuove sospensioni di collegamenti. */

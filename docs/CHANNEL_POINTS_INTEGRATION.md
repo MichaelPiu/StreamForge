@@ -676,7 +676,7 @@ notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
 | arresto ordinario | verificato in `p4-channel-rewards-operational.test.ts` |
 | `SIGKILL` del processo | verificato qui |
 | mancanza di corrente | **non verificata**: dipende anche da sistema operativo, filesystem e disco |
-| ripristino di un backup | **non protetto**: D-93 non è completa (oggi revoche di sessioni e Bridge, collegamenti spenti, riscatti, esecuzioni e consegne pertinenti sospesi; Automation, Event Bus, CP9, consegna, E7 ed E8 le rispettano; mancano F4, G12 e la validazione integrata). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
+| ripristino di un backup | protetto per ciò che il backup contiene ([protocollo 4](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040)); mancano recupero amministrativo, riattivazione e politica dei riscatti assenti dal backup (4.6.3). Un riavvio riapre l'ultimo stato, un ripristino ne riporta uno vecchio |
 
 **Audit.** Registro, operazione d'inventario e intenzione sono lo stato operativo e si salvano nella stessa transazione. La voce di audit è solo una traccia
 e si scrive **dopo** il COMMIT: un arresto in quell'istante può lasciarla mancante per sempre. Il recupero non la legge: senza quella voce non ripartono
@@ -693,8 +693,7 @@ Non è una garanzia di una sola applicazione su Twitch: se la risposta si perde,
 
 ### Prima di attivare i collegamenti
 
-Servono ancora: protezione dopo un ripristino (**D-93**), decisione definitiva sui due limiti provvisori, correzione della sveglia dei nuovi tentativi
-(obbligatoria prima dei tentativi Channel Points), wrapper operativi coerenti con E7 e attivazione (Step 4.6.2d), collegamenti di tipo `action`
+Servono ancora: la parte amministrativa di **D-93** (4.6.3), decisione definitiva sui due limiti provvisori, wrapper operativi coerenti con E7 e attivazione (Step 4.6.2d), collegamenti di tipo `action`
 (D-84, D-87), recupero amministrativo delle intenzioni aperte (Step 4.6.3), Dashboard e validazione finale Channel Points, registrazione in
 `DECISIONS.md` delle decisioni ancora mancanti (D-92, D-93, D-94).
 
@@ -875,13 +874,10 @@ le due esecuzioni possono procedere insieme.
 **Debugger all'arresto del server.** L'arresto annulla le sessioni ma non attende quelle ferme su un nodo non interrompibile: la riga resta
 `running`, il motore prova a scriverla a database chiuso e al riavvio diventa `interrupted`. Nessun nodo nuovo parte.
 
-**Ripresa di un'esecuzione ritardata.** Se la scadenza di un nuovo tentativo cade nell'istante tra la ricerca in coda e il calcolo della prossima
-sveglia, la sveglia non viene impostata: l'esecuzione resta in coda, senza perdersi, fino alla successiva attività del motore.
-Va corretto **prima** di introdurre i nuovi tentativi dei Channel Points.
-
 **«Annullata» nella Dashboard** può comparire anche se l'esecuzione era già conclusa: la pagina non guarda l'esito restituito dall'API.
 
-Il difetto dei rami paralleli è invece corretto: vedi la sezione seguente.
+Il difetto dei rami paralleli è invece corretto: vedi la sezione seguente. È corretta anche la **ripresa di un'esecuzione ritardata**: se la scadenza cade tra la ricerca in coda e il
+calcolo della prossima sveglia, il motore ricontrolla una volta e la fa partire, senza verifiche periodiche.
 
 ## Rami paralleli: quando un'esecuzione è davvero finita (in sviluppo per la 0.4.0)
 
@@ -1153,10 +1149,10 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 
 ## Ripristino di un backup: finalizzazione durevole (in sviluppo per la 0.4.0)
 
-> **D-93 non è completa.** Questa parte (Step 4.6.2c.3.1, .3.2b, .3.3b, .3.4b, .3.4c e .3.4d) garantisce che, dopo un ripristino, le revoche (sessioni e dispositivi
-> Bridge), lo spegnimento dei collegamenti, le [sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040) e l'audit avvengano sempre, prima che
-> parta qualunque modulo. Comprende le esecuzioni e le consegne che potrebbero ripetere effetti su un riscatto. Automation, l'Event Bus,
-> CP9, la consegna, E7 ed E8 [rispettano le sospensioni](#sospensioni-rispettate). **Da sola questa parte non va pubblicata**, e i collegamenti restano non attivabili.
+> **D-93 è completa per le protezioni automatiche, non per il recupero.** Dopo un ripristino, prima che parta qualunque modulo, avvengono
+> sempre: revoca di sessioni e dispositivi Bridge, spegnimento dei collegamenti, [sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040)
+> di riscatti, esecuzioni, derivate e consegne, contrassegno di ciò che riparte con limiti, audit. Automation, l'Event Bus, CP9, la consegna, E7 ed E8
+> [le rispettano](#sospensioni-rispettate). Mancano rilascio, riattivazione e politica dei riscatti assenti dal backup (4.6.3): i collegamenti restano non attivabili.
 
 ### Il difetto corretto
 
@@ -1189,7 +1185,8 @@ Nella cartella `restore/` dei dati. Dall'inizio dell'applicazione alla finalizza
 4. Rimozione di `pending.json` e fsync della cartella.
 5. Apertura del database, verifica che corrisponda al marker, migrazioni, `keys.open()`.
 6. **Finalizzazione**, pulizia dei temporanei, sincronizzazione di `restore/` e `keys/`, infine rimozione di `finalize.json`.
-7. Solo ora `host.init()`, connettori, motore Automation, bus e integrazioni.
+7. [Controllo obbligatorio delle sospensioni](#controllo-obbligatorio-allavvio), a ogni avvio, anche senza un ripristino.
+8. Solo ora `host.init()`, connettori, motore Automation, bus e integrazioni.
 
 Non dipende dal modulo Community, da Twitch né dallo stato di blocco delle chiavi. Senza marker l'avvio è quello di sempre.
 
@@ -1197,7 +1194,7 @@ Non dipende dal modulo Community, da Twitch né dallo stato di blocco delle chia
 
 Una sola transazione con `synchronous = FULL`, in quest'ordine: revoca delle sessioni, revoca dei dispositivi Bridge, riga in
 `restore_finalizations` (le sospensioni vi fanno riferimento), sospensione e spegnimento dei collegamenti, sospensione dei riscatti,
-delle esecuzioni e delle consegne, audit `backup.restored`. Il marker si toglie solo dopo aver riletto la riga di finalizzazione.
+delle esecuzioni, delle loro derivate e delle consegne, contrassegni, audit `backup.restored`. Il marker si toglie solo dopo aver riletto la riga di finalizzazione.
 
 - **Idempotenza.** Un `restoreId` già registrato non ripete revoche, sospensioni né audit: resta da togliere il marker. Si guarda la registrazione, mai l'audit.
 - **Protocollo.** Dice che cosa ha scritto la transazione, non che cosa controlla il codice in esecuzione: i controlli di consegna, CP9, E7 ed E8 non sono
@@ -1207,9 +1204,10 @@ delle esecuzioni e delle consegne, audit `backup.restored`. Il marker si toglie 
   |---|---|
   | 1 | revoca di sessioni e dispositivi Bridge, con audit |
   | 2 | protocollo 1, più collegamenti spenti e sospesi e riscatti aperti sospesi |
-  | 3 (attuale) | protocollo 2, più esecuzioni pertinenti fermate e sospese, consegne pertinenti ad Automation `dead` e sospese. **Non** attesta i controlli di .3.4 |
+  | 3 | protocollo 2, più esecuzioni pertinenti fermate e sospese, consegne pertinenti ad Automation `dead` e sospese |
+  | 4 (attuale) | protocollo 3, più [derivate delle sospese](#derivate-g12), anche concluse, e [contrassegno](#contrassegno-f4) di esecuzioni pertinenti in coda, timer a scatto singolo accesi, scatti in attesa |
 
-  Le righe con protocollo 1 o 2 restano come sono: nessuna conversione e nessuna sospensione retroattiva. Con un marker residuo la riga vale solo se il suo `protocol` è
+  Le righe con protocollo 1, 2 o 3 restano come sono: nessuna conversione e nessuna sospensione retroattiva. Con un marker residuo la riga vale solo se il suo `protocol` è
   **esattamente** quello della versione in uso: altrimenti l'avvio è bloccato, senza convertire o riscrivere la riga, senza nuove revoche né audit e
   con il marker conservato.
 - **Errore prima o durante il commit:** tutto annullato, marker conservato, avvio bloccato; il prossimo avvio ripete da capo.
@@ -1221,16 +1219,29 @@ delle esecuzioni e delle consegne, audit `backup.restored`. Il marker si toglie 
 
 | Situazione | Esito |
 |---|---|
-| backup precedente a `core/0011`, compreso lo schema 0.3.0 | migrazioni, poi finalizzazione con protocollo 3 |
-| backup che contiene righe storiche con protocollo 1 o 2 | conservate; il nuovo ripristino ha la sua riga con protocollo 3 |
-| ripristino preparato da una versione precedente e non finalizzato | finalizzato con protocollo 3 |
-| marker residuo e riga di quel ripristino con protocollo 3 | si riprende la pulizia, senza ripetere nulla |
-| marker residuo e riga di quel ripristino con protocollo 1, 2, successivo o sconosciuto | **avvio bloccato**, nulla cambia |
-| righe con protocollo 1 o 2 senza marker | avvio normale, nessuna azione retroattiva |
+| backup precedente a `core/0011`, compreso lo schema 0.3.0 | migrazioni, poi finalizzazione con protocollo 4 |
+| backup che contiene righe storiche con protocollo 1, 2 o 3 | conservate; il nuovo ripristino ha la sua riga con protocollo 4, e le sospensioni già attive bastano a riconoscere le derivate |
+| ripristino preparato da una versione precedente e non finalizzato | finalizzato con protocollo 4 |
+| marker residuo e riga di quel ripristino con protocollo 4 | si riprende la pulizia, senza ripetere nulla |
+| marker residuo e riga di quel ripristino con protocollo 1, 2, 3, successivo o sconosciuto | **avvio bloccato**, nulla cambia |
+| righe con protocollo 1, 2 o 3 senza marker | avvio normale, nessuna azione retroattiva |
 
-Il quinto caso riguarda chi aggiorna mentre `finalize.json` di un ripristino già finalizzato con protocollo 1 o 2 non si è ancora potuto togliere (solo versioni
-di sviluppo: i protocolli 1 e 2 non sono mai stati pubblicati). Non si completa da sé perché, a marker presente, quel server può aver già lavorato. **Prima
-della pubblicazione serve una procedura validata per gli aggiornamenti con marker residui incompatibili.**
+Il quinto caso riguarda chi aggiorna mentre `finalize.json` di un ripristino già finalizzato da una versione di sviluppo non si è ancora potuto togliere (i protocolli
+1, 2 e 3 non sono mai stati pubblicati). Non si completa da sé perché, a marker presente, quel server può aver già lavorato. **Non eliminare il marker a mano.**
+
+1. Fermare StreamForge e copiare tutta la cartella dei dati.
+2. Avviare la **stessa versione** che ha finalizzato il ripristino, finché conclude la pulizia: il marker lo toglie lei, senza ripetere nulla.
+3. Quando `restore/finalize.json` non c'è più, aggiornare.
+
+Se quella versione non è più disponibile, ripristinare di nuovo il backup originale in una cartella dei dati nuova. La procedura dà una pulizia conclusa, **non**
+le protezioni del protocollo 4: quelle le ha solo un ripristino finalizzato con il 4. Il passo 2 e il passo 3 sono provati nella suite con la versione corrente e una
+riga riportata al protocollo 3; non con un'immagine di sviluppo precedente.
+
+### Controllo obbligatorio all'avvio
+
+Dopo le migrazioni e l'eventuale finalizzazione, e prima di qualunque modulo, StreamForge verifica che `restore_holds` e `restore_finalizations` esistano con le colonne previste, che
+ci sia l'indice `restore_holds_active` e che le sospensioni si leggano. Altrimenti si ferma con `holds_unavailable`: nessuna coda, consegna o integrazione parte e
+il database non cambia. «Tabella assente» vale «nessuna sospensione» solo per un bus creato da solo, fuori da `buildApp`.
 
 ### Marker non validi
 
@@ -1238,7 +1249,7 @@ Avvio bloccato con `RestoreSafetyError`, senza modificare i file e senza citarne
 versione sconosciuta o con campi mancanti o in più (`finalize.json`); se i due marker sono di operazioni diverse; se il database manca o non è
 quello del marker. Nessun identificativo viene inventato.
 
-**Non esiste ancora una procedura di recupero dei marker**: ne servirà una esplicita e validata. Nel frattempo non eliminare i file in `restore/`:
+**Per un marker danneggiato o di un altro database non esiste una procedura di recupero** oltre a un nuovo ripristino del backup in una cartella dei dati nuova. Nel frattempo non eliminare i file in `restore/`:
 senza marker il server partirebbe con le protezioni non applicate. Vale anche per il ritorno manuale ai dati di `backups/pre-restore-*`: con un
 `finalize.json` ancora presente il database vecchio non corrisponde e l'avvio resta bloccato.
 
@@ -1294,7 +1305,7 @@ e si riprova. Senza un ripristino da finalizzare non si pulisce nulla.
 
 ### Verificato
 
-`restore-safety.test.ts` (125 test), con StreamForge intero in un processo figlio e dati temporanei:
+`restore-safety.test.ts`, con StreamForge intero in un processo figlio e dati temporanei:
 
 - i punti di arresto con `SIGKILL` reale, da prima dell'applicazione a dopo la rimozione del marker finale, più arresti in sequenza e riavvii ripetuti;
 - marker vuoti, danneggiati, alterati, incompatibili, database scambiato o mancante: file invariati e nessun modulo avviato;
@@ -1329,15 +1340,12 @@ In più, una volta e fuori dalla suite: backup creato dal codice server della 0.
 
 ### Mancano, per completare D-93
 
-[Modifica di un'azione prima che parta](#limite-provvisorio-f4) e legame con le esecuzioni sospese oltre la cronologia (.3.4e); revisione complessiva (.3.4f), con il
-controllo esplicito all'avvio che `restore_holds` esista e la sua prova permanente;
-validazione integrata (.3.5), recupero amministrativo e riattivazione (4.6.3). La politica per i riscatti assenti dal backup è **provvisoria**: il solo limite
-temporale non basta e serve una decisione prima dell'attivazione.
+Recupero amministrativo, rilascio e riattivazione (4.6.3), e la politica dei [riscatti assenti dal backup](#riscatti-assenti). Le protezioni che agiscono da sole sono concluse.
 
 ## Sospensioni dopo un ripristino (in sviluppo per la 0.4.0)
 
-> **Registrare una sospensione non basta a farla rispettare.** Step 4.6.2c.3.2b, .3.3b, .3.4b, .3.4c e .3.4d, protocollo 3. La rispettano
-> [Automation, l'Event Bus](#sospensioni-rispettate), [CP9](#cp9-sospensioni) e [consegna, E7 ed E8](#consegna-sospensioni): D-93 resta incompleta e i collegamenti restano non attivabili.
+> Protocollo 4. Le sospensioni le rispettano [Automation, l'Event Bus](#sospensioni-rispettate), [CP9](#cp9-sospensioni) e
+> [consegna, E7 ed E8](#consegna-sospensioni). I collegamenti restano non attivabili.
 
 Un backup riporta collegamenti accesi e riscatti a metà che nel frattempo possono essere stati conclusi. Durante la finalizzazione,
 `channel-rewards-restore.ts` spegne i collegamenti e registra in `restore_holds` ciò che era aperto. Solo SQL sincrono: nessuna richiesta a Twitch,
@@ -1401,13 +1409,57 @@ sospensione, non a un errore. Un errore SQL o di scrittura, invece, annulla tutt
 memoria solo durante la finalizzazione.
 
 Cambiano solo `status` (`interrupted`), `finished_at` ed `error`, che conserva anche l'errore precedente. Argomenti, registro, traccia, tentativo e date restano:
-un annullamento richiesto prima del backup resta leggibile e distinto dalla sospensione. Le esecuzioni già concluse non si riaprono.
+un annullamento richiesto prima del backup resta leggibile e distinto dalla sospensione. Le esecuzioni già concluse non si riaprono e, se non sono derivate, non si sospendono.
 
 Un'esecuzione reale sospesa prima di partire compare con modalità «sconosciuta»: Riesegui, simulazione ed Esegui davvero la rifiutano (`restore_hold`). La modalità determinabile prima della
 sospensione è in `previous`: serve a chi esamina il caso, **non autorizza** a eseguire effetti reali.
 
 Una vecchia riesecuzione di una simulazione, ancora in coda, si sospende: solo una sessione del debugger dimostrabilmente simulata è esclusa. `previous` ne
 riporta comunque la modalità d'origine.
+
+<a id="derivate-g12"></a>
+
+### Derivate di un'esecuzione sospesa (G12)
+
+Ripetere un'esecuzione è lo stesso lavoro. Se almeno una è sospesa, da questo ripristino o da uno precedente, si sospendono con **una riga propria** anche le sue derivate, vive o
+concluse: così la protezione non dipende dagli anelli intermedi, che la cronologia può eliminare. Contano solo legami scritti dal server.
+
+| Motivo | Quando |
+|---|---|
+| `run_derived` | Riesegui, nuovo tentativo, simulazione o Esegui davvero, a qualunque distanza da una sospesa |
+| `run_attempt` | altro tentativo dello stesso lavoro, anche precedente (E4-5) |
+| `run_derived_unknown` | il legame si interrompe, manca o è in contrasto, e nulla prova che non porti a una sospesa |
+
+- **Prova contraria.** Chi ripete un'esecuzione non ne cambia mai l'azione: se nessuna sospesa ha la stessa azione, non è una derivata. Se nasce da un evento, basta un evento d'avvio diverso.
+  La sola coincidenza di azione o famiglia non diventa mai `run_derived`.
+- **Simulazioni (E4-12).** Una sessione del debugger ricorda nella propria riga che cosa ripete (`__replayOf`, scritto solo dal server). Senza quel legame
+  decide l'audit, che dice anche quando non ripete nulla; se manca o è in contrasto, resta indeterminata (E4-6).
+- **Restano fuori** gli avvii indipendenti, l'originale di un Riesegui sospeso (G2) e le azioni accodate (`action:`).
+- Una sessione simulata ancora aperta e senza alcuna prova non si sospende: riceve il contrassegno, e all'avvio si chiude e non si può ripetere.
+- Di una conclusa cambia solo `restore_holds`: riga, esito e registro restano identici. Resta in cronologia finché la sospensione è attiva.
+- Se la riga di una sospesa non esiste più, la sua azione non si conosce: ogni legame interrotto resta indeterminato. Oltre 500.000 derivate non si calcola nulla e si sospendono tutte.
+
+<a id="contrassegno-f4"></a>
+
+### Ciò che riparte con limiti (F4)
+
+Il contrassegno `__restored` è una restrizione riservata al motore: chi lo porta esegue i nodi ordinari, ma si ferma e resta sospeso (`run_blocked`) prima di un nodo che consegna o
+aggiorna un riscatto, o che può farlo in modo non verificabile (script, rete, evento personalizzato, acquisto, OBS diretto, Bridge). Si trasmette a ciò che l'esecuzione produce. Lo ricevono:
+
+| Elemento | Perché |
+|---|---|
+| esecuzione pertinente lasciata in coda | la sua azione può cambiare prima che parta |
+| timer **a scatto singolo** acceso | può essere già scattato dopo il backup: riparte, ma non ripete lavoro sensibile |
+| scatto di timer o pianificazione non ancora consegnato, e ciò che ha già accodato | può essere già stato elaborato |
+
+Un contrassegno già presente si conserva e riceve il nuovo ripristino (al massimo 16); uno illeggibile o di un'altra versione, o già presente su uno scatto, resta com'è e limita comunque.
+
+**Timer periodici e pianificazioni non sono limitati**: i loro scatti successivi sono lavoro nuovo, e una pianificazione scatta solo nel minuto corrente. Spegnere e riaccendere un timer dalla
+Dashboard è una scelta dell'amministratore e lo libera.
+
+**F4 non è una protezione causale universale (E4-26).** La restrizione segue solo i legami che StreamForge conosce con certezza. Un evento esterno autentico, provocato
+indirettamente da un'esecuzione limitata ma non riconducibile a lei, è un fatto nuovo e parte libero. Non può però fingersi un riscatto, un amministratore o un'altra provenienza, e i
+riscatti e i collegamenti sospesi restano protetti da CP9, consegna, E7 ed E8.
 
 ### Consegne
 
@@ -1427,14 +1479,14 @@ un riscatto (predefinito: zero). D-93 non garantisce l'assenza di ogni effetto l
 
 ### Cronologia
 
-La pulizia dopo 7 giorni non elimina un'esecuzione con una sospensione **attiva**; dopo il rilascio torna la regola ordinaria. Esecuzioni collegate (madri e figlie) non
+La pulizia dopo 7 giorni non elimina un'esecuzione con una sospensione **attiva**; dopo il rilascio torna la regola ordinaria. Lo stesso vale per le derivate, che hanno la propria sospensione. Le altre esecuzioni collegate non
 sono protette: se vengono eliminate, una sospesa mai partita resta «sconosciuta», mai reale. Finché manca il rilascio (4.6.3) queste righe restano.
 Gli eventi e le consegne `dead` non vengono eliminati dalla pulizia del bus, che non cambia.
 
 ### Identità e idempotenza
 
 - Collegamento: il suo ID. Esecuzione: il suo ID. Consegna: `<ID evento>:<subscriber>`.
-- Motivi: `run_redemption` e `run_direct`, con il suffisso `_unknown` se gli effetti non sono certi; `delivery_redemption`. `previous` conserva per le esecuzioni stato,
+- Motivi: `run_redemption` e `run_direct`, con il suffisso `_unknown` se gli effetti non sono certi; `run_derived`, `run_derived_unknown` e `run_attempt`; `run_blocked` e gli altri scritti dal motore; `delivery_redemption`. `previous` conserva per le esecuzioni stato,
   tentativo, `notBefore`, `startedAt`, modalità e `cancelRequested`; per le consegne stato, tentativi, `nextAttemptAt` e `updatedAt`. Mai gli argomenti.
 - Riscatto: `twitch:<broadcaster_id>:<redemption_id>`, la stessa identità di inventario e audit (D-81). Non dipende dal
   collegamento e separa i canali.
@@ -1466,7 +1518,11 @@ Un solo `backup.restored` per ripristino, senza voci per riga, ID di riscatti o 
 | `runsIndeterminate` | tra le nuove, le esecuzioni di cui non si può stabilire che cosa raggiungano |
 | `runHoldsAlreadyActive`, `deliveryHoldsAlreadyActive` | esecuzioni e consegne che avevano già una sospensione attiva |
 | `runAnomalies`, `deliveryAnomalies` | tra queste, quelle di nuovo in coda o in corso (fermate ancora, senza una seconda sospensione) o con più di una sospensione attiva; ognuna conta una volta |
-| `runsUnchanged`, `deliveriesUnchanged` | esecuzioni e consegne ad Automation lasciate ripartire |
+| `runsUnchanged`, `deliveriesUnchanged` | esecuzioni e consegne ad Automation lasciate ripartire, comprese quelle con il contrassegno |
+| `runsDerivedHeld` | sospensioni nuove di derivate e di altri tentativi; non sono in `runsHeld` |
+| `runsDerivedIndeterminate` | tra queste, quelle con un legame non dimostrabile |
+| `runsRestricted`, `runsAlreadyRestricted` | esecuzioni lasciate al motore con un contrassegno nuovo, o che ne avevano già uno |
+| `timersRestricted`, `timerEventsRestricted` | timer a scatto singolo e scatti in attesa che ora lo portano |
 
 I primi sette conteggi riguardano solo collegamenti e riscatti, come nel protocollo 2.
 
@@ -1496,8 +1552,8 @@ l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai �
   come lei, a qualunque distanza finché le esecuzioni intermedie sono in cronologia. Il legame è `source`, scritto dal server, mai un argomento. Una derivata trovata in coda si ferma senza ricevere una
   sospensione propria: rilasciata l'originale, può essere rieseguita.
 - **Che cosa non si propaga.** Un'azione accodata (`action:`) e gli eventi prodotti da un'esecuzione sospesa sono lavoro distinto: contano solo le loro sospensioni.
-  Una sessione del debugger non ricorda da quale esecuzione è nata, se non
-  nell'audit: una simulazione creata prima di questa versione non è riconoscibile come derivata. Nulla si deduce dagli argomenti.
+  Una sessione del debugger ricorda da quale esecuzione è nata; per quelle create prima di questa versione vale solo ciò che ha stabilito la finalizzazione. Nulla si deduce dagli
+  argomenti dell'utente.
 - **Il legame si perde con la cronologia.** La pulizia all'avvio conserva l'esecuzione sospesa, ma elimina dopo 7 giorni le sue derivate concluse. Le derivate dirette restano sempre
   riconoscibili; una di secondo grado o oltre, già presente nel backup, no: rifiutata oggi, può tornare rieseguibile **con effetti reali** quando l'anello
   intermedio viene eliminato. Non riguarda solo le vecchie versioni: basta rieseguire un'esecuzione ancora in coda, rieseguire la copia e ripristinare un backup preso allora.
@@ -1609,8 +1665,22 @@ sovrappongono in ogni caso: nessun rallentamento attribuibile alla modifica.
 | 0 | 0 | 120.000: tre per ognuno di 40.000 elementi fermi | 40.000 | 57–121 ms | 56–121 ms | < 0,1 MB | 4–6 MB |
 | 0 | 10.000 | 40.000: due per ognuno di 20.000 elementi, metà di nuovo aperti | 20.000 | 109–167 ms | 110–175 ms | 3 MB | 8–11 MB |
 
+Derivate (G12), codice definitivo, **una** misura per riga su un Mac, non su ARM64 né UmbrelOS; tempo della sola parte Automation della finalizzazione:
+
+| Cronologia | Sospese | Derivate concluse | Tempo | WAL | Memoria |
+|---|---|---|---|---|---|
+| 100.000 | 0 | 0 | 17 ms | 0 | 0 |
+| 100.000 | 100 | 1.000 | 68 ms | 0,5 MB | < 1 MB |
+| 100.000 | 1.000 | 50.000 | 1,6 s | 19 MB | 79 MB |
+| 0 | 1 | 20.000 in catena | 0,3 s | 7 MB | 17 MB |
+
 ### Verificato
 
+- `restore-genealogy.test.ts` (36 test): derivate, simulazioni con e senza prove, anelli eliminati, retention, ripristini successivi, contrassegni, timer e scatti, controllo all'avvio con
+  tabella assente, incompleta o illeggibile, sveglia dei nuovi tentativi; in parte con il server intero. 20 alterazioni volute del codice nuovo, in una copia esterna: tutte rilevate.
+- Protocollo 4 in `restore-safety.test.ts`: `SIGKILL` reale in cinque punti prima del commit e dopo il commit, backup con una sospensione del protocollo 3, marker residuo incompatibile.
+- Una volta, fuori dalla suite: backup creato e preparato dal codice vero della **0.3.0** e della versione di sviluppo con il protocollo 3, ripristinato dal codice nuovo, riavviato, e poi preparato e
+  ripristinato di nuovo. Stesso esito nelle due origini; `integrity_check` e `foreign_key_check` senza errori. Dati sintetici, nessuna prova su UmbrelOS.
 - `channel-rewards-restore.test.ts` (35 test): SQLite vero con lo schema completo e la finalizzazione vera, senza avviare i moduli. Matrici dei collegamenti e delle 48
   combinazioni, identità, sospensioni preesistenti, rilasciate e doppie, 10.000 riscatti; errori SQL veri in ogni fase e `COMMIT` rifiutato, con confronto di
   **tutte** le tabelle; inventario, punti, azioni, trigger e riscatti invariati; nessuna chiamata di rete.
@@ -1641,18 +1711,20 @@ sovrappongono in ogni caso: nessun rallentamento attribuibile alla modifica.
 
 - Un avvio nuovo e indipendente non è fermato dalla sospensione di un'**esecuzione**. Se riguarda un riscatto o un collegamento sospeso lo fermano consegna, CP9, E7 ed E8; gli
   altri effetti dell'azione avvengono.
-- **Database già finalizzati con il protocollo 3.** Nessuna conversione né sospensione retroattiva: sono protetti solo gli elementi sospesi allora. Prima della
-  pubblicazione serve una procedura esplicita per i database di sviluppo interessati e per i marker non compatibili; oggi non esiste.
+- **Database già finalizzati con il protocollo 3.** Nessuna conversione né sospensione retroattiva: sono protetti solo gli elementi sospesi allora. Per avere le protezioni del
+  protocollo 4 serve un nuovo ripristino. Riguarda solo versioni di sviluppo.
 - **Riesecuzione di un'esecuzione conclusa prima del backup.** Non è sospesa e si può rieseguire: può ripetere effetti già avvenuti. Problema aperto, da esaminare
   prima dell'attivazione insieme al recupero amministrativo.
-- <a id="limite-provvisorio-f4"></a>**Azione modificata prima che parta (F4, provvisorio).** Un'esecuzione in coda non pertinente riparte. Se dopo il riavvio e prima
-  che parta, per esempio con la coda in pausa, qualcuno modifica la sua azione, si esegue la versione nuova senza sospensione. Vale anche per
-  gli avvii amministrativi diretti. **Non risolto**: approvato un contrassegno persistente riservato al motore, con il protocollo 4, da realizzare in .3.4e.
+- <a id="limite-provvisorio-f4"></a>**Azione modificata prima che parta (F4).** Coperta dal [contrassegno](#contrassegno-f4). Un'esecuzione che **non** nasce da un riscatto, da un avvio amministrativo o da
+  uno scatto non lo riceve: non ha l'autorità di toccare un riscatto, ma se nel frattempo la sua azione cambia esegue la versione nuova.
+- **Timer a scatto singolo:** riparte per l'intervallo intero e può ripetere effetti ordinari, come un messaggio in chat. Un'azione che usa rete o script si ferma e resta sospesa.
 - Chi usa script o richieste di rete vedrà sospese più esecuzioni, anche innocue.
 - I wrapper ad azione hanno bisogno di protezioni proprie: spegnere il collegamento non spegne azione e trigger.
 - Non esistono recupero amministrativo, rilascio o riattivazione (4.6.3): una sospensione resta attiva.
-- **Riscatti assenti dal backup: politica provvisoria, non realizzata.** Una data non prova che un riscatto non sia già stato elaborato prima del ripristino.
-  Nessuna soglia, margine, confronto con i dati precedenti o recupero da Twitch: si decide nella progettazione di 4.6.3.
+- <a id="riscatti-assenti"></a>**Riscatti assenti dal backup (A7): decisione aperta, bloccante per l'attivazione.** Sono diversi da quelli registrati, che hanno una sospensione propria. Oggi non
+  possono rientrare da soli: il loro evento non è nel database, i collegamenti sono spenti senza `active_since` e, alla riattivazione, ciò che è stato riscattato prima è rifiutato
+  (`before_activation`). Quel confronto usa però l'orologio locale e la data di Twitch: **non è una prova sufficiente** che il riscatto non sia già stato elaborato. Prima di attivare servono una
+  conferma esplicita e il divieto di importare riscatti precedenti (4.6.2d, 4.6.3).
 - `SIGKILL` non equivale a una mancanza di corrente, che non è verificata.
 
 ## Collegamento Twitch: sessioni, rinnovi e disconnessione (in sviluppo per la 0.4.0)

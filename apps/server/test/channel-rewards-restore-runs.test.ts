@@ -497,7 +497,7 @@ describe('sospensioni già presenti (N3)', () => {
     const was = holds(db);
     const d = restore(db, dir);
     expect(d).toMatchObject({ ...NONE, ...LINKS, holdsAlreadyActive: 3, duplicateActiveHolds: 2, runHoldsAlreadyActive: 5, runAnomalies: 4, deliveryHoldsAlreadyActive: 3, deliveryAnomalies: 2 });
-    expect(Object.keys(d).sort()).toEqual(['restoreId', 'protocol', 'backupCreatedAt', 'preRestoreDir', 'sessionsRevoked', 'bridgeDevicesRevoked', ...Object.keys(LINKS), ...Object.keys(NONE)].sort());
+    expect(Object.keys(d).sort()).toEqual(['restoreId', 'protocol', 'backupCreatedAt', 'preRestoreDir', 'sessionsRevoked', 'bridgeDevicesRevoked', ...Object.keys(LINKS), ...Object.keys(NONE), 'runsDerivedHeld', 'runsDerivedIndeterminate', 'runsRestricted', 'runsAlreadyRestricted', 'timersRestricted', 'timerEventsRestricted'].sort());
     expect(holds(db)).toEqual(was);
     expect(rows(db, "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'backup.restored'")).toEqual([{ n: 1 }]);
   });
@@ -591,9 +591,10 @@ describe('una sola transazione', () => {
     expect(dump(db, CHANGED)).toEqual(before);
     expect(net).not.toHaveBeenCalled();
     expect(details).toEqual({
-      restoreId: 'r1', protocol: 3, backupCreatedAt: '2026-01-01', preRestoreDir: 'pre', sessionsRevoked: 1, bridgeDevicesRevoked: 0,
+      restoreId: 'r1', protocol: 4, backupCreatedAt: '2026-01-01', preRestoreDir: 'pre', sessionsRevoked: 1, bridgeDevicesRevoked: 0,
       linksHeld: 0, linksDisabled: 0, linkAnomalies: 0, redemptionsHeld: 0, redemptionAnomalies: 0, holdsAlreadyActive: 0, duplicateActiveHolds: 0,
       ...NONE, runsHeld: 3, runsUnchanged: 1, deliveriesHeld: 3,
+      runsDerivedHeld: 0, runsDerivedIndeterminate: 0, runsRestricted: 1, runsAlreadyRestricted: 0, timersRestricted: 0, timerEventsRestricted: 0,
     });
   });
 

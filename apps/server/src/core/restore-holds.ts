@@ -27,6 +27,26 @@ export function tracksHolds(db: Database): boolean {
   return db.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'restore_holds'") !== undefined;
 }
 
+/**
+ * Prima di avviare qualunque servizio: l'applicazione non parte se non può sapere che cosa è sospeso. `tracksHolds` non basta, perché legge
+ * «tabella assente» come «nessuna sospensione». Lancia se manca una tabella, una colonna o l'indice, o se una lettura non riesce.
+ */
+export function requireHolds(db: Database): void {
+  const has = (table: string, columns: string[]) => {
+    const found = new Set(db.all<{ name: string }>('SELECT name FROM pragma_table_info(?)', [table]).map((c) => c.name));
+    const missing = columns.filter((c) => !found.has(c));
+    if (missing.length) throw new Error(`${table}: ${found.size ? `mancano ${missing.join(', ')}` : 'tabella assente'}`);
+  };
+  has('restore_finalizations', ['restore_id', 'protocol', 'binding', 'finalized_at']);
+  has('restore_holds', ['id', 'restore_id', 'kind', 'ref', 'reason', 'previous', 'held_at', 'released_at', 'released_by']);
+  // Una vista con lo stesso nome avrebbe le colonne ma non accetterebbe scritture.
+  if (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sqlite_master WHERE (type = 'table' AND name = 'restore_holds') OR (type = 'index' AND name = 'restore_holds_active' AND tbl_name = 'restore_holds')")!.n !== 2) throw new Error('restore_holds: tabella o indice non riconosciuti');
+  // Letture vere, su tutte le righe: un tipo sconosciuto o un rilascio incoerente non si interpretano.
+  const odd = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM restore_holds WHERE kind NOT IN ('link', 'redemption', 'run', 'delivery') OR (released_at IS NULL) <> (released_by IS NULL)")!.n;
+  if (odd) throw new Error(`restore_holds: ${odd} righe non riconosciute`);
+  isHeld(db, 'run', '');
+}
+
 /** Richiesta esplicita su un elemento sospeso: nulla è cambiato. */
 export class RestoreHoldError extends Error {
   constructor(message: string) {

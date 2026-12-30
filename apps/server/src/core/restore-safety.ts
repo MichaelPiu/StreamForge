@@ -9,7 +9,7 @@ import type { Migration } from './db/migrate.ts';
 import type { Logger } from './logger.ts';
 
 /**
- * Finalizzazione durevole di un ripristino (D-93, Step 4.6.2c.3.1, .3.2b e .3.3b).
+ * Finalizzazione durevole di un ripristino (D-93, Step 4.6.2c.3).
  *
  * Dopo un ripristino alcune protezioni vanno applicate prima che parta qualunque modulo. Finché non sono confermate su disco esiste
  * sempre almeno un marker nella cartella `restore/`: `pending.json` (ripristino da applicare), poi `finalize.json` (applicato, da
@@ -17,11 +17,12 @@ import type { Logger } from './logger.ts';
  *
  * Il protocollo dice che cosa ha scritto la transazione, non che cosa controlla il codice in esecuzione:
  * 1 = revoca di sessioni e dispositivi Bridge, con audit; 2 = protocollo 1, più collegamenti Channel Points spenti e sospesi e riscatti
- * aperti sospesi; 3 = protocollo 2, più esecuzioni e consegne ad Automation pertinenti fermate e sospese. Nessun percorso consulta ancora
- * le sospensioni (consegna, CP9, E7, E8, Riesegui, Riprova): D-93 non è completa. Chi in futuro aggiungerà protezioni dovrà usare un numero
- * maggiore; le righe già scritte non si convertono.
+ * aperti sospesi; 3 = protocollo 2, più esecuzioni e consegne ad Automation pertinenti fermate e sospese; 4 = protocollo 3, più le derivate
+ * delle esecuzioni sospese, anche concluse (G12), e il contrassegno di ciò che riparte con limiti (F4): esecuzioni pertinenti in coda, timer a
+ * scatto singolo accesi, scatti già in attesa. Chi in futuro aggiungerà protezioni dovrà usare un numero maggiore; le righe già scritte non
+ * si convertono.
  */
-export const RESTORE_PROTOCOL = 3;
+export const RESTORE_PROTOCOL = 4;
 
 export const RESTORE_SAFETY_MIGRATIONS: Migration[] = [
   {
@@ -58,7 +59,7 @@ export const RESTORE_SAFETY_MIGRATIONS: Migration[] = [
   },
 ];
 
-export type RestoreSafetyCode = 'pending_invalid' | 'marker_invalid' | 'marker_version' | 'protocol_mismatch' | 'marker_mismatch' | 'not_associated' | 'sync_failed' | 'not_confirmed';
+export type RestoreSafetyCode = 'pending_invalid' | 'marker_invalid' | 'marker_version' | 'protocol_mismatch' | 'marker_mismatch' | 'not_associated' | 'sync_failed' | 'not_confirmed' | 'holds_unavailable';
 
 /** Avvio bloccato. Il messaggio non riporta mai il contenuto dei marker: `pending.json` può contenere una master key. */
 export class RestoreSafetyError extends Error {

@@ -11,7 +11,8 @@ import { type Logger, LogRing, createLogger } from './core/logger.ts';
 import { ModuleHost } from './core/modules.ts';
 import { KEY_MIGRATIONS, KeyManager } from './core/security/keys.ts';
 import { applyPendingRestore } from './core/backup.ts';
-import { RESTORE_SAFETY_MIGRATIONS, finalizeRestore, restoreToFinalize, verifyRestoredDatabase } from './core/restore-safety.ts';
+import { requireHolds } from './core/restore-holds.ts';
+import { RESTORE_SAFETY_MIGRATIONS, RestoreSafetyError, finalizeRestore, restoreToFinalize, verifyRestoredDatabase } from './core/restore-safety.ts';
 import { createHttp, type App } from './api/http.ts';
 import { AdminHub } from './api/admin-hub.ts';
 import type { AppContext } from './app-context.ts';
@@ -216,6 +217,13 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
       // Prima di `host.init()`: il motore e il bus riprendono solo ciò che trovano ancora in coda o in corso.
       hold: (restoreId, at) => ({ ...holdChannelRewards(db, restoreId, at), ...holdAutomation(db, automation.store, (id) => bus.getEvent(id), restoreId, at) }),
     });
+  }
+
+  // Con o senza un ripristino: un server che non può leggere le sospensioni non deve credere che non ce ne siano.
+  try {
+    requireHolds(db);
+  } catch (e) {
+    throw new RestoreSafetyError('holds_unavailable', `Sospensioni dopo un ripristino non verificabili (${e instanceof Error ? e.message : String(e)})`);
   }
 
   await host.init();

@@ -16,7 +16,7 @@ import { ADMIN_PASSWORD, call, cleanup, login, startServer, tempDir, type Sessio
 // il test, a riaprire il database originale. Il codice di produzione non cambia: nel figlio alcune funzioni sono avvolte per fermarsi o fallire.
 //
 // SIGKILL non è una mancanza di corrente: ciò che il processo ha già consegnato al sistema operativo sopravvive comunque. Gli errori di disco
-// sono simulati, salvo dove è detto. D-93 non è completa: nessun percorso consulta ancora le sospensioni.
+// sono simulati, salvo dove è detto. Mancano ancora il recupero amministrativo e la riattivazione (4.6.3).
 // Regole e casi delle sospensioni: channel-rewards-restore.test.ts e channel-rewards-restore-runs.test.ts.
 
 interface Rule { on: 'open' | 'rename' | 'rm' | 'fsync' | 'run' | 'exec' | 'commit'; match: string; when?: 'before' | 'after'; error?: string; /** L'errore si presenta una volta sola. */ once?: boolean; /** Quante corrispondenze lasciar passare. */ skip?: number }
@@ -198,8 +198,8 @@ async function expectCompleted(dir: string, b: Boot = {}, opts: { already?: bool
   const s = state(dir)!;
   expect(s).toMatchObject({ sessions: 0, activeBridges: 0, replaced: false, audits: 1, holds: opts.holds ?? 0, run: 'done', integrity: 'ok' });
   expect(s.finalizations).toHaveLength(1);
-  expect(s.finalizations[0]).toMatchObject({ protocol: 3, sessions_revoked: 1, bridge_devices_revoked: opts.bridges ?? 1 });
-  expect(s.details[0]).toMatchObject({ restoreId: s.finalizations[0]!.restore_id, protocol: 3, sessionsRevoked: 1, bridgeDevicesRevoked: opts.bridges ?? 1 });
+  expect(s.finalizations[0]).toMatchObject({ protocol: 4, sessions_revoked: 1, bridge_devices_revoked: opts.bridges ?? 1 });
+  expect(s.details[0]).toMatchObject({ restoreId: s.finalizations[0]!.restore_id, protocol: 4, sessionsRevoked: 1, bridgeDevicesRevoked: opts.bridges ?? 1 });
   expect(readdirSync(join(dir, 'restore'))).toEqual([]);
   return { r, s };
 }
@@ -572,7 +572,7 @@ describe.concurrent('marker residuo dopo il commit', () => {
     await killed(residual, { on: 'rm', match: 'finalize\\.json$', when: 'before' });
   }, 30_000);
 
-  for (const [name, value] of [['il protocollo 1, di una versione precedente', '1'], ['il protocollo 2, di una versione precedente', '2'], ['un protocollo successivo', '4'], ['un protocollo sconosciuto', '99'], ['un valore che non è un numero', "'x'"]] as const) {
+  for (const [name, value] of [['il protocollo 1, di una versione precedente', '1'], ['il protocollo 2, di una versione precedente', '2'], ['il protocollo 3, di una versione precedente', '3'], ['un protocollo successivo', '5'], ['un protocollo sconosciuto', '99'], ['un valore che non è un numero', "'x'"]] as const) {
     it(`registrazione con ${name}: bloccato, marker conservato, nessuna revoca né audit`, async () => {
       const dir = fresh(residual);
       sql(live(dir), (db) => db.exec(`UPDATE restore_finalizations SET protocol = ${value}; ${DEVICE('nuovo')}`));
@@ -584,7 +584,7 @@ describe.concurrent('marker residuo dopo il commit', () => {
       expect(state(dir)).toEqual(was);
       expect(was).toMatchObject({ activeBridges: 1, audits: 1 });
       // Era davvero il protocollo a fermarlo.
-      sql(live(dir), (db) => db.exec('UPDATE restore_finalizations SET protocol = 3'));
+      sql(live(dir), (db) => db.exec('UPDATE restore_finalizations SET protocol = 4'));
       const again = await boot(dir);
       expect(again.steps).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
       expect(state(dir)).toMatchObject({ activeBridges: 1, audits: 1 });
@@ -689,7 +689,7 @@ describe.concurrent('sospensioni Channel Points', () => {
     expectHeld(dir);
   });
 
-  it('protocollo 1 nel backup: registrazione conservata, nuova finalizzazione a 3; una sospensione attiva resta l’originale', async () => {
+  it('protocollo 1 nel backup: registrazione conservata, nuova finalizzazione a 4; una sospensione attiva resta l’originale', async () => {
     const dir = loaded();
     const OLD = { id: 'h', restore_id: 'vecchio', kind: 'redemption', ref: 'twitch:1:a', reason: 'originale', previous: '{"a":1}', held_at: '2026-01-01', released_at: null, released_by: null };
     sql(file(dir, 'pending.db'), (db) => {
@@ -699,7 +699,7 @@ describe.concurrent('sospensioni Channel Points', () => {
     const r = await boot(dir);
     expect(r.steps, r.out.slice(-2000)).toEqual(['finalizzato', 'init', 'moduli', 'bus', 'integrazioni']);
     const s = state(dir)!;
-    expect(s.finalizations.map((f) => [f.restore_id === 'vecchio', f.protocol, f.sessions_revoked]).sort()).toEqual([[false, 3, 1], [true, 1, 3]]);
+    expect(s.finalizations.map((f) => [f.restore_id === 'vecchio', f.protocol, f.sessions_revoked]).sort()).toEqual([[false, 4, 1], [true, 1, 3]]);
     expect(rows(dir).holds.filter((h) => h.ref === 'twitch:1:a')).toEqual([OLD]);
     expect(s).toMatchObject({ holds: 5, audits: 1 });
     expect(s.details[0]).toMatchObject({ ...COUNTS, redemptionsHeld: 2, holdsAlreadyActive: 1 });
@@ -718,7 +718,7 @@ describe.concurrent('sospensioni Channel Points', () => {
     expect(state(dir)!.finalizations).toMatchObject([{ restore_id: 'vecchio', protocol: 1 }]);
   });
 
-  it('ripristino applicato da una versione precedente ma non finalizzato: si completa con il protocollo 3', async () => {
+  it('ripristino applicato da una versione precedente ma non finalizzato: si completa con il protocollo 4', async () => {
     const dir = loaded();
     // Lo stesso `pending.json` delle versioni senza identità, interrotto dopo l’installazione del database.
     const p = readJson(dir, 'pending.json');
@@ -831,8 +831,8 @@ describe.concurrent('sospensioni di esecuzioni e consegne', () => {
     expect(second.ready, second.out.slice(-2000)).toMatchObject({ old: 401 });
     const s = state(dir)!;
     expect(s).toMatchObject({ audits: 1, holds: 6, links: 0, sessions: 0, activeBridges: 0, integrity: 'ok' });
-    expect(s.finalizations).toMatchObject([{ protocol: 3 }]);
-    expect(s.details[0]).toMatchObject({ protocol: 3, linksHeld: 1, redemptionsHeld: 1, runsHeld: 2, deliveriesHeld: 2 });
+    expect(s.finalizations).toMatchObject([{ protocol: 4 }]);
+    expect(s.details[0]).toMatchObject({ protocol: 4, linksHeld: 1, redemptionsHeld: 1, runsHeld: 2, deliveriesHeld: 2 });
     const was = rows(dir);
     expect([...was.runs, ...was.deliveries].map((r) => r.status)).toEqual(['interrupted', 'interrupted', 'dead', 'dead']);
     sql(live(dir), (db) => db.exec("UPDATE automation_queues SET paused = 0; UPDATE event_deliveries SET next_attempt_at = 0; UPDATE automation_runs SET not_before = 0"));
@@ -1195,6 +1195,18 @@ describe.concurrent('compatibilità', () => {
     await expectCompleted(dir, {}, { bridges: 0 });
   });
 
+  it('backup 0.3.0 con cronologia: la derivata di una sospesa si sospende, una sessione senza alcuna prova non si dichiara libera', async () => {
+    const dir = await staged030((db) => {
+      const def = JSON.stringify({ id: 'codice', name: 'codice', group: '', enabled: true, queueId: 'default', concurrent: false, alwaysRun: false, random: false, maxAttempts: 1, retryDelayMs: 0, onError: 'stop', timeoutMs: 5000, subActions: [{ id: 'n', type: 'core.script', enabled: true, params: { code: '1' } }] });
+      db.prepare("INSERT INTO automation_actions (id, name, enabled, def, created_at, updated_at) VALUES ('codice', 'codice', 1, ?, 'x', 'x')").run(def);
+      const add = db.prepare("INSERT INTO automation_runs (id, action_id, action_name, queue_id, status, source, args, queued_at, finished_at) VALUES (?, ?, 'n', 'default', ?, ?, '{}', 1, ?)");
+      for (const [id, act, status, source] of [['V', 'codice', 'queued', 'manual:admin'], ['V2', 'codice', 'done', 'requeue:V'], ['S', 'codice', 'done', 'debug:admin'], ['altra', 'a1', 'done', 'debug:admin'], ['libera', 'codice', 'done', 'manual:admin']] as const) add.run(id, act, status, source, status === 'done' ? Date.now() : null);
+    });
+    const { s } = await expectCompleted(dir, {}, { bridges: 0, holds: 3 });
+    expect(s.details[0]).toMatchObject({ runsHeld: 1, runsDerivedHeld: 2, runsDerivedIndeterminate: 1 });
+    expect(sql(live(dir), (db) => [db.prepare('SELECT ref, reason FROM restore_holds ORDER BY ref').all().map((h) => [h.ref, h.reason]), db.prepare('PRAGMA foreign_key_check').all()])).toEqual([[['S', 'run_derived_unknown'], ['V', 'run_direct_unknown'], ['V2', 'run_derived']], []]);
+  });
+
   it('arresto tra le migrazioni e la finalizzazione: il marker riconosce ancora il database', async () => {
     const dir = await staged030();
     await killed(dir, { on: 'run', match: 'INTO schema_migrations.*community/0004', when: 'after' });
@@ -1238,6 +1250,126 @@ describe.concurrent('compatibilità', () => {
     const second = (await expectCompleted(dir)).s.finalizations[0]!;
     expect(second.restore_id).not.toBe(first.restore_id);
     expect(second.backup_created_at).toBe(first.backup_created_at);
+  });
+});
+
+describe.concurrent('protocollo 4: derivate, contrassegni e timer', () => {
+  const E1 = JSON.stringify({ rewardId: 'rw', redemptionId: 'E1', broadcasterId: '1' });
+  /** Un riscatto in coda (`A`), un suo Riesegui concluso (`B`), un riscatto innocuo in coda, uno scatto in attesa e un timer a scatto singolo. */
+  const seed4 = (db: DatabaseSync) => {
+    const def = (id: string, type: string, params = {}) =>
+      JSON.stringify({ id, name: id, group: '', enabled: true, queueId: 'default', concurrent: false, alwaysRun: false, random: false, maxAttempts: 1, retryDelayMs: 0, onError: 'stop', timeoutMs: 5000, subActions: [{ id: 'n', type, enabled: true, params }] });
+    for (const [id, type] of [['premio', 'community.channel_reward'], ['innocua', 'core.log']] as const) db.prepare("INSERT INTO automation_actions (id, name, enabled, def, created_at, updated_at) VALUES (?, ?, 1, ?, 'x', 'x')").run(id, id, def(id, type, type === 'core.log' ? { message: 'x' } : {}));
+    db.prepare("INSERT INTO events (id, platform, type, source_id, occurred_at, received_at, user_id, user_login, user_display_name, data) VALUES ('E1', 'twitch', 'channel_points', 'E1', '2026-01-01T00:00:00Z', ?, '7', 'u', 'U', ?)").run(new Date().toISOString(), E1);
+    db.prepare("INSERT INTO events (id, platform, type, source_id, occurred_at, received_at, data) VALUES ('T', 'system', 'timer', 'T', '2026-01-01T00:00:00Z', ?, '{\"timerId\":\"uno\"}')").run(new Date().toISOString());
+    db.exec("INSERT INTO event_deliveries VALUES ('T', 'automation.engine', 'pending', 0, 0, NULL, 1)");
+    const ref = JSON.stringify({ __eventRef: { eventId: 'E1', runId: 'A' }, __actor: 'twitch:u' });
+    const add = db.prepare("INSERT INTO automation_runs (id, action_id, action_name, queue_id, status, source, args, queued_at, started_at, finished_at) VALUES (?, ?, 'n', 'default', ?, ?, ?, 1, ?, ?)");
+    add.run('A', 'premio', 'queued', 'event:E1:t', ref, null, null);
+    add.run('B', 'premio', 'done', 'requeue:A', ref, 1, Date.now());
+    add.run('C', 'innocua', 'queued', 'event:E1:t2', ref, null, null);
+    db.prepare("INSERT INTO automation_timers (id, def) VALUES ('uno', ?)").run(JSON.stringify({ id: 'uno', name: 'uno', enabled: true, repeat: false, intervalSec: 3600, minMessages: 0 }));
+  };
+  function look(dir: string) {
+    const copy = join(root, `g${++seq}`);
+    mkdirSync(copy);
+    for (const x of ['', '-wal', '-shm']) if (existsSync(live(dir) + x)) cpSync(live(dir) + x, live(copy) + x);
+    return sql(live(copy), (db) => {
+      const one = (q: string) => Object.values(db.prepare(q).get() ?? {})[0] ?? null;
+      const mark = (q: string) => JSON.parse(String(one(q))) as unknown;
+      return {
+        holds: db.prepare("SELECT ref, reason FROM restore_holds WHERE kind = 'run' ORDER BY ref").all().map((h) => `${String(h.ref)}:${String(h.reason)}`),
+        status: Object.fromEntries(db.prepare("SELECT id, status FROM automation_runs WHERE id IN ('A', 'B', 'C')").all().map((r) => [r.id, r.status])),
+        marks: [mark("SELECT args -> '$.__restored' FROM automation_runs WHERE id = 'C'"), mark("SELECT data -> '$.__restored' FROM events WHERE id = 'T'"), mark("SELECT def -> '$.__restored' FROM automation_timers WHERE id = 'uno'")],
+        tick: one("SELECT status FROM event_deliveries WHERE event_id = 'T' AND subscriber = 'automation.engine'"),
+        foreignKeys: db.prepare('PRAGMA foreign_key_check').all().length,
+      };
+    });
+  }
+  const loaded = (seedIt = seed4) => {
+    const dir = fresh();
+    sql(file(dir, 'pending.db'), seedIt);
+    return dir;
+  };
+  const NOTHING = { holds: [], status: { A: 'queued', B: 'done', C: 'queued' }, marks: [null, null, null], tick: 'pending', foreignKeys: 0 };
+  function expectAll(dir: string, over = {}) {
+    const mark = { v: 1, ids: [state(dir)!.finalizations.at(-1)!.restore_id] };
+    expect(look(dir)).toEqual({ holds: ['A:run_redemption', 'B:run_derived'], status: { A: 'interrupted', B: 'done', C: 'done' }, marks: [mark, mark, mark], tick: 'done', foreignKeys: 0, ...over });
+  }
+
+  const stops: [string, Rule][] = [
+    ['derivata sospesa, esecuzioni non ancora contrassegnate', { on: 'run', match: "INTO restore_holds [^]*'run'[^]*run_derived", when: 'after' }],
+    ['esecuzione contrassegnata, scatti non ancora', { on: 'run', match: '^UPDATE automation_runs SET args = json_set', when: 'after' }],
+    ['scatto contrassegnato, timer non ancora', { on: 'run', match: '^UPDATE events SET data = json_set', when: 'after' }],
+    ['timer contrassegnato, prima dell’audit', { on: 'run', match: 'automation_timers[^]*__restored', when: 'after' }],
+    ['dopo l’audit, prima del commit', { on: 'run', match: 'backup\\.restored', when: 'after' }],
+  ];
+  for (const [name, rule] of stops) {
+    it(`SIGKILL reale — ${name}: tutto annullato, il riavvio completa una volta sola`, async () => {
+      const dir = loaded();
+      await killed(dir, rule);
+      expect(state(dir)).toMatchObject({ ...UNTOUCHED, holds: 0 });
+      expect(look(dir)).toEqual(NOTHING);
+      expect(has(dir, 'finalize.json')).toBe(true);
+      const { s } = await expectCompleted(dir, {}, { holds: 2 });
+      expect(s.details[0]).toMatchObject({ runsHeld: 1, runsDerivedHeld: 1, runsDerivedIndeterminate: 0, runsRestricted: 2, timersRestricted: 1, timerEventsRestricted: 1 });
+      expectAll(dir);
+    });
+  }
+
+  it('SIGKILL reale dopo il commit: tutto già su disco prima di ogni servizio, il riavvio non aggiunge nulla', async () => {
+    const dir = loaded();
+    await killed(dir, { on: 'commit', match: '' });
+    expectAll(dir, { status: { A: 'interrupted', B: 'done', C: 'queued' }, tick: 'pending' });
+    const r = await boot(dir);
+    expect(r.steps, r.out.slice(-2000)).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
+    expect(state(dir)).toMatchObject({ audits: 1, holds: 2, integrity: 'ok' });
+    expectAll(dir);
+  });
+
+  it('riga con protocollo 3 e nessun marker: avvio normale, niente di retroattivo', async () => {
+    const dir = fresh();
+    cancelRestore(dir);
+    sql(live(dir), (db) => {
+      seed4(db);
+      db.exec("INSERT INTO restore_finalizations VALUES ('vecchio', 3, 'b', '2026-01-01', '2026-01-02', 3, 4); DELETE FROM automation_runs WHERE id = 'A'");
+    });
+    const r = await boot(dir);
+    expect(r.ready, r.out.slice(-2000)).toMatchObject({ old: 200 });
+    expect(look(dir)).toMatchObject({ holds: [], marks: [null, null, null], status: { B: 'done', C: 'done' } });
+    expect(state(dir)!.finalizations).toMatchObject([{ restore_id: 'vecchio', protocol: 3 }]);
+  });
+
+  it('backup che contiene già un ripristino con il protocollo 3: la sua sospensione basta a riconoscere le derivate', async () => {
+    const dir = loaded((db) => {
+      seed4(db);
+      db.exec(`UPDATE automation_runs SET status = 'interrupted', finished_at = ${Date.now()} WHERE id = 'A';
+        INSERT INTO restore_finalizations VALUES ('vecchio', 3, 'b', '2026-01-01', '2026-01-02', 3, 4);
+        INSERT INTO restore_holds VALUES ('h', 'vecchio', 'run', 'A', 'run_redemption', '{}', '2026-01-01', NULL, NULL)`);
+    });
+    const r = await boot(dir);
+    expect(r.steps, r.out.slice(-2000)).toEqual(['finalizzato', 'init', 'moduli', 'bus', 'integrazioni']);
+    const s = state(dir)!;
+    expect(s.finalizations.map((f) => f.protocol).sort()).toEqual([3, 4]);
+    expect(s.details[0]).toMatchObject({ runsHeld: 0, runHoldsAlreadyActive: 1, runsDerivedHeld: 1 });
+    expect(look(dir)).toMatchObject({ holds: ['A:run_redemption', 'B:run_derived'], foreignKeys: 0 });
+    expect(s.integrity).toBe('ok');
+  });
+
+  it('procedura per un marker residuo: la versione che ha finalizzato conclude la pulizia da sola, e solo dopo si aggiorna', async () => {
+    const dir = loaded();
+    await killed(dir, { on: 'rm', match: 'finalize\\.json$', when: 'before' });
+    expect(has(dir, 'finalize.json')).toBe(true);
+    const was = look(dir);
+    // Stessa versione: riconosce la propria registrazione, toglie il marker e non ripete nulla.
+    expect((await boot(dir)).steps).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
+    expect(has(dir, 'finalize.json')).toBe(false);
+    // Senza marker un numero diverso non conta più: è ciò che trova la versione successiva.
+    sql(live(dir), (db) => db.exec('UPDATE restore_finalizations SET protocol = 3'));
+    const next = await boot(dir);
+    expect(next.steps, next.out.slice(-2000)).toEqual(['init', 'moduli', 'bus', 'integrazioni']);
+    expect(look(dir).holds).toEqual(was.holds);
+    expect(state(dir)).toMatchObject({ audits: 1, integrity: 'ok' });
   });
 });
 
