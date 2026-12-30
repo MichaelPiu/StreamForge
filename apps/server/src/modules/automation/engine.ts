@@ -465,6 +465,8 @@ const DERIVED_FROM_EVENT: ReadonlySet<string> = new Set([
   'creator_goal_progress',
 ]);
 const carriesRestriction = (e: { platform: string; type: string }): boolean => e.platform === 'system' && DERIVED_FROM_EVENT.has(e.type);
+/** Il timer porta la restrizione del suo ciclo, non quella del contesto: solo `publishScheduled` la scrive. */
+const mayBeRestricted = (e: { platform: string; type: string }): boolean => carriesRestriction(e) || (e.platform === 'system' && e.type === 'timer');
 
 export function eventArgs(e: StreamEvent): Record<string, unknown> {
   const a: Record<string, unknown> = {
@@ -748,6 +750,13 @@ export class AutomationEngine {
     delete data[RESTORED_ARG];
     const r = origin === null ? undefined : currentRestriction();
     if (r && carriesRestriction(e)) data[RESTORED_ARG] = r.stored;
+    this.emit(e, data);
+  }
+  /** Scatto di un timer o di una pianificazione: nessuna origine (E4-29 non si pone), solo la restrizione salvata con il timer. */
+  publishScheduled(e: EventInput, restored: RestoreMark | null): void {
+    this.emit(e, restored ? { ...e.data, [RESTORED_ARG]: restored.stored } : { ...e.data });
+  }
+  private emit(e: EventInput, data: Record<string, unknown>): void {
     try {
       this.bus.publish({ ...e, data });
     } catch (err) {
@@ -899,7 +908,7 @@ export class AutomationEngine {
    * evento, quella salvata alla pubblicazione (E4-18). Se l'origine è libera conta comunque la seconda: nessuna delle due si perde.
    */
   restrictionOf(e: StreamEvent, origin: StreamForgeOrigin | null = readOrigin(e.data)): RestoreMark | null {
-    return this.restoredFrom(origin) ?? (carriesRestriction(e) ? readRestoreMark(e.data) : null);
+    return this.restoredFrom(origin) ?? (mayBeRestricted(e) ? readRestoreMark(e.data) : null);
   }
 
   /**

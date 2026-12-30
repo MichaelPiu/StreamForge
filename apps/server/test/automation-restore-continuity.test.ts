@@ -96,6 +96,19 @@ const past = (mark?: unknown, d = db()): string => {
   ]);
   return id;
 };
+/** Esportazione vera (POST), con dentro un timer che porta il contrassegno: la risposta deve contenerlo, senza il contrassegno. */
+const exported = async (secret: string): Promise<string> => {
+  const mark = { v: 1, ids: [secret] };
+  const id = `esportato${++seq}`;
+  store().saveTimer({ id, name: id, enabled: true, repeat: true, intervalSec: 86_400, randomMaxSec: 0, lines: 0 }, { state: 'valid', ids: [], stored: mark });
+  expect(markIn(db().get<{ def: string }>('SELECT def FROM automation_timers WHERE id = ?', [id])!.def)).toEqual(mark);
+  const r = await call<{ timers: { id: string }[] }>(srv.base, s, 'POST', '/api/v1/automation/export', {});
+  store().deleteTimer(id);
+  expect([r.status, r.body.timers.find((x) => x.id === id)]).toEqual([200, { id, name: id, enabled: true, repeat: true, intervalSec: 86_400, randomMaxSec: 0, lines: 0 }]);
+  expect(JSON.stringify(r.body)).not.toContain(secret);
+  // Le azioni restano fuori dal testo restituito: una prova ne scrive una con `__restored` nel proprio payload, che è contenuto dell'utente.
+  return JSON.stringify({ ...r.body, actions: [] });
+};
 const originOf = (runId: string) => ({ kind: 'streamforge', source: 'action', runId, actionId: 'passata', chain: 0, root: `run:${runId}` });
 const profile = (user: string) => db().run('INSERT OR IGNORE INTO community_profiles (user, display_name, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?)', [`twitch:${user}`, user, Date.now(), Date.now()]);
 /** Come lo pubblica la Soundboard a fine riproduzione; `run`: esecuzione che ha chiesto il suono, assente se l'ha chiesto uno spettatore. */
@@ -413,7 +426,15 @@ describe('autorità', () => {
       expect(inner().restrictionOf(e('system', type), null)?.stored).toEqual(MARK);
       for (const p of ['twitch', 'youtube', 'obs', 'custom', 'webhook', 'bridge', 'api']) expect([p, type, inner().restrictionOf(e(p, type), null)]).toEqual([p, type, null]);
     }
-    for (const type of ['timer', 'schedule', 'global_changed', 'soundboard_played', 'effect_played', 'community_item_used', 'custom', 'follow']) expect([type, inner().restrictionOf(e('system', type), null)]).toEqual([type, null]);
+    // `timer` è il settimo tipo interno (E4-22): lo legge solo dal sistema, e solo lo Scheduler lo scrive. Chi pubblica un evento con quel nome no.
+    expect(inner().restrictionOf(e('system', 'timer'), null)?.stored).toEqual(MARK);
+    for (const p of ['twitch', 'youtube', 'obs', 'custom', 'webhook', 'bridge', 'api']) expect([p, inner().restrictionOf(e(p, 'timer'), null)]).toEqual([p, null]);
+    const forged = { platform: 'system', type: 'timer', data: { timerId: 'finto', __restored: MARK } } as const;
+    engine().publish({ ...forged, sourceId: `finto:${++seq}` });
+    withRestriction({ stored: MARK }, () => engine().publish({ ...forged, sourceId: `finto:${++seq}` }));
+    const written = events('timer').filter((x) => (JSON.parse(x.data) as { timerId?: string }).timerId === 'finto');
+    expect(written.map((x) => JSON.parse(x.data) as unknown)).toEqual([{ timerId: 'finto' }, { timerId: 'finto' }]);
+    for (const type of ['schedule', 'global_changed', 'soundboard_played', 'effect_played', 'community_item_used', 'custom', 'follow']) expect([type, inner().restrictionOf(e('system', type), null)]).toEqual([type, null]);
   });
 
   it('un’origine falsa in un evento interno non diventa una restrizione né un’autorità', async () => {
@@ -899,7 +920,7 @@ describe('risposte dei comandi (E4-21)', () => {
       const already = list.filter((x) => x.id !== e!.id && (x.data.__origin as { runId?: string } | undefined)?.runId === run).map((x) => x.type);
       expect(already.sort()).toEqual(['chat_message', 'command']);
       const [r] = runsBy(l);
-      const texts = [...got, JSON.stringify(list), ...(await Promise.all([`runs/${r!.id}`, 'runs?limit=500', 'export'].map(async (p) => JSON.stringify((await call(srv.base, s, 'GET', `/api/v1/automation/${p}`)).body)))), JSON.stringify(seen.map((x) => x.args)), srv.logs.text];
+      const texts = [...got, JSON.stringify(list), ...(await Promise.all([`runs/${r!.id}`, 'runs?limit=500'].map(async (p) => JSON.stringify((await call(srv.base, s, 'GET', `/api/v1/automation/${p}`)).body)))), await exported(secret), JSON.stringify(seen.map((x) => x.args)), srv.logs.text];
       for (const t of texts) {
         expect(t).not.toContain('__restored');
         expect(t).not.toContain(secret);
@@ -1096,8 +1117,8 @@ describe('visibilità (E4-24)', () => {
       await waitUntil(() => [admin, ext].every((w) => w.got.some((x) => x.includes(e!.id))), 5000);
       const list = await call<StreamEvent[]>(srv.base, s, 'GET', '/api/v1/events?limit=50');
       expect(list.body.find((x) => x.id === e!.id)!.data).toMatchObject({ badgeId: 'b-suoni', userKey: 'twitch:vista' });
-      const pages = ['/api/v1/automation/runs?limit=500', `/api/v1/automation/runs/${runsBy(wait)[0]!.id}`, `/api/v1/automation/runs/${runsBy('ascolta:community_badge').at(-1)!.id}`, '/api/v1/automation/export', '/api/v1/events/deliveries'];
-      const texts = [JSON.stringify(list.body), ...(await Promise.all(pages.map(async (p) => JSON.stringify((await call(srv.base, s, 'GET', p)).body)))), ...admin.got, ...ext.got, JSON.stringify(seen.map((x) => x.args))];
+      const pages = ['/api/v1/automation/runs?limit=500', `/api/v1/automation/runs/${runsBy(wait)[0]!.id}`, `/api/v1/automation/runs/${runsBy('ascolta:community_badge').at(-1)!.id}`, '/api/v1/events/deliveries'];
+      const texts = [JSON.stringify(list.body), ...(await Promise.all(pages.map(async (p) => JSON.stringify((await call(srv.base, s, 'GET', p)).body)))), await exported(secret), ...admin.got, ...ext.got, JSON.stringify(seen.map((x) => x.args))];
       expect(texts[2]).toContain('b-suoni');
       expect(seen.some((x) => (x.args.data as { userKey?: string }).userKey === 'twitch:vista')).toBe(true);
       for (const t of [...texts, srv.logs.text]) {

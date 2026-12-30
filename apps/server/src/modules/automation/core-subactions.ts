@@ -222,7 +222,7 @@ export function registerCoreSubActions(engine: AutomationEngine, o: CoreOptions)
   r('core.set_timer_state', (ctx, p) => {
     const t = store.timers().find((x) => x.id === ctx.sub(p.timerId));
     if (!t) throw new Error('Timer non trovato');
-    store.saveTimer({ ...t, enabled: p.enabled !== false });
+    store.saveTimer({ ...t, enabled: p.enabled !== false }, ctx.idem.restored);
     engine.onTimersChanged?.();
   });
   const queueOf = (ctx: RunCtx, p: Record<string, unknown>) => {

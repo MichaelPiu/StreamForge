@@ -73,9 +73,9 @@ export function automationModule(ctx: AppContext): AutomationModule {
   const bootId = ulid();
 
   const scheduler = new Scheduler({
-    timers: () => store.timers(),
+    timers: () => store.restrictedTimers(),
     schedules: () => store.schedules(),
-    fire: (kind, id, name, at) => engine.publish({ platform: 'system', type: kind, sourceId: `${kind}:${id}:${at}`, data: kind === 'timer' ? { timerId: id, timerName: name } : { scheduleId: id, scheduleName: name } }, null),
+    fire: (kind, id, name, at, restored) => engine.publishScheduled({ platform: 'system', type: kind, sourceId: `${kind}:${id}:${at}`, data: kind === 'timer' ? { timerId: id, timerName: name } : { scheduleId: id, scheduleName: name } }, restored),
     disableTimer: (id) => {
       const t = store.timers().find((x) => x.id === id);
       if (t) store.saveTimer({ ...t, enabled: false });
@@ -195,6 +195,8 @@ export function automationModule(ctx: AppContext): AutomationModule {
     const lists = ['actions', 'triggers', 'queues', 'commands', 'timers', 'schedules'] as const;
     for (const k of lists) if (b[k] !== undefined && !Array.isArray(b[k])) throw new HttpError(400, 'invalid_input', `Sezione ${k} non valida`);
     if ((b.actions?.length ?? 0) > 1000 || (b.triggers?.length ?? 0) > 5000) throw new HttpError(400, 'invalid_input', 'Bundle troppo grande');
+    // Due timer con lo stesso id: il secondo sovrascriverebbe il primo, e «spento poi acceso» aprirebbe un ciclo nuovo. Prima di ogni scrittura.
+    if (new Set((b.timers ?? []).map((t) => String(t?.id))).size !== (b.timers?.length ?? 0)) throw new HttpError(400, 'invalid_input', 'Il file contiene più timer con lo stesso id');
     // In "copia" ogni elemento riceve un nuovo id (nessuna sovrascrittura); in "unisci" gli id esistenti vengono aggiornati.
     const remap = new Map<string, string>();
     const newId = (old: string) => {
@@ -202,7 +204,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       if (!remap.has(old)) remap.set(old, ulid());
       return remap.get(old)!;
     };
-    const result: { actions: number; triggers: number; queues: number; commands: number; timers: number; schedules: number; pinnedToTwitch?: number; scriptsDisabled?: string[] } = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0, ...(pinTwitch ? { pinnedToTwitch: 0 } : {}) };
+    const result: { actions: number; triggers: number; queues: number; commands: number; timers: number; schedules: number; timersLeftOff?: number; pinnedToTwitch?: number; scriptsDisabled?: string[] } = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0, ...(pinTwitch ? { pinnedToTwitch: 0 } : {}) };
     const hasScript = (nodes: SubActionNode[] | undefined): boolean => (nodes ?? []).some((nd) => nd.type === 'core.script' || hasScript(nd.children) || hasScript(nd.elseChildren));
     const actionIds: string[] = [];
     ctx.db.transaction(() => {
@@ -250,8 +252,15 @@ export function automationModule(ctx: AppContext): AutomationModule {
         store.saveCommand(cleanCommand({ ...c, id: newId(String(c.id)) }));
         result.commands++;
       }
+      const off = new Set(b.timers?.length ? store.timers().filter((t) => !t.enabled).map((t) => t.id) : []);
       for (const t of b.timers ?? []) {
-        store.saveTimer(cleanTimer({ ...t, id: newId(String(t.id)) }));
+        const clean = cleanTimer({ ...t, id: newId(String(t.id)) });
+        // Un file non decide di riaccendere un timer spento: ne aggiorna la configurazione e lo lascia spento (E4-40).
+        if (clean.enabled && off.has(clean.id)) {
+          clean.enabled = false;
+          result.timersLeftOff = (result.timersLeftOff ?? 0) + 1;
+        }
+        store.saveTimer(clean);
         result.timers++;
       }
       for (const s of b.schedules ?? []) {
@@ -707,7 +716,20 @@ export function automationModule(ctx: AppContext): AutomationModule {
       });
       app.get('/api/v1/automation/timers', { preHandler: guards.auth }, async () => store.timers());
       app.put('/api/v1/automation/timers/:id', { preHandler: guards.mutate, schema: { ...IdParams, body: Any } }, async (req) => {
-        const t = cleanTimer({ ...(req.body as object), id: (req.params as { id: string }).id });
+        const { id } = req.params as { id: string };
+        const b = req.body as { enabled?: unknown; expectedEnabled?: unknown } | null;
+        // `expectedEnabled`: lo stato che chi scrive ha visto. Non si salva: accende un timer spento solo chi dichiara di averlo visto spento,
+        // perché una copia vecchia o un salvataggio ordinario hanno lo stesso `enabled: true` (E4-39). `new` crea, il resto aggiorna (E4-42).
+        const seen = b?.expectedEnabled;
+        if (seen !== undefined && typeof seen !== 'boolean') throw new HttpError(400, 'invalid_input', 'expectedEnabled deve essere true o false');
+        const create = id === 'new' && seen === undefined;
+        const t = cleanTimer({ ...b, id: create ? ulid() : id });
+        if (!create) {
+          const old = store.timers().find((x) => x.id === t.id);
+          if (!old && seen === undefined) throw new HttpError(404, 'not_found', 'Timer non trovato: ricarica la pagina');
+          if (!old || (seen !== undefined && seen !== old.enabled)) throw new HttpError(409, 'conflict', 'Il timer è cambiato nel frattempo: controlla l’elenco aggiornato e riprova');
+          if (!old.enabled && t.enabled && !(seen === false && b?.enabled === true)) throw new HttpError(409, 'conflict', 'Il timer è spento: per accenderlo serve una richiesta esplicita (ricarica la pagina e usa l’interruttore)');
+        }
         store.saveTimer(t);
         scheduler.reload();
         // Un timer modificato riparte da zero.

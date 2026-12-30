@@ -1,6 +1,7 @@
 import type { ScheduleDef, TimerDef } from '@streamforge/shared';
 import type { Logger } from '../../core/logger.ts';
 import type { Scheduler as TaskScheduler, TaskHandle } from '../../core/scheduler.ts';
+import type { RestoreMark } from './store.ts';
 
 /**
  * Timer (intervallo fisso o casuale, con requisito di messaggi in chat) e pianificazioni cron.
@@ -50,10 +51,14 @@ export function parseCron(expr: string): ((d: Date) => boolean) | null {
   };
 }
 
+/** Un timer e la restrizione di ripristino del suo ciclo di attivazione, letti dalla stessa riga. */
+type TimerRow = { def: TimerDef; restored: RestoreMark | null };
+const cycleOf = (t: TimerRow): string | null => t.restored && JSON.stringify(t.restored.stored);
+
 export interface SchedulerDeps {
-  timers: () => TimerDef[];
+  timers: () => TimerRow[];
   schedules: () => ScheduleDef[];
-  fire: (kind: 'timer' | 'schedule', id: string, name: string, at: number) => void;
+  fire: (kind: 'timer' | 'schedule', id: string, name: string, at: number, restored: RestoreMark | null) => void;
   disableTimer: (id: string) => void;
   log: Logger;
   /** Scheduler unico del server: ogni timer e il controllo del cron sono suoi compiti singoli. */
@@ -62,7 +67,7 @@ export interface SchedulerDeps {
 
 export class Scheduler {
   private readonly deps: SchedulerDeps;
-  private readonly timers = new Map<string, { handle: TaskHandle | null; due: boolean; lines: number }>();
+  private readonly timers = new Map<string, { handle: TaskHandle | null; due: boolean; lines: number; cycle: string | null }>();
   private cronTimer: TaskHandle | null = null;
   private lastCronMinute = -1;
   private running = false;
@@ -87,14 +92,14 @@ export class Scheduler {
   /** Riprogramma i timer dopo una modifica (mantiene i contatori di righe). */
   reload(): void {
     if (!this.running) return;
-    const defs = this.deps.timers();
+    const rows = this.deps.timers();
     for (const [id, t] of this.timers) {
-      if (!defs.some((d) => d.id === id && d.enabled)) {
+      if (!rows.some((r) => r.def.id === id && r.def.enabled)) {
         t.handle?.cancel();
         this.timers.delete(id);
       }
     }
-    for (const d of defs) if (d.enabled && !this.timers.has(d.id)) this.arm(d);
+    for (const r of rows) if (r.def.enabled && !this.timers.has(r.def.id)) this.arm(r);
     this.syncCron();
   }
 
@@ -121,8 +126,10 @@ export class Scheduler {
     return this.cronTimer !== null;
   }
 
-  private arm(d: TimerDef): void {
-    const st = this.timers.get(d.id) ?? { handle: null, due: false, lines: 0 };
+  private arm(t: TimerRow): void {
+    const d = t.def;
+    const st = this.timers.get(d.id) ?? { handle: null, due: false, lines: 0, cycle: null };
+    st.cycle = cycleOf(t);
     this.timers.set(d.id, st);
     st.handle?.cancel();
     const min = Math.max(1, d.intervalSec);
@@ -141,15 +148,22 @@ export class Scheduler {
   }
 
   private tryFire(id: string): void {
-    const d = this.deps.timers().find((x) => x.id === id);
+    const t = this.deps.timers().find((x) => x.def.id === id);
     const st = this.timers.get(id);
-    if (!d || !st || !d.enabled) return;
+    if (!t || !st || !t.def.enabled) return;
+    const d = t.def;
+    // Attesa di un altro ciclo (un `reload` non riuscito l'ha lasciata armata): non scatta con la restrizione di quello nuovo, ricomincia.
+    if (st.cycle !== cycleOf(t)) {
+      st.due = false;
+      st.lines = 0;
+      return this.arm(t);
+    }
     // Entrambi i requisiti: intervallo trascorso e righe di chat sufficienti.
     if (!st.due || (d.lines > 0 && st.lines < d.lines)) return;
     st.due = false;
     st.lines = 0;
-    this.deps.fire('timer', d.id, d.name, Date.now());
-    if (d.repeat) this.arm(d);
+    this.deps.fire('timer', d.id, d.name, Date.now(), t.restored);
+    if (d.repeat) this.arm(t);
     else {
       this.timers.delete(d.id);
       this.deps.disableTimer(d.id);
@@ -173,7 +187,7 @@ export class Scheduler {
       for (const s of this.deps.schedules()) {
         if (!s.enabled) continue;
         const match = parseCron(s.cron);
-        if (match?.(now)) this.deps.fire('schedule', s.id, s.name, minute * 60_000);
+        if (match?.(now)) this.deps.fire('schedule', s.id, s.name, minute * 60_000, null);
       }
     }
     if (this.deps.schedules().some((s) => s.enabled)) this.armCron();

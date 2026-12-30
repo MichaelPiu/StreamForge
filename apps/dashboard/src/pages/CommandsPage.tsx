@@ -108,8 +108,19 @@ function Timers() {
   const qc = useQueryClient();
   const timers = useQuery({ queryKey: ['automation', 'timers'], queryFn: () => api.get<TimerDef[]>('/api/v1/automation/timers') });
   const schedules = useQuery({ queryKey: ['automation', 'schedules'], queryFn: () => api.get<ScheduleDef[]>('/api/v1/automation/schedules') });
-  const { run } = useRun();
+  const { run, busy } = useRun();
   const refresh = () => qc.invalidateQueries({ queryKey: ['automation'] });
+  // Dichiara lo stato mostrato: se nel frattempo è cambiato il server rifiuta, e l'elenco si aggiorna senza riprovare.
+  const toggleTimer = (x: TimerDef, enabled: boolean) => {
+    if (busy === 't') return;
+    void run('t', async () => {
+      try {
+        await api.put(`/api/v1/automation/timers/${x.id}`, { ...x, enabled, expectedEnabled: x.enabled });
+      } finally {
+        await refresh();
+      }
+    });
+  };
   const [t, setT] = useState<TimerDef>({ id: '', name: 'Messaggio periodico', enabled: true, repeat: true, intervalSec: 600, randomMaxSec: 0, lines: 5 });
   const [s, setS] = useState<ScheduleDef>({ id: '', name: 'Ogni giorno alle 21', enabled: true, cron: '0 21 * * *' });
   return (
@@ -118,7 +129,7 @@ function Timers() {
         <div className="space-y-2">
           {timers.data?.map((x) => (
             <div key={x.id} className="flex items-center gap-3 rounded-lg border border-line px-3 py-2 text-sm">
-              <Toggle checked={x.enabled} onChange={(v) => void run('t', async () => { await api.put(`/api/v1/automation/timers/${x.id}`, { ...x, enabled: v }); await refresh(); })} label="" />
+              <Toggle checked={x.enabled} onChange={(v) => toggleTimer(x, v)} label="" />
               <span className="flex-1">{x.name}</span>
               <Badge>{x.randomMaxSec ? `${x.intervalSec}–${x.randomMaxSec} s` : `${x.intervalSec} s`}</Badge>
               {x.lines > 0 && <Badge>{x.lines} messaggi</Badge>}
@@ -143,7 +154,7 @@ function Timers() {
             <Toggle checked={t.repeat} onChange={(v) => setT({ ...t, repeat: v })} label="Ripeti" />
           </div>
         </div>
-        <Button className="mt-3" onClick={() => void run('t', async () => { await api.put(`/api/v1/automation/timers/${newId()}`, t); await refresh(); }, 'Timer creato')}>
+        <Button className="mt-3" onClick={() => void run('t', async () => { await api.put('/api/v1/automation/timers/new', t); await refresh(); }, 'Timer creato')}>
           <Plus className="size-4" /> Aggiungi timer
         </Button>
       </Card>

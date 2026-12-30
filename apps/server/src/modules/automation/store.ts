@@ -518,10 +518,27 @@ export class AutomationStore {
     return this.db.run('DELETE FROM automation_commands WHERE id = ?', [id]).changes > 0;
   }
   timers(): TimerDef[] {
-    return this.defs<TimerDef>('automation_timers').sort((a, b) => a.name.localeCompare(b.name));
+    return this.restrictedTimers().map((t) => t.def);
   }
-  saveTimer(t: TimerDef): void {
-    this.saveDef('automation_timers', t.id, t);
+  /** Come `timers`, con la restrizione del ciclo di attivazione in corso: solo per chi fa scattare i timer. */
+  restrictedTimers(): { def: TimerDef; restored: RestoreMark | null }[] {
+    return this.defs<TimerDef & Record<string, unknown>>('automation_timers')
+      .map((raw) => {
+        const { [RESTORED_ARG]: _internal, ...def } = raw;
+        return { def: def as TimerDef, restored: raw.enabled ? readRestoreMark(raw) : null };
+      })
+      .sort((a, b) => a.def.name.localeCompare(b.def.name));
+  }
+  /**
+   * Il contrassegno appartiene al ciclo di attivazione: nasce quando un timer spento si accende (`by`: la restrizione di chi lo accende),
+   * resta finché è acceso, finisce quando si spegne, sempre nella stessa scrittura. Quello dentro `t` non conta mai.
+   */
+  saveTimer(t: TimerDef, by: RestoreMark | null = null): void {
+    const { [RESTORED_ARG]: _ignored, ...def } = t as TimerDef & Record<string, unknown>;
+    const row = this.db.get<{ def: string }>('SELECT def FROM automation_timers WHERE id = ?', [t.id]);
+    const old = row ? (JSON.parse(row.def) as Record<string, unknown>) : null;
+    const mark = !t.enabled ? null : old?.enabled ? readRestoreMark(old) : by;
+    this.saveDef('automation_timers', t.id, mark ? { ...def, [RESTORED_ARG]: mark.stored } : def);
   }
   deleteTimer(id: string): boolean {
     return this.db.run('DELETE FROM automation_timers WHERE id = ?', [id]).changes > 0;
