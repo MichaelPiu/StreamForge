@@ -32,6 +32,8 @@ export interface OverlaysModule extends AppModule {
   /** Modulo Creator (M5): fornisce il suo stato agli overlay; null quando si ferma. */
   /** `need`: periodi della classifica supporter mostrati dagli overlay connessi (D-57). */
   setCreatorHook(h: ((need: SupporterPeriod[]) => OverlayState['creator'] | null) | null): void;
+  /** Modulo Community (0.4.0): chiamato solo se un overlay collegato ha un widget che lo usa, con gli utenti di cui mostrare il saldo (L-5); null quando si ferma. */
+  setCommunityHook(h: ((users: string[]) => OverlayState['community'] | null) | null): void;
   /** Ricalcola e invia lo stato agli overlay collegati (con il raggruppamento dello Studio). */
   refreshState(): void;
 }
@@ -42,7 +44,8 @@ export function overlaysModule(ctx: AppContext): OverlaysModule {
   const studio = new StudioStore(ctx.db);
   let effectsHooks: { config: () => OverlayServerMessage | null; mixer: () => OverlayState['mixer']; onAck: (overlayId: string, eventId: string) => void } = { config: () => null, mixer: () => undefined, onAck: () => {} };
   let creatorHook: ((need: SupporterPeriod[]) => OverlayState['creator'] | null) | null = null;
-  const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer(), creator: (need) => creatorHook?.(need) ?? null });
+  let communityHook: ((users: string[]) => OverlayState['community'] | null) | null = null;
+  const st = createStudio(ctx, { store: studio, service, gateway, effectsConfig: () => effectsHooks.config(), mixer: () => effectsHooks.mixer(), creator: (need) => creatorHook?.(need) ?? null, community: (users) => communityHook?.(users) ?? null });
   gateway.onWelcome = (id) => st.configFor(id);
   gateway.onAck = (overlayId, seq) => {
     const eventId = service.eventIdOf(overlayId, seq);
@@ -78,6 +81,9 @@ export function overlaysModule(ctx: AppContext): OverlaysModule {
     },
     setCreatorHook(h) {
       creatorHook = h;
+    },
+    setCommunityHook(h) {
+      communityHook = h;
     },
     refreshState() {
       st.scheduleState();

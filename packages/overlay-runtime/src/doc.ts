@@ -249,6 +249,19 @@ export const SAMPLE_CREATOR: NonNullable<OverlayState['creator']> = {
   },
 };
 
+/** Dati d'esempio della Community (0.4.0): inventati, solo per anteprime e miniature. */
+export const SAMPLE_COMMUNITY: NonNullable<OverlayState['community']> = {
+  currency: 'punti',
+  redemptions: [
+    { source: 'channel_points', displayName: 'NovaRay', title: 'Cassa a sorpresa', outcome: 'delivered', items: [{ name: 'Chiave dorata', icon: '🗝️', quantity: 1 }], at: new Date(0).toISOString() },
+    { source: 'shop', displayName: 'PixelMage', title: 'Scegli la musica', outcome: 'started', items: [], at: new Date(0).toISOString() },
+    { source: 'shop', displayName: 'Kairo', title: 'Kit avventura', outcome: 'delivered', items: [{ name: 'Pozione', icon: '🧪', quantity: 3 }, { name: 'Mappa', icon: '🗺️', quantity: 1 }], at: new Date(0).toISOString() },
+    { source: 'channel_points', displayName: 'MintLeaf', title: 'Cassa a sorpresa', outcome: 'rejected', items: [], at: new Date(0).toISOString() },
+    { source: 'shop', displayName: 'LunaByte', title: 'Saluto speciale', outcome: 'processing', items: [], at: new Date(0).toISOString() },
+  ],
+  balances: [{ user: '', displayName: 'NovaRay', points: 4820 }],
+};
+
 /** Stato delle anteprime (editor, libreria, test nel browser): l'esempio della 0.2.0 più i dati Creator. */
-export const PREVIEW_STATE: OverlayState = { ...SAMPLE_STATE, vars: { ...SAMPLE_STATE.vars, 'creator.name': 'Il tuo nome' }, creator: SAMPLE_CREATOR };
+export const PREVIEW_STATE: OverlayState = { ...SAMPLE_STATE, vars: { ...SAMPLE_STATE.vars, 'creator.name': 'Il tuo nome' }, creator: SAMPLE_CREATOR, community: SAMPLE_COMMUNITY };
 

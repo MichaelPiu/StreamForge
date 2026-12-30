@@ -140,7 +140,15 @@ export type WidgetType =
   /** M5, modulo Creator: classifica dei supporter. */
   | 'top-supporters'
   /** M5, modulo Creator: link del profilo del creator. */
-  | 'social-links';
+  | 'social-links'
+  /** 0.4.0, modulo Community: ultimi riscatti dello Shop e dei Channel Points, con l'esito locale. */
+  | 'redemptions'
+  /** 0.4.0, modulo Community: saldo dell'utente configurato (`user`), mai di chi ha interagito per ultimo (L-5). */
+  | 'points-balance'
+  /** 0.4.0, modulo Community: oggetti dell'inventario consegnati da un riscatto. */
+  | 'inventory-drops';
+
+export const COMMUNITY_WIDGETS: readonly WidgetType[] = ['redemptions', 'points-balance', 'inventory-drops'];
 
 export interface WidgetConfig {
   type: WidgetType;
@@ -163,6 +171,8 @@ export interface WidgetConfig {
   label?: string;
   /** M5: obiettivo del Goal Studio (modulo Creator). Senza, il widget conta dalla live come nella 0.2.0. */
   goalId?: string;
+  /** 0.4.0, points-balance: utente mostrato, come `twitch:login`. Senza, il widget mostra «—». */
+  user?: string;
   /** M5: animazione del numero (goal, counter, top-supporters). Assente = count-up (comportamento 0.2.0 del goal). */
   animate?: 'count-up' | 'none';
   /** M5: periodo della classifica dei supporter. */
@@ -384,6 +394,25 @@ export const CATEGORY_LABELS: Record<TemplateCategory, string> = {
 export const ENTER_PRESETS: AnimPreset[] = ['none', 'fade', 'slide-up', 'slide-down', 'slide-left', 'slide-right', 'zoom', 'spring-pop', 'elastic', 'flip-3d', 'tilt-3d', 'glitch', 'rgb-split', 'chromatic', 'blur-in', 'liquid', 'reveal-cinematic', 'reveal-wipe', 'typewriter', 'morph', 'light-sweep', 'drop-bounce'];
 export const LOOP_PRESETS: LoopPreset[] = ['none', 'float', 'pulse', 'neon-pulse', 'glitch', 'scanline', 'shimmer', 'holo', 'light-sweep', 'rgb-cycle', 'breathe', 'wobble', 'spin', 'liquid', 'chromatic', 'glass-reflection'];
 
+/** Riscatto come si può mostrare in pubblico: l'esito è quello di StreamForge e non dice nulla su Twitch. */
+export interface CommunityOverlayRedemption {
+  source: 'shop' | 'channel_points';
+  displayName: string;
+  title: string;
+  /** `started`: avviato, senza sapere com'è finito. `processing`: non concluso. */
+  outcome: 'delivered' | 'started' | 'rejected' | 'refunded' | 'processing';
+  /** Oggetti consegnati all'inventario. */
+  items: { name: string; icon: string; quantity: number }[];
+  at: string;
+}
+export interface CommunityOverlayState {
+  currency: string;
+  /** Dal più recente. */
+  redemptions: CommunityOverlayRedemption[];
+  /** Punti attuali dei soli utenti configurati nei widget degli overlay collegati (L-5). `user` vuoto: solo nei dati d'esempio. */
+  balances: { user: string; displayName: string; points: number }[];
+}
+
 /** Stato calcolato dal server e inviato agli overlay (obiettivi, ultimi eventi, classifiche, variabili). */
 export interface OverlayState {
   counts: { follows: number; subs: number; donations: number; bits: number };
@@ -395,6 +424,8 @@ export interface OverlayState {
   vars: Record<string, string>;
   /** Creator Tools (M5): presente solo con il modulo attivo. */
   creator?: CreatorOverlayState;
+  /** Community (0.4.0): presente solo con il modulo attivo e almeno un widget che lo usa negli overlay collegati. */
+  community?: CommunityOverlayState;
   /** Mixer audio degli effetti */
   mixer?: { master: number; alerts: number; effects: number; max: number };
 }

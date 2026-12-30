@@ -1,4 +1,4 @@
-import type { Layer, OverlayEventPayload, OverlayState } from '@streamforge/shared';
+import type { CommunityOverlayRedemption, Layer, OverlayEventPayload, OverlayState } from '@streamforge/shared';
 import { DEFAULT_LABELS, fillText, formatAmount } from './doc.ts';
 import { countTo } from './anim-dom.ts';
 import { cssGradient } from './style-utils.ts';
@@ -20,6 +20,9 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 };
 
 const ICON: Record<string, string> = { follow: '♥', sub: '★', resub: '★', gift_sub: '🎁', donation: '💰', bits: '◆', raid: '➜', superchat: '💬', membership: '✦', channel_points: '●', host: '⌂' };
+
+/** Esito locale, in parole che valgono in diretta: «avviato» non promette una riuscita e nulla parla di Twitch. */
+const OUTCOME: Record<CommunityOverlayRedemption['outcome'], string> = { delivered: 'consegnato', started: 'avviato', rejected: 'non consegnato', refunded: 'rimborsato', processing: 'in elaborazione' };
 
 function metricValue(s: OverlayState, metric: string | undefined, vars: Record<string, string>, goalVar?: string): number {
   switch (metric) {
@@ -276,6 +279,56 @@ export function createWidget(host: HTMLElement, layer: Layer, initial: OverlaySt
           line.append(el('span', '', ['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`), el('span', 'sf-w-name', p.displayName), score);
           list.append(line);
         });
+      };
+      break;
+    }
+    // Community (0.4.0). Tutto dallo stato del server: dopo una riconnessione si riparte da lì, senza doppioni né dati vecchi.
+    case 'redemptions':
+    case 'inventory-drops': {
+      const list = el('div', 'sf-w-list');
+      panel.append(list);
+      let key: string | null = null;
+      render = () => {
+        const all = state.community?.redemptions ?? [];
+        const rows =
+          w.type === 'redemptions'
+            ? all.map((r) => ({ icon: r.source === 'shop' ? '🛒' : '●', name: r.displayName, meta: `${r.title} · ${OUTCOME[r.outcome] ?? '—'}` }))
+            : all.flatMap((r) => r.items.map((i) => ({ icon: i.icon || '🎒', name: r.displayName, meta: `${i.quantity} × ${i.name}` })));
+        const shown = rows.slice(0, max);
+        const k = JSON.stringify(shown);
+        if (k === key) return;
+        key = k;
+        list.replaceChildren();
+        const t = title();
+        if (t) list.append(t);
+        if (!shown.length) list.append(el('div', 'sf-w-row', '—'));
+        for (const r of shown) {
+          const row = el('div', 'sf-w-row');
+          const meta = el('span', 'sf-w-meta', r.meta);
+          // Un titolo lungo si accorcia dentro il riquadro.
+          Object.assign(meta.style, { minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis' });
+          row.append(el('span', '', r.icon), el('span', 'sf-w-name', r.name), meta);
+          list.append(row);
+        }
+      };
+      break;
+    }
+    case 'points-balance': {
+      const c = el('div', 'sf-w-np');
+      panel.append(c);
+      const who = el('small');
+      const v = el('span', 'sf-fade-swap');
+      c.append(who, v);
+      let last: { name: string; points: number } | null = null;
+      render = () => {
+        const b = state.community?.balances.find((x) => x.user === '' || x.user === w.user?.toLowerCase()) ?? null;
+        who.textContent = [w.label, b?.displayName].filter(Boolean).join(' · ');
+        const fmt = (n: number) => `${Math.round(n)} ${state.community?.currency ?? ''}`.trim();
+        if (!b) v.textContent = '—';
+        // Il conteggio ha senso solo se la persona è la stessa.
+        else if (last?.name === b.displayName && last.points !== b.points && animate) countTo(v, last.points, b.points, 900, fmt);
+        else if (last?.name !== b.displayName || last.points !== b.points) v.textContent = fmt(b.points);
+        last = b && { name: b.displayName, points: b.points };
       };
       break;
     }

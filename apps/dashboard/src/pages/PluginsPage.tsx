@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Plus, Trash2, Webhook } from 'lucide-react';
 import { api } from '../lib/api.ts';
-import { Badge, Button, Card, Field, Input, Modal, PageHeader } from '../components/ui.tsx';
+import { Badge, Button, Card, Field, Input, Modal, Notice, PageHeader } from '../components/ui.tsx';
 import { Toggle, useRun } from '../components/forms.tsx';
 
 const SCOPES: [string, string][] = [
@@ -18,8 +18,8 @@ const SCOPES: [string, string][] = [
 
 export function PluginsPage() {
   const qc = useQueryClient();
-  const keys = useQuery({ queryKey: ['extapi', 'keys'], queryFn: () => api.get<{ id: string; name: string; scopes: string[]; createdAt: string; lastUsed: string | null }[]>('/api/v1/extapi/keys') });
-  const hooks = useQuery({ queryKey: ['extapi', 'hooks'], queryFn: () => api.get<{ id: string; name: string; hint: string; lastUsed: string | null }[]>('/api/v1/extapi/webhooks') });
+  const keys = useQuery({ queryKey: ['extapi', 'keys'], queryFn: () => api.get<{ id: string; name: string; scopes: string[]; createdAt: string; lastUsed: string | null; revokedAt: string | null }[]>('/api/v1/extapi/keys') });
+  const hooks = useQuery({ queryKey: ['extapi', 'hooks'], queryFn: () => api.get<{ id: string; name: string; hint: string; enabled: boolean; lastUsed: string | null }[]>('/api/v1/extapi/webhooks') });
   const { run } = useRun();
   const [name, setName] = useState('Stream Deck');
   const [scopes, setScopes] = useState<string[]>(['actions:read', 'actions:run']);
@@ -36,13 +36,14 @@ export function PluginsPage() {
               <div key={k.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm">
                 <span className="flex-1">{k.name}</span>
                 <span className="text-xs text-faint">{k.lastUsed ? `usata ${new Date(k.lastUsed).toLocaleString()}` : 'mai usata'}</span>
-                <Badge>{k.scopes.length} permessi</Badge>
-                <button className="text-faint hover:text-bad" onClick={() => void run('d', async () => { await api.del(`/api/v1/extapi/keys/${k.id}`); await qc.invalidateQueries({ queryKey: ['extapi'] }); }, 'Chiave revocata')} aria-label="Revoca">
+                {k.revokedAt ? <Badge tone="bad">revocata</Badge> : <Badge>{k.scopes.length} permessi</Badge>}
+                {!k.revokedAt && <button className="text-faint hover:text-bad" onClick={() => void run('d', async () => { await api.del(`/api/v1/extapi/keys/${k.id}`); await qc.invalidateQueries({ queryKey: ['extapi'] }); }, 'Chiave revocata')} aria-label="Revoca">
                   <Trash2 className="size-4" />
-                </button>
+                </button>}
               </div>
             ))}
           </div>
+          <p className="mt-2 text-xs text-muted">Dopo il ripristino di un backup tutte le chiavi risultano revocate: creane di nuove e aggiornale nei programmi esterni.</p>
           <div className="mt-4 space-y-2">
             <Field label="Nome">
               <Input value={name} onChange={(e) => setName(e.target.value)} />
@@ -60,6 +61,7 @@ export function PluginsPage() {
             {hooks.data?.map((h) => (
               <div key={h.id} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm">
                 <span className="flex-1">{h.name}</span>
+                {!h.enabled && <Badge tone="bad">revocato</Badge>}
                 <code className="text-xs text-faint">…{h.hint}</code>
                 <code className="text-[11px] text-faint">{h.id}</code>
                 <button className="text-faint hover:text-bad" onClick={() => void run('d', async () => { await api.del(`/api/v1/extapi/webhooks/${h.id}`); await qc.invalidateQueries({ queryKey: ['extapi'] }); })} aria-label="Elimina">
@@ -68,6 +70,13 @@ export function PluginsPage() {
               </div>
             ))}
           </div>
+          {hooks.data?.some((h) => !h.enabled) && (
+            <div className="mt-3">
+              <Notice tone="warn" title="Webhook revocati dopo un ripristino">
+                Non accettano più richieste e non si possono riattivare. Per ognuno: crea un webhook nuovo, sostituisci l’URL nel servizio esterno, scegli il nuovo id nei trigger «Webhook in entrata» che lo usavano, poi elimina quello revocato.
+              </Notice>
+            </div>
+          )}
           <div className="mt-3 flex gap-2">
             <Input value={hookName} onChange={(e) => setHookName(e.target.value)} />
             <Button onClick={() => void run('h', async () => { const r = await api.post<{ path: string }>('/api/v1/extapi/webhooks', { name: hookName }); setSecret({ title: 'URL del webhook', value: `${base}${r.path}` }); await qc.invalidateQueries({ queryKey: ['extapi'] }); })}>

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Type } from 'typebox';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { v020Losses, type Layer, type OverlayDoc, type OverlayMode, type OverlayServerMessage, type OverlayState, type SupporterPeriod } from '@streamforge/shared';
+import { COMMUNITY_WIDGETS, v020Losses, type Layer, type OverlayDoc, type OverlayMode, type OverlayServerMessage, type OverlayState, type SupporterPeriod } from '@streamforge/shared';
 import { buildTemplate, templateList } from '@streamforge/overlay-runtime/templates';
 import { buildFrameHtml, frameCsp } from '@streamforge/overlay-runtime/custom-frame';
 import type { AppContext } from '../../app-context.ts';
@@ -39,6 +39,7 @@ export interface StudioDeps {
   mixer: () => OverlayState['mixer'];
   /** Stato del modulo Creator (M5), se attivo. */
   creator?: (need: SupporterPeriod[]) => OverlayState['creator'] | null;
+  community?: (users: string[]) => OverlayState['community'] | null;
 }
 
 function walk(ls: Layer[], fn: (l: Layer) => void) {
@@ -73,28 +74,37 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
 
   // --- Stato per i widget --------------------------------------------------------
   /** D-57: periodi della classifica supporter mostrati da ciascun overlay, per revisione del documento. */
-  const periodsCache = new Map<string, { revision: number; periods: SupporterPeriod[] }>();
-  const supporterPeriods = (overlayIds: string[]): SupporterPeriod[] => {
+  const periodsCache = new Map<string, { revision: number; periods: SupporterPeriod[]; community: boolean; users: string[] }>();
+  /** Che cosa mostrano gli overlay: periodi della classifica supporter e, dalla 0.4.0, widget della Community. */
+  const widgetNeeds = (overlayIds: string[]): { periods: SupporterPeriod[]; community: boolean; users: string[] } => {
     const out = new Set<SupporterPeriod>();
+    const users = new Set<string>();
+    let community = false;
     if (periodsCache.size > 256) periodsCache.clear(); // overlay eliminati: la cache non cresce senza limite
     for (const id of overlayIds) {
       const rev = store.revisionOf(id);
       let c = periodsCache.get(id);
       if (!c || c.revision !== rev) {
         const found = new Set<SupporterPeriod>();
+        const who = new Set<string>();
+        let uses = false;
         const walk = (ls: Layer[]) => {
           for (const l of ls) {
             if (l.widget?.type === 'top-supporters') found.add(l.widget.period ?? 'stream');
+            if (l.widget && COMMUNITY_WIDGETS.includes(l.widget.type)) uses = true;
+            if (l.widget?.type === 'points-balance' && l.widget.user) who.add(l.widget.user);
             if (l.children?.length) walk(l.children);
           }
         };
         walk(store.docInfo(id)?.doc?.layers ?? []);
-        c = { revision: rev, periods: [...found] };
+        c = { revision: rev, periods: [...found], community: uses, users: [...who] };
         periodsCache.set(id, c);
       }
       for (const p of c.periods) out.add(p);
+      if (c.community) community = true;
+      for (const u of c.users) users.add(u);
     }
-    return [...out];
+    return { periods: [...out], community, users: [...users] };
   };
   /** `overlayIds`: overlay che riceveranno questo stato (i loro widget decidono quali classifiche servono). */
   const computeState = (overlayIds: string[]): OverlayState => {
@@ -134,7 +144,9 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
       leaderboard = [];
       vars = {};
     }
-    const creator = d.creator?.(supporterPeriods(overlayIds)) ?? null;
+    const need = widgetNeeds(overlayIds);
+    const creator = d.creator?.(need.periods) ?? null;
+    const community = need.community ? (d.community?.(need.users) ?? null) : null;
     if (creator) {
       // Le variabili rendono i dati Creator disponibili anche ai widget e ai testi esistenti ({{var.creator.name}}).
       const np = creator.nowPlaying;
@@ -146,6 +158,7 @@ export function createStudio(ctx: AppContext, d: StudioDeps) {
     }
     return {
       ...(creator ? { creator } : {}),
+      ...(community ? { community } : {}),
       counts: agg(''),
       session: agg('AND received_at >= ?', [since]),
       recent,

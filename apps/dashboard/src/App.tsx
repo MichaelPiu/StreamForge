@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, Music, ShieldAlert, ShieldCheck, Sparkles, Target, Trophy, Usb, Users, Boxes, Variable, Workflow, Zap } from 'lucide-react';
+import { Activity, ArrowLeftRight, Blocks, Gauge, LayoutDashboard, LayoutTemplate, LifeBuoy, LogOut, MessageCircle, MessagesSquare, MonitorPlay, Palette, Plug, Settings, Music, ShieldAlert, ShieldCheck, Sparkles, Target, Trophy, Usb, Users, Boxes, Variable, Workflow, Zap } from 'lucide-react';
 import { MODULE_ROUTES, ROUTE_CAPABILITY, type AdminServerMessage, type AuthStatus, type DeliveryStats, type StreamEvent } from '@streamforge/shared';
 import { LiveCtx } from './lib/live-context.ts';
 import { api, onUnauthorized, setCsrf } from './lib/api.ts';
@@ -34,6 +34,7 @@ const BridgePage = page(() => import('./pages/BridgePage.tsx'), 'BridgePage');
 const DashboardPage = page(() => import('./pages/DashboardPage.tsx'), 'DashboardPage');
 const SecurityPage = page(() => import('./pages/SecurityPage.tsx'), 'SecurityPage');
 const SecurityBanner = lazy(() => import('./pages/SecurityPage.tsx').then((m) => ({ default: m.SecurityBanner })));
+const RecoveryPage = page(() => import('./pages/RecoveryPage.tsx'), 'RecoveryPage');
 const StudioPage = page(() => import('./pages/studio/StudioPage.tsx'), 'StudioPage');
 const StudioEditor = lazy(() => import('./pages/studio/StudioEditor.tsx').then((m) => ({ default: m.StudioEditor })));
 const AutomationFlow = lazy(() => import('./pages/automation/FlowEditor.tsx').then((m) => ({ default: m.FlowEditor })));
@@ -65,6 +66,7 @@ const ROUTES = [
   { path: '/users', label: 'Utenti e ruoli', icon: Users, page: UsersPage, section: 'Sistema' },
   { path: '/diagnostics', label: 'Diagnostica', icon: Gauge, page: DiagnosticsPage, section: 'Sistema' },
   { path: '/security', label: 'Sicurezza dati', icon: ShieldCheck, page: SecurityPage, section: 'Sistema' },
+  { path: '/recovery', label: 'Recupero dopo ripristino', icon: LifeBuoy, page: RecoveryPage, section: 'Sistema' },
   { path: '/settings', label: 'Impostazioni', icon: Settings, page: SettingsPage, section: 'Sistema' },
 ] as const;
 

@@ -291,6 +291,7 @@ function Automations() {
   const [mode, setMode] = useState<'copy' | 'merge'>('copy');
   const [scripts, setScripts] = useState<string[]>([]);
   const [timersOff, setTimersOff] = useState(0);
+  const [managed, setManaged] = useState<string[]>([]);
   const [res, setRes] = useState<string | null>(null);
   // R1: prima di esportare, cosa la 0.2.0 rifiuterebbe o eseguirebbe in modo diverso. Con differenze
   // si sceglie: file completo (solo 0.3.0, versione 2) o file per la 0.2.0 senza le automazioni elencate.
@@ -318,11 +319,16 @@ function Automations() {
         </Button>
         <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-line bg-raised px-3.5 text-sm font-medium hover:border-line-strong">
           <Upload className="size-4" /> Importa…
-          <input type="file" hidden accept=".json,application/json" onChange={(e) => { const f = e.target.files?.[0]; if (f) void run('i', async () => { const bundle = JSON.parse(await f.text()) as unknown; const { scriptsDisabled, timersLeftOff, ...r } = await api.post<Record<string, number> & { scriptsDisabled?: string[]; timersLeftOff?: number }>('/api/v1/automation/import', { bundle, mode }); await qc.invalidateQueries({ queryKey: ['automation'] }); setRes(Object.entries(r).map(([k, v]) => `${v} ${IMPORT_LABELS[k] ?? k}`).join(', ')); setScripts(scriptsDisabled ?? []); setTimersOff(timersLeftOff ?? 0); }, 'Importate'); }} />
+          <input type="file" hidden accept=".json,application/json" onChange={(e) => { const f = e.target.files?.[0]; if (f) void run('i', async () => { const bundle = JSON.parse(await f.text()) as unknown; const { scriptsDisabled, timersLeftOff, managedSkipped, ...r } = await api.post<Record<string, number> & { scriptsDisabled?: string[]; timersLeftOff?: number; managedSkipped?: string[] }>('/api/v1/automation/import', { bundle, mode }); await qc.invalidateQueries({ queryKey: ['automation'] }); setRes(Object.entries(r).map(([k, v]) => `${v} ${IMPORT_LABELS[k] ?? k}`).join(', ')); setScripts(scriptsDisabled ?? []); setTimersOff(timersLeftOff ?? 0); setManaged(managedSkipped ?? []); }, 'Importate'); }} />
         </label>
         <Toggle checked={mode === 'merge'} onChange={(v) => setMode(v ? 'merge' : 'copy')} label="Sovrascrivi elementi con lo stesso id" hint="Spento = importa come copie, senza toccare l’esistente" />
       </div>
       {res && <p className="mt-2 text-sm text-ok">Importati: {res}</p>}
+      {managed.length > 0 && (
+        <Notice tone="warn" title={`Azioni dei collegamenti Channel Points non importate: ${managed.join(', ')}`}>
+          Appartengono a un collegamento e un file non le sostituisce. Se una è stata modificata o eliminata, usa «Ripara» in Community → Channel Points.
+        </Notice>
+      )}
       {timersOff > 0 && (
         <p role="status" className="mt-2 text-sm text-warn">
           Configurazione importata. Timer già spenti e non riattivati automaticamente: {timersOff}. Puoi accenderli in «Comandi e timer».

@@ -58,11 +58,12 @@ import { Badge, Button, Card, Empty, Field, Input, Modal, Notice, PageHeader, Se
 import { Tabs, Textarea, Toggle, useRun } from '../components/forms.tsx';
 import { grantsFromDraft, isDeliveredInventory, type GrantDraft } from '../lib/inventory.ts';
 import { LoadError, useCatalog } from './community/common.tsx';
+import { ChannelRewardsTab } from './community/ChannelRewardsTab.tsx';
 import { InventoryTab } from './community/InventoryTab.tsx';
 import { PendingAdjusts, ProfileInventory, type AdjustActivity } from './community/ProfileInventory.tsx';
 import { GrantList, GrantsEditor } from './community/ShopGrants.tsx';
 
-type Tab = 'overview' | 'users' | 'shop' | 'inventory' | 'progress' | 'giveaways' | 'polls' | 'ledger';
+type Tab = 'overview' | 'users' | 'shop' | 'inventory' | 'rewards' | 'progress' | 'giveaways' | 'polls' | 'ledger';
 interface Overview {
   settings: CommunitySettings;
   badges: BadgeDef[];
@@ -113,6 +114,7 @@ export function CommunityPage() {
             { id: 'users', label: 'Spettatori', badge: ov.data ? <Badge>{ov.data.profiles}</Badge> : null },
             { id: 'shop', label: 'Shop' },
             { id: 'inventory', label: 'Inventario' },
+            { id: 'rewards', label: 'Channel Points' },
             { id: 'progress', label: 'Badge e quest' },
             { id: 'giveaways', label: 'Giveaway' },
             { id: 'polls', label: 'Sondaggi' },
@@ -124,6 +126,7 @@ export function CommunityPage() {
       {tab === 'users' && <UsersTab />}
       {tab === 'shop' && ov.data && <ShopTab items={ov.data.items} />}
       {tab === 'inventory' && <InventoryTab can={can} />}
+      {tab === 'rewards' && <ChannelRewardsTab can={can} />}
       {tab === 'progress' && ov.data && <ProgressTab badges={ov.data.badges} quests={ov.data.quests} />}
       {tab === 'giveaways' && <GiveawaysTab />}
       {tab === 'polls' && <PollsTab />}

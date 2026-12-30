@@ -20,7 +20,7 @@ const LINK = /^[0-9A-Za-z_-]{1,40}$/;
 const REDEMPTION = /^[0-9A-Za-z_-]{1,80}$/;
 const BROADCASTER = /^[1-9]\d{0,19}$/;
 
-export function registerRecoveryRoutes({ app, guards, recovery }: { app: App; guards: Guards; recovery: ChannelRewardRecovery }): void {
+export function registerRecoveryRoutes({ app, guards, recovery, changed }: { app: App; guards: Guards; recovery: ChannelRewardRecovery; changed?: () => void }): void {
   const base = '/api/v1/recovery/redemptions';
   const operator = (req: FastifyRequest) => ({ userId: req.session!.user.id, ip: req.ip });
   const domain = async <T>(fn: () => T | Promise<T>): Promise<T> => {
@@ -57,6 +57,7 @@ export function registerRecoveryRoutes({ app, guards, recovery }: { app: App; gu
     if (!Array.isArray(acknowledge) || acknowledge.length > 10 || !acknowledge.every((x): x is string => typeof x === 'string')) throw new HttpError(400, 'invalid_input', 'acknowledge: elenco delle conferme');
     const o = { linkId: id(b.linkId, 'linkId', LINK), redemptionId: id(b.redemptionId, 'redemptionId', REDEMPTION), reason: motivation(b.reason), acknowledge };
     const { opId, remote, ...r } = await domain(() => recovery.recover(o, operator(req)));
+    changed?.();
     return { ...r, operationId: opId, remoteStatus: remote };
   });
   app.post(`${base}/reconcile`, route, async (req): Promise<RemoteReconcileResult> => {

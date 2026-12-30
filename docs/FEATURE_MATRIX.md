@@ -74,6 +74,7 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Countdown / timer / subathon | ❌ | 🟡 | ✅ (subathon via automazione) | 5 |
 | Info stream (titolo, gioco, spettatori) | ❌ | ✅ | ✅ | 5 |
 | Custom widget | ❌ | ✅ | ✅ sandbox | 5 |
+| Ultimi riscatti, saldo punti, oggetti ricevuti | — | — | ✅ (0.4.0, in sviluppo) | 4 |
 | Editor overlay a canvas (più widget in una scena) | ❌ | ✅ | ✅ | 5 |
 
 ## 4. Chat e moderazione
@@ -91,7 +92,7 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Filtri spam (link, caps, simboli, parole) | 🟡 | ✅ | ✅ | 5 | |
 | Blacklist/whitelist | ✅ | ✅ | ✅ | 5 | |
 | Timer messaggi | ✅ | ✅ | ✅ | 3 | |
-| Sistema punti/loyalty, giochi chat | ✅ (via script) | ✅ | 🟡 via variabili utente + template d'automazione | 6 | Nativo completo = fuori scope v1 |
+| Sistema punti/loyalty, giochi chat | ✅ (via script) | ✅ | ✅ modulo Community; inventario e Channel Points nella 0.4.0 (in sviluppo) | 6 | |
 | Quote, contatori, giveaway | ✅ | ✅ | 🟡 template di automazione | 6 | |
 
 ## 5. Integrazioni
@@ -103,8 +104,8 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Kick (API pubblica) | ✅ | 🟡 | 🟡 | 2 | Media-bassa: eventi **solo webhook HTTPS pubblici**. |
 | OBS (obs-websocket v5) | ✅ | 🟡 (SE.Live) | ✅ | 2 | Alta. |
 | Meld Studio | ✅ | ❌ | 🟡 via Desktop Bridge | 2b | Server solo su 127.0.0.1, nessuna auth. |
-| StreamElements (tip, activity) | ✅ | — | ✅ Astro WS + REST | 2 | Alta. Richiede JWT dell'utente. |
-| Streamlabs (donazioni) | ✅ | — | ✅ Socket API | 2 | Alta col socket token; OAuth app da verificare. |
+| StreamElements (tip, activity) | ✅ | — | ❌ non implementato | 2 | Alta. Richiede JWT dell'utente. |
+| Streamlabs (donazioni) | ✅ | — | ❌ non implementato | 2 | Alta col socket token; OAuth app da verificare. |
 | Ko-fi, Patreon, Throne, Fourthwall... | ✅ molte | 🟡 | 🔌 webhook generico + plugin | 6 | Ko-fi/altri inviano webhook → serve tunnel |
 | Discord (webhook) | ✅ | ✅ | ✅ azione "Discord webhook" | 3 | In uscita, nessun vincolo |
 | Spotify, VTube Studio, Voicemod, Philips Hue | ✅ | ❌ | 🔌 plugin | 6 | VTube/Voicemod sono locali al PC → Bridge |
@@ -119,9 +120,9 @@ Colonna **Fase** = milestone StreamForge che la realizza. Colonna **Fattibilità
 | Sempre attivo senza PC acceso | ❌ | ✅ | ✅ |
 | Multi-OS | ❌ Windows | ✅ | ✅ (server Linux, UI browser) |
 | Backup/restore | 🟡 manuale | — | ✅ dall'interfaccia |
-| Plugin di terze parti | 🟡 (C#/estensioni) | ❌ | ✅ sandbox + permessi |
+| Plugin di terze parti | 🟡 (C#/estensioni) | ❌ | ❌ solo chiavi API e webhook in entrata |
 | API pubbliche documentate | ✅ WS/HTTP | ✅ REST/WS | ✅ REST + WS + OpenAPI |
-| Multi-utente con ruoli (moderatori) | ❌ | ✅ | 🟡 Fase 5+ |
+| Multi-utente con ruoli (moderatori) | ❌ | ✅ | ✅ dalla 0.3.0 |
 
 ## 7. Funzionalità avanzate "poco visibili" individuate
 

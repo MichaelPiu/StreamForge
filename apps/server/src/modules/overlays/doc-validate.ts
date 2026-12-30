@@ -1,4 +1,4 @@
-import { ENTER_PRESETS, LOOP_PRESETS, MAX_KEYFRAMES, type Keyframe, type Layer, type OverlayDoc } from '@streamforge/shared';
+import { COMMUNITY_WIDGETS, ENTER_PRESETS, LOOP_PRESETS, MAX_KEYFRAMES, type Keyframe, type Layer, type OverlayDoc } from '@streamforge/shared';
 import { sanitizeSvg } from '../../core/content.ts';
 
 /**
@@ -11,7 +11,7 @@ export class DocError extends Error {}
 
 const MAX_LAYERS = 400;
 const KINDS = new Set(['text', 'image', 'video', 'audio', 'shape', 'svg', 'group', 'widget', 'custom', 'particles']);
-const WIDGETS = new Set(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links']);
+const WIDGETS = new Set(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links', ...COMMUNITY_WIDGETS]);
 const SHAPES = new Set(['rect', 'ellipse', 'hexagon', 'diamond', 'parallelogram', 'chevron', 'blob']);
 const MASKS = new Set(['none', 'ellipse', 'hexagon', 'diamond', 'fade-x', 'fade-y', 'rounded']);
 const ENTER = new Set<string>(ENTER_PRESETS);
@@ -177,6 +177,7 @@ function layer(v: unknown, count: { n: number }, depth: number): Layer | null {
       ...(typeof w.intervalMs === 'number' ? { intervalMs: n(w.intervalMs, 5000, 1000, 120_000) } : {}),
       ...(typeof w.label === 'string' ? { label: w.label.slice(0, 80) } : {}),
       ...(typeof w.goalId === 'string' && /^[0-9A-Za-z_-]{1,40}$/.test(w.goalId) ? { goalId: w.goalId } : {}),
+      ...(typeof w.user === 'string' && /^(twitch|youtube|kick):\S{1,100}$/i.test(w.user) ? { user: w.user.toLowerCase() } : {}),
       ...(w.animate === 'none' || w.animate === 'count-up' ? { animate: w.animate } : {}),
       ...(typeof w.period === 'string' && ['stream', 'week', 'month', 'all'].includes(w.period) ? { period: w.period as 'stream' } : {}),
     };

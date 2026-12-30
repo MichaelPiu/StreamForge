@@ -13,6 +13,7 @@ import {
 import { api } from '../lib/api.ts';
 import { Badge, Button, Card, Dot, Empty, Field, Input, Notice, PageHeader, useToast } from '../components/ui.tsx';
 import { Tabs, Toggle, useRun } from '../components/forms.tsx';
+import { VoiceConsent } from './VoiceConsent.tsx';
 
 /**
  * Desktop Bridge:
@@ -515,12 +516,13 @@ function AuditTab({ entries, loading }: { entries: BridgeAuditEntryDto[]; loadin
 }
 
 // ---------------------------------------------------------------------------
-// Tab 4: Bridge nel browser (invariato dalla 0.3.0)
+// Tab 4: Bridge nel browser (dalla 0.3.0; dalla 0.4.0 la voce chiede il consenso a ogni accensione, D-4)
 // ---------------------------------------------------------------------------
 
 function BrowserBridgeTab() {
   const [midi, setMidi] = useState(false);
   const [voice, setVoice] = useState(false);
+  const [askVoice, setAskVoice] = useState(false);
   const [keys, setKeys] = useState(false);
   const [pad, setPad] = useState(false);
   const [log, setLog] = useState<Log[]>([]);
@@ -655,14 +657,15 @@ function BrowserBridgeTab() {
   return (
     <>
       <Notice tone="info" title="Funziona solo mentre la pagina resta aperta">
-        I tasti vengono letti solo con questa scheda in primo piano (il browser non permette scorciatoie globali). Il riconoscimento vocale di Chrome invia l’audio ai server di Google. Per controllare app, volume, finestre e media usa il servizio Desktop Bridge locale.
+        I tasti vengono letti solo con questa scheda in primo piano (il browser non permette scorciatoie globali). Il riconoscimento vocale invia l’audio ai server del produttore del browser (Google per Chrome, Microsoft per Edge). Per controllare app, volume, finestre e media usa il servizio Desktop Bridge locale.
       </Notice>
+      {askVoice && <VoiceConsent onAccept={() => setVoice(true)} onClose={() => setAskVoice(false)} />}
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card title={<span className="flex items-center gap-2"><Music2 className="size-4" /> MIDI</span>} description="Web MIDI (Chrome/Edge)">
           <Toggle checked={midi} onChange={setMidi} label="Attivo" />
         </Card>
         <Card title={<span className="flex items-center gap-2"><Mic className="size-4" /> Voce</span>} description="Web Speech, italiano">
-          <Toggle checked={voice} onChange={setVoice} label="Attivo" />
+          <Toggle checked={voice} onChange={(on) => (on ? setAskVoice(true) : setVoice(false))} label="Attivo" />
         </Card>
         <Card title={<span className="flex items-center gap-2"><Keyboard className="size-4" /> Tasti</span>} description="Con la pagina in primo piano">
           <Toggle checked={keys} onChange={setKeys} label="Attivo" />

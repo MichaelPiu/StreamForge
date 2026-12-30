@@ -85,6 +85,7 @@ Per non perdere nulla in silenzio, prima di esportare StreamForge controlla gli 
 | Fotogrammi chiave (timeline) | il livello resta fermo |
 | Effetto «Riflesso vetro» (`glass-reflection`) | nessun effetto di permanenza |
 | Widget «Top supporter», «Link social» | il livello resta vuoto |
+| Widget «Ultimi riscatti», «Saldo punti», «Oggetti ricevuti» (0.4.0) | il livello resta vuoto |
 | Obiettivo del Goal Studio (`goalId`) | il widget conta dall'inizio della live, come nella 0.2.0 |
 | Numero senza animazione (`animate: none`) | il numero torna a contare |
 

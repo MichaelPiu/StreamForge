@@ -140,3 +140,118 @@ test('automazioni: elenco delle incompatibilità, Annulla non scarica; per la 0.
   expect(full.actions.map((a) => a.name)).toEqual(expect.arrayContaining(['R1 e2e compatibile', 'R1 e2e ban YouTube']));
   expect(posts).toBe(2);
 });
+
+// 0.4.0 — Channel Points e Recupero: la dashboard vera, con le sole risposte del modulo Community e di Twitch simulate da `page.route`.
+// Nessun collegamento reale: le richieste di modifica si contano e non arrivano al server.
+const LINKS = '/api/v1/community/channel-rewards';
+type Obj = Record<string, unknown>;
+const rewardState = (o: Obj = {}, l: Obj = {}): Obj => ({ link: { id: 'l1', platform: 'twitch', broadcasterId: '1', rewardId: 'r1', rewardTitle: 'Cassa e2e', kind: 'inventory', itemId: 'i1', quantity: 1, expiresInSec: null, targetActionId: null, actionId: 'w1', autoFulfill: false, autoCancel: false, enabled: false, activeSince: null, archivedAt: null, createdAt: 1, updatedAt: 1, ...l }, configuration: 'valid', issues: [], reward: 'available', manageability: 'manageable', wrapper: 'ok', conflicts: { status: 'none_detected', findings: [] }, conflictsKey: null, activation: 'not_available', ...o });
+
+async function community(page: Page, o: { links: () => Obj[]; redemptions?: Obj[]; caps?: string[]; post?: (path: string, body: Obj) => { status: number; body: Obj; delay?: number } }) {
+  const posts: { path: string; body: Obj }[] = [];
+  const json = (status: number, body: unknown) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route('**/api/v1/auth/status', async (r) => {
+    const res = await r.fetch();
+    const b = (await res.json()) as Obj & { capabilities?: string[]; enabledModules?: string[] };
+    await r.fulfill(json(200, { ...b, enabledModules: [...new Set([...(b.enabledModules ?? []), 'community'])], ...(o.caps ? { capabilities: o.caps } : {}) }));
+  });
+  await page.route('**/api/v1/community/inventory-items*', (r) => r.fulfill(json(200, { items: [{ id: 'i1', name: 'Pozione', description: '', icon: '', enabled: true, transferable: false, maxPerUser: 0, ttlSec: null, archivedAt: null }], total: 1, max: 300 })));
+  await page.route('**/api/v1/integrations/twitch/rewards', (r) => r.fulfill(json(200, [{ id: 'r9', title: 'Nuova ricompensa', cost: 10, manageable: true, userInput: false }])));
+  await page.route(`**${LINKS}**`, async (r) => {
+    const path = new URL(r.request().url()).pathname;
+    if (r.request().method() === 'GET') return r.fulfill(json(200, path.endsWith('/redemptions') ? { redemptions: o.redemptions ?? [], nextBefore: null } : { links: o.links(), max: 50 }));
+    const body = (r.request().postDataJSON() ?? {}) as Obj;
+    posts.push({ path: path.slice(LINKS.length), body });
+    const a = o.post?.(path.slice(LINKS.length), body) ?? { status: 200, body: o.links()[0]! };
+    if (a.delay) await new Promise((x) => setTimeout(x, a.delay));
+    return r.fulfill(json(a.status, a.body));
+  });
+  return posts;
+}
+async function openRewards(page: Page) {
+  await page.goto('/community');
+  await page.getByRole('tab', { name: 'Channel Points' }).click();
+}
+
+test('Channel Points: creare non attiva; il doppio clic su Salva invia una sola richiesta', async ({ page }) => {
+  await signIn(page);
+  const posts = await community(page, { links: () => [], post: () => ({ status: 201, body: rewardState(), delay: 400 }) });
+  await openRewards(page);
+  await expect(page.getByText('Nessun collegamento', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Nuovo' }).click();
+  const d = page.getByRole('dialog', { name: 'Nuovo collegamento' });
+  await d.getByLabel('Ricompensa di Twitch').selectOption('r9');
+  await d.getByLabel('Oggetto', { exact: true }).selectOption('i1');
+  await d.getByRole('button', { name: 'Salva' }).dblclick();
+  await expect(d).toBeHidden();
+  expect(posts).toEqual([{ path: '', body: { rewardId: 'r9', kind: 'inventory', itemId: 'i1', quantity: 1, expiresInSec: null, autoFulfill: false, autoCancel: false } }]);
+});
+
+test('Channel Points: conflitto cambiato durante la conferma, la spunta va ridata', async ({ page }) => {
+  await signIn(page);
+  let key = 'k1';
+  const conflicted = () => rewardState({ conflicts: { status: 'conflict', findings: [{ code: 'same_reward', severity: 'conflict', actionId: 'a', actionName: `Automazione ${key}` }] }, conflictsKey: key });
+  const posts = await community(page, {
+    links: () => [conflicted()],
+    post: () => {
+      const stale = key === 'k1';
+      key = 'k2';
+      return stale ? { status: 409, body: { error: 'coexistence_confirmation_required', message: 'Conferma di nuovo' } } : { status: 200, body: conflicted() };
+    },
+  });
+  await openRewards(page);
+  await page.getByRole('button', { name: 'Attiva Cassa e2e' }).click();
+  const d = page.getByRole('dialog', { name: /Attivare/ });
+  const go = d.getByRole('button', { name: 'Attiva', exact: true });
+  await expect(go).toBeDisabled();
+  await d.getByRole('checkbox').check();
+  await go.click();
+  await expect(d.getByText(/Automazione k2/)).toBeVisible();
+  await expect(d.getByRole('checkbox')).not.toBeChecked();
+  await expect(go).toBeDisabled();
+  await d.getByRole('checkbox').check();
+  await go.click();
+  await expect(d).toBeHidden();
+  expect(posts.map((p) => p.body)).toEqual([{ confirmConflicts: 'k1' }, { confirmConflicts: 'k2' }]);
+});
+
+test('Channel Points: sola lettura senza comandi; su schermo stretto nulla esce dalla pagina', async ({ page }) => {
+  await signIn(page);
+  const redemption = { platform: 'twitch', broadcasterId: '1', redemptionId: 'x', rewardId: 'r1', linkId: 'l1', user: 'twitch:un_nome_molto_lungo_senza_spazi', redeemedAt: 1, applied: { kind: 'inventory', itemId: 'i1', quantity: 1, expiresInSec: null }, status: 'delivered', operationId: 'o', errorCode: 'remote_timeout', createdAt: 1, updatedAt: 1, remote: { status: 'unknown', observedAt: null, pending: 'FULFILLED' }, held: false };
+  await community(page, { links: () => [rewardState({ wrapper: 'modified', configuration: 'invalid', issues: ['wrapper_modified'] })], redemptions: [redemption], caps: ['community:read', 'automation:read'] });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openRewards(page);
+  await expect(page.getByText('Consegnato', { exact: true })).toBeVisible();
+  await expect(page.getByText('Esito remoto incerto', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^(Attiva|Ripara|Modifica|Archivia) / })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('Recupero: senza ripristini lo dice; il rilascio vuole una motivazione e parte una volta sola', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/recovery');
+  await expect(page.getByText('Nessun ripristino', { exact: true })).toBeVisible();
+  const hold = { id: 'h1', kind: 'link', ref: 'l1', restoreId: 'r', reason: 'link_active', explanation: 'Il collegamento era attivo nel backup.', previous: null, heldAt: '2026-06-10T00:00:00Z', releasedAt: null, releasedBy: null };
+  let releases = 0;
+  await page.route('**/api/v1/recovery/**', async (r) => {
+    const path = new URL(r.request().url()).pathname;
+    const json = (body: unknown) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (path.endsWith('/restores')) return json({ restores: [{ restoreId: 'r', protocol: 5, backupCreatedAt: '2026-06-05T00:00:00Z', finalizedAt: '2026-06-10T00:00:00Z', active: 1, released: 0 }] });
+    if (path.endsWith('/release')) {
+      releases++;
+      await new Promise((x) => setTimeout(x, 300));
+      return json({ hold: { ...hold, releasedAt: '2026-06-11T00:00:00Z' }, otherActive: [], restriction: null, started: false });
+    }
+    return json(path.endsWith('/h1') ? { hold, restore: null, current: null, otherActive: [], restriction: null } : { holds: path.endsWith('/links') && !releases ? [hold] : [], nextBefore: null });
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Dettagli' }).click();
+  await page.getByRole('button', { name: 'Rilascia…' }).click();
+  const d = page.getByRole('dialog', { name: 'Rilasciare questa sospensione?' });
+  await expect(d.getByRole('button', { name: 'Rilascia', exact: true })).toBeDisabled();
+  await d.getByLabel('Motivazione').fill('controllato a mano');
+  await d.getByRole('button', { name: 'Rilascia', exact: true }).dblclick();
+  await expect(d).toBeHidden();
+  await expect(page.getByText('Nessuna sospensione attiva')).toBeVisible();
+  expect(releases).toBe(1);
+});

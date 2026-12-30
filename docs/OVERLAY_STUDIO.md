@@ -52,6 +52,21 @@ filtri (tipi, importo minimo, piattaforma, titolo della ricompensa), resta per l
 dell'alert, poi esce. Gli alert sono in coda, uno alla volta; la fine dell'alert conferma il
 messaggio al server (ack), che riprende gli alert persi dopo una disconnessione.
 
+## Widget della Community (0.4.0, in sviluppo)
+
+Servono il modulo **Community** attivo e un overlay di tipo Studio. Senza dati, o a modulo spento, mostrano «—».
+
+| Widget | Mostra | Opzioni |
+|---|---|---|
+| Ultimi riscatti (`redemptions`) | riscatti Channel Points e dello shop, con l'esito in StreamForge | titolo, numero di righe |
+| Saldo punti (`points-balance`) | punti del solo utente configurato, mai dell'ultimo spettatore (L-5) | titolo, utente (`twitch:nome`) |
+| Oggetti ricevuti (`inventory-drops`) | oggetti consegnati di recente | titolo, numero di righe |
+
+- «consegnato» riguarda StreamForge, non Twitch; «avviato» non promette che l'azione sia riuscita.
+- Lo stato è una fotografia inviata intera: dopo una disconnessione l'overlay riceve quella corrente, senza doppioni.
+- Lo stato si calcola solo se un overlay collegato contiene uno di questi widget, e contiene solo dati pubblici: chi conosce l'URL dell'overlay vede ciò che si vede in live.
+- L'anteprima dell'editor usa dati inventati.
+
 ## Animazioni
 
 Per ogni livello: **entrata**, **permanenza** (in ciclo), **uscita**, ciascuna con durata,

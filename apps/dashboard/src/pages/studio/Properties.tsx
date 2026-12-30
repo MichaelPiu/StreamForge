@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ENTER_PRESETS, KNOWN_EVENT_TYPES, LOOP_PRESETS, MAX_KEYFRAMES, type AuthStatus, type GoalDto, type Gradient, type Keyframe, type Layer, type LayerStyle, type OverlayDoc, type WidgetType } from '@streamforge/shared';
+import { COMMUNITY_WIDGETS, ENTER_PRESETS, KNOWN_EVENT_TYPES, LOOP_PRESETS, MAX_KEYFRAMES, type AuthStatus, type GoalDto, type Gradient, type Keyframe, type Layer, type LayerStyle, type OverlayDoc, type WidgetType } from '@streamforge/shared';
 import { api, uploadFile } from '../../lib/api.ts';
 import { Button, Field, Input, Select } from '../../components/ui.tsx';
 import { Textarea, Toggle, useRun } from '../../components/forms.tsx';
@@ -127,6 +127,7 @@ function AssetPicker({ value, cls, onChange }: { value: string | undefined; cls:
   );
 }
 
+const WIDGET_NAMES: Partial<Record<WidgetType, string>> = { redemptions: 'ultimi riscatti (Community)', 'points-balance': 'saldo punti (Community)', 'inventory-drops': 'oggetti ricevuti (Community)' };
 const EASINGS = ['linear', 'ease', 'ease-in', 'ease-out', 'ease-in-out', 'cubic-bezier(.45,0,.2,1)', 'cubic-bezier(.16,1,.3,1)', 'steps(4, end)'];
 
 /** Fotogrammi chiave del livello (M5): valori relativi a posizione, rotazione e opacità del livello. */
@@ -167,6 +168,7 @@ function KeyframesEditor({ l, onChange }: { l: Layer; onChange: (l: Layer) => vo
 
 export function Properties({ layer: l, doc, onChange, onDoc, overlayId }: { layer: Layer | null; doc: OverlayDoc; onChange: (l: Layer) => void; onDoc: (d: OverlayDoc) => void; overlayId?: string }) {
   const qc = useQueryClient();
+  const communityOn = (qc.getQueryData<AuthStatus>(['auth'])?.enabledModules ?? []).includes('community');
   const creatorOn = (qc.getQueryData<AuthStatus>(['auth'])?.enabledModules ?? []).includes('creator');
   const goals = useQuery({ queryKey: ['creator'], queryFn: () => api.get<{ goals: GoalDto[] }>('/api/v1/creator'), enabled: creatorOn && l?.kind === 'widget' });
   const { run: runCtl } = useRun();
@@ -295,8 +297,8 @@ export function Properties({ layer: l, doc, onChange, onDoc, overlayId }: { laye
       {l.kind === 'widget' && l.widget && (
         <Group title="Widget">
           <Select value={l.widget.type} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, type: e.target.value as WidgetType } })} className="h-8 text-[13px]" aria-label="Tipo di widget">
-            {(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links'] as const).map((x) => (
-              <option key={x}>{x}</option>
+            {(['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links', 'redemptions', 'points-balance', 'inventory-drops'] as const).map((x) => (
+              <option key={x} value={x}>{WIDGET_NAMES[x] ?? x}</option>
             ))}
           </Select>
           <Field label="Etichetta">
@@ -333,9 +335,20 @@ export function Properties({ layer: l, doc, onChange, onDoc, overlayId }: { laye
               <option value="all">Tutto (entro la conservazione)</option>
             </Select>
           )}
-          {['goal', 'counter', 'top-supporters'].includes(l.widget.type) && <Toggle checked={l.widget.animate !== 'none'} onChange={(on) => onChange({ ...l, widget: { ...l.widget!, animate: on ? undefined : 'none' } })} label="Numeri animati (conteggio)" />}
+          {['goal', 'counter', 'top-supporters', 'points-balance'].includes(l.widget.type) && <Toggle checked={l.widget.animate !== 'none'} onChange={(on) => onChange({ ...l, widget: { ...l.widget!, animate: on ? undefined : 'none' } })} label="Numeri animati (conteggio)" />}
+          {COMMUNITY_WIDGETS.includes(l.widget.type) && (
+            <p className="text-[11px] text-muted">
+              {l.widget.type === 'redemptions' ? 'Riscatti dello Shop e dei Channel Points con l’esito in StreamForge: non indica se il riscatto è completato su Twitch. Con 1 elemento mostra solo l’ultimo.' : l.widget.type === 'points-balance' ? 'Punti del solo utente indicato: chiunque veda la live li vedrà. Senza utente, o se non ha un profilo, mostra «—».' : 'Oggetti consegnati da un riscatto. Le consegne fatte a mano da un amministratore non compaiono.'} L’anteprima usa dati d’esempio.
+            </p>
+          )}
+          {l.widget.type === 'points-balance' && (
+            <Field label="Utente" hint="Piattaforma e nome, per esempio twitch:nome">
+              <Input value={l.widget.user ?? ''} maxLength={110} onChange={(e) => onChange({ ...l, widget: { ...l.widget!, user: e.target.value.trim() || undefined } })} className="h-8 text-[13px]" placeholder="twitch:nome" />
+            </Field>
+          )}
+          {COMMUNITY_WIDGETS.includes(l.widget.type) && !communityOn && <p className="text-[11px] text-warn">Richiede il modulo Community: finché è spento il widget mostra «—».</p>}
           {['top-supporters', 'social-links'].includes(l.widget.type) && !creatorOn && <p className="text-[11px] text-warn">Richiede il modulo Creator: finché è spento il widget mostra «—».</p>}
-          {['recent-events', 'event-feed', 'leaderboard', 'chat', 'top-supporters', 'social-links'].includes(l.widget.type) && <Num label="Elementi visibili" value={l.widget.max ?? 6} min={1} max={30} onChange={(max) => onChange({ ...l, widget: { ...l.widget!, max } })} />}
+          {['recent-events', 'event-feed', 'leaderboard', 'chat', 'top-supporters', 'social-links', 'redemptions', 'inventory-drops'].includes(l.widget.type) && <Num label="Elementi visibili" value={l.widget.max ?? 6} min={1} max={30} onChange={(max) => onChange({ ...l, widget: { ...l.widget!, max } })} />}
           {l.widget.type === 'countdown' && <Num label="Durata (s)" value={l.widget.durationSec ?? 300} onChange={(durationSec) => onChange({ ...l, widget: { ...l.widget!, durationSec } })} />}
           {['now-playing', 'counter'].includes(l.widget.type) && (
             <Field label="Variabile globale" hint={l.widget.type === 'now-playing' ? 'Con il modulo Creator attivo il widget mostra il Now Playing (titolo, artista, copertina, avanzamento); senza, questa variabile' : undefined}>

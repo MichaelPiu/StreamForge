@@ -13,7 +13,7 @@ interface Meta {
 const ENTER = ['fade', 'slide-up', 'slide-down', 'slide-left', 'slide-right', 'zoom', 'spring-pop', 'elastic', 'flip-3d', 'tilt-3d', 'glitch', 'rgb-split', 'chromatic', 'blur-in', 'liquid', 'reveal-cinematic', 'reveal-wipe', 'morph', 'light-sweep', 'drop-bounce'];
 const LOOP_FRAMES = ['float', 'pulse', 'neon-pulse', 'glitch', 'rgb-cycle', 'breathe', 'wobble', 'spin', 'liquid', 'chromatic'];
 const LOOP_OVERLAY = ['scanline', 'shimmer', 'holo', 'light-sweep', 'glass-reflection'];
-const WIDGETS = ['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links'];
+const WIDGETS = ['goal', 'recent-events', 'event-feed', 'top-donor', 'leaderboard', 'chat', 'countdown', 'now-playing', 'counter', 'clock', 'ticker', 'social-rotator', 'top-supporters', 'social-links', 'redemptions', 'points-balance', 'inventory-drops'];
 
 const step = (preset: string, durationMs = 600) => ({ preset, durationMs, delayMs: 0, intensity: 1 });
 let n = 0;
@@ -73,10 +73,11 @@ test('ogni tipo di widget si disegna con lo stato d’esempio; i widget Creator 
       const sf = (window as unknown as { sf: { render(d: unknown, o: unknown): number; sampleState(): Json } }).sf;
       const s = sf.sampleState();
       delete s.creator;
+      delete s.community;
       sf.render(dd, { static: true, state: s });
       return document.getElementById('stage')!.innerText.trim();
     }, d);
-    if (type === 'top-supporters') expect(without).toBe('—');
+    if (['top-supporters', 'redemptions', 'points-balance', 'inventory-drops'].includes(type)) expect(without).toBe('—');
     if (type === 'social-links') expect(without).toBe('');
   }
   // Goal Studio: il widget legge l'obiettivo per id; senza obiettivo mostra «—».

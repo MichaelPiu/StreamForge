@@ -145,7 +145,7 @@ export interface ChannelRewardArchiveResponse {
 export const CHANNEL_REWARD_REDEMPTION_STATUSES = ['received', 'delivered', 'rejected', 'started'] as const;
 export type ChannelRewardRedemptionStatus = (typeof CHANNEL_REWARD_REDEMPTION_STATUSES)[number];
 
-/** Riscatto nel registro (Step 4.6.2b). Descrive solo StreamForge: lo stato su Twitch non è noto e non compare. */
+/** Riscatto nel registro (Step 4.6.2b). `status` descrive solo StreamForge; ciò che si sa di Twitch è in `remote`, a parte. */
 export interface ChannelRewardRedemption {
   platform: 'twitch';
   broadcasterId: string;
@@ -170,6 +170,10 @@ export interface ChannelRewardRedemption {
   errorCode: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Solo nel registro con `details=true`: ultimo stato di Twitch conosciuto da StreamForge, che può essere vecchio, e aggiornamento ancora senza conferma. */
+  remote?: { status: 'unknown' | 'unfulfilled' | 'fulfilled' | 'canceled'; observedAt: number | null; pending: 'FULFILLED' | 'CANCELED' | null };
+  /** Solo nel registro con `details=true`: il riscatto o il suo collegamento è sospeso dopo un ripristino. */
+  held?: boolean;
 }
 
 export interface ChannelRewardRedemptionsResponse {

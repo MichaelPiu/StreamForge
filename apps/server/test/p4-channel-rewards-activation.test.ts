@@ -7,7 +7,7 @@ import { WebSocketServer } from 'ws';
 import type { ActionDef, ChannelRewardState, StreamEvent, SubActionNode } from '@streamforge/shared';
 import { Database } from '../src/core/db/database.ts';
 import { type TwitchConnector, mapNotification } from '../src/integrations/twitch/connector.ts';
-import { redemptionIdemKey } from '../src/modules/community/channel-rewards-delivery.ts';
+import { ChannelRewardDelivery, redemptionIdemKey } from '../src/modules/community/channel-rewards-delivery.ts';
 import { ChannelRewardsStore } from '../src/modules/community/channel-rewards-store.ts';
 import { buildWrapper } from '../src/modules/community/channel-rewards.ts';
 import { InventoryStore } from '../src/modules/community/inventory-store.ts';
@@ -469,6 +469,157 @@ describe('errori temporanei', () => {
       srv.sf.ctx.integrations.status = status;
     }
   }, 20_000);
+});
+
+describe('database occupato', () => {
+  /** Un'altra connessione tiene davvero il blocco di scrittura, ma solo durante la consegna: il motore registra le proprie esecuzioni. */
+  function lockDelivery(times: number) {
+    const d = ChannelRewardDelivery.prototype;
+    const original = d.deliver;
+    const seen: string[] = [];
+    d.deliver = function (this: ChannelRewardDelivery, ...a: Parameters<typeof original>) {
+      if (seen.length >= times) return original.apply(this, a);
+      const other = new Database(join(dir, 'streamforge.db'));
+      db().exec('PRAGMA busy_timeout = 20');
+      other.exec('BEGIN IMMEDIATE');
+      try {
+        const r = original.apply(this, a);
+        seen.push('error' in r.outcome ? r.outcome.error : r.outcome.status);
+        return r;
+      } finally {
+        other.exec('ROLLBACK');
+        other.close();
+        db().exec('PRAGMA busy_timeout = 3000');
+      }
+    };
+    return { seen, restore: () => { d.deliver = original; } };
+  }
+
+  it('il wrapper riprova da solo: nulla si scrive finché è occupato, poi una consegna e un aggiornamento', async () => {
+    const l = await active(auto2);
+    const lock = lockDelivery(2);
+    try {
+      const e = redeem(l);
+      for (let i = 1; i <= 2; i++) {
+        expect(await done(l.actionId, i)).toMatchObject({ status: 'failed', args: { channelRewardStatus: 'temporary', channelRewardError: 'database_busy' } });
+        check(l, e, { local: null });
+        // Il nuovo tentativo è in coda da solo: qui si toglie soltanto l'attesa.
+        await waitUntil(() => runs(l.actionId).length === i + 1, 3000);
+        db().run("UPDATE automation_runs SET not_before = 0 WHERE action_id = ? AND status = 'queued'", [l.actionId]);
+        (engine() as unknown as { pump(): void }).pump();
+      }
+      expect(await done(l.actionId, 3)).toMatchObject(OK);
+      check(l, e, { remote: 'fulfilled', patches: 1 });
+      expect(lock.seen).toEqual(['database_busy', 'database_busy']);
+      expect(runs(l.actionId)).toHaveLength(3);
+    } finally {
+      lock.restore();
+    }
+  }, 20_000);
+
+  it('occupato fino all’ultimo tentativo: l’esecuzione fallisce senza consegna; «Riesegui» consegna una volta', async () => {
+    const l = await active(auto2);
+    const lock = lockDelivery(5);
+    try {
+      const e = redeem(l);
+      for (let i = 1; i <= 5; i++) {
+        expect(await done(l.actionId, i)).toMatchObject({ status: 'failed' });
+        if (i === 5) break;
+        await waitUntil(() => runs(l.actionId).length === i + 1, 3000);
+        db().run("UPDATE automation_runs SET not_before = 0 WHERE action_id = ? AND status = 'queued'", [l.actionId]);
+        (engine() as unknown as { pump(): void }).pump();
+      }
+      check(l, e, { local: null });
+      expect(runs(l.actionId)).toHaveLength(5);
+      expect(await again(l.actionId)).toMatchObject({ args: { channelRewardStatus: 'delivered' } });
+      expect(row(e)!.localStatus).toBe('delivered');
+      expect(db().get<{ n: number }>('SELECT COUNT(*) AS n FROM community_inventory_ops WHERE idem_key = ?', [redemptionIdemKey(keyOf(e))])!.n).toBe(1);
+    } finally {
+      lock.restore();
+    }
+  }, 20_000);
+});
+
+describe('importazione di automazioni', () => {
+  const exported = async (l: Link) => (await api<{ actions: ActionDef[]; triggers: { id: string; actionId: string }[] }>('POST', '/api/v1/automation/export', { actionIds: [l.actionId] })).body;
+  const load = (bundle: unknown, mode: 'merge' | 'copy' = 'merge') => api<{ actions: number; triggers: number; managedSkipped?: string[] }>('POST', '/api/v1/automation/import', { bundle, mode });
+  const kept = (l: Link) => JSON.stringify([auto().action(l.actionId), auto().triggers(l.actionId), links().link(l.id), auto().versions(l.actionId).length]);
+
+  it('unisci: il wrapper di un collegamento, acceso o spento, non si sovrascrive; il resto del file entra', async () => {
+    const on = await active(auto2);
+    const off = await create();
+    const b = await exported(on);
+    const other = await exported(off);
+    const mine = target();
+    const bundle = {
+      ...b,
+      actions: [
+        ...b.actions.map((a) => ({ ...a, name: 'Dal file', enabled: false, subActions: [] })),
+        ...other.actions.map((a) => ({ ...a, enabled: true, subActions: [delivery()] })),
+        { ...auto().action(mine)!, name: 'Rinominata' },
+      ],
+      triggers: [
+        ...b.triggers.map((t) => ({ ...t, enabled: false })),
+        ...other.triggers.map((t) => ({ ...t, enabled: true })),
+        // Trigger in più sul wrapper, e trigger del wrapper ceduto a un'altra azione.
+        { ...b.triggers[0]!, id: `extra-${on.id}` },
+        { ...b.triggers[0]!, actionId: mine },
+      ],
+    };
+    const before = [kept(on), kept(off)];
+    const r = await load(bundle);
+    expect([r.status, r.body.actions, r.body.triggers, r.body.managedSkipped]).toEqual([200, 1, 0, ['Dal file', other.actions[0]!.name]]);
+    expect([kept(on), kept(off)]).toEqual(before);
+    expect(auto().action(mine)!.name).toBe('Rinominata');
+    const e = redeem(on);
+    await done(on.actionId);
+    check(on, e, { remote: 'fulfilled', patches: 1 });
+    const f = redeem(off);
+    check(off, f, { local: null });
+  });
+
+  it('wrapper eliminato con il collegamento acceso: un file non lo ricrea e non restituisce l’autorità su Twitch', async () => {
+    const l = await active(auto2);
+    const b = await exported(l);
+    auto().deleteAction(l.actionId);
+    expect((await load(b)).body).toMatchObject({ actions: 0, triggers: 0, managedSkipped: [b.actions[0]!.name] });
+    expect(auto().action(l.actionId)).toBeNull();
+    expect(await stateOf(l)).toMatchObject({ wrapper: 'missing' });
+    const e = redeem(l);
+    check(l, e, { local: null });
+    await deactivate(l);
+  });
+
+  it('copia: è un’azione qualunque; non attiva il collegamento e non aggiorna Twitch', async () => {
+    const l = await create(auto2);
+    expect((await activate(l)).status).toBe(200);
+    const b = await exported(l);
+    await deactivate(l);
+    const was = kept(l);
+    const known = new Set(auto().actions().map((a) => a.id));
+    const r = await load(b, 'copy');
+    expect([r.body.actions, r.body.triggers, Object.hasOwn(r.body, 'managedSkipped')]).toEqual([1, 1, false]);
+    expect(kept(l)).toBe(was);
+    const copy = auto().actions().find((a) => !known.has(a.id))!.id;
+    const e = redeem(l);
+    await done(copy);
+    expect(row(e)?.localStatus ?? null).not.toBe('delivered');
+    expect(patches(e)).toEqual([]);
+    auto().deleteAction(copy);
+  });
+
+  it('collegamento sospeso dopo un ripristino: l’importazione non tocca né lui né la sospensione', async () => {
+    const l = await active(auto2);
+    const b = await exported(l);
+    await deactivate(l);
+    db().run("INSERT INTO restore_finalizations VALUES ('00000000-0000-4000-8000-0000000000bb', 5, 'b-bb', '2026-06-05', '2026-06-10', 0, 0)");
+    db().run("INSERT INTO restore_holds VALUES (?, '00000000-0000-4000-8000-0000000000bb', 'link', ?, 'link_active', NULL, '2026-06-10', NULL, NULL)", [`hold-${l.id}`, l.id]);
+    const holds = () => JSON.stringify(db().all('SELECT * FROM restore_holds WHERE ref = ?', [l.id]));
+    const was = [kept(l), holds()];
+    await load(b);
+    expect([kept(l), holds()]).toEqual(was);
+    expect(code(await activate(l))).toBe('restore_hold');
+  });
 });
 
 describe('wrapper alterati o eliminati', () => {

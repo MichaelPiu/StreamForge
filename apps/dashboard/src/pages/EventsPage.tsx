@@ -34,7 +34,8 @@ export function EventsPage() {
       toast('ok', 'Consegna rimessa in coda');
       void qc.invalidateQueries({ queryKey: ['deliveries'] });
     } catch (e) {
-      toast('bad', e instanceof ApiError ? e.message : 'Errore');
+      if (e instanceof ApiError && e.code === 'restore_hold') toast('bad', 'Consegna sospesa dopo il ripristino di un backup: va prima esaminata e rilasciata da «Recupero dopo ripristino»');
+      else toast('bad', e instanceof ApiError ? e.message : 'Errore');
     }
   };
 

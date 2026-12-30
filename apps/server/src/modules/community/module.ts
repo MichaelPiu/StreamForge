@@ -43,6 +43,8 @@ import { CommunityStore } from './store.ts';
 import { registerChannelRewardRoutes } from './channel-rewards-api.ts';
 import { ChannelRewardDelivery, redemptionRef, type DeliveryAuthority, type DeliveryOutcome, type FirstSend } from './channel-rewards-delivery.ts';
 import { ChannelRewardRecovery } from './channel-rewards-recovery.ts';
+import type { OverlaysModule } from '../overlays/module.ts';
+import { communityOverlayState } from './overlay-state.ts';
 import { registerRecoveryRoutes } from './channel-rewards-recovery-api.ts';
 import { ChannelRewardExclusivity } from './channel-rewards-exclusivity.ts';
 import { ChannelRewardRemote } from './channel-rewards-remote.ts';
@@ -266,7 +268,7 @@ export function cleanItem(b: unknown, id: string): ShopItem {
   };
 }
 
-export function communityModule(ctx: AppContext, deps: { automation: AutomationModule }): CommunityModule {
+export function communityModule(ctx: AppContext, deps: { automation: AutomationModule; overlays: Pick<OverlaysModule, 'setCommunityHook' | 'refreshState'> }): CommunityModule {
   const store = new CommunityStore(ctx.db);
   const auto = deps.automation.engine;
   /** Spettatore che ha riscattato (`community:<id riscatto>`): l'azione del premio parte con la sua identità; se non si risolve, «non verificata». */
@@ -280,7 +282,10 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     blocked: (platform, login) => ctx.chatPolicy?.blocksCommands(platform, login) ?? false,
     // L'azione di un premio parte con l'identità dello spettatore che ha riscattato (letta dal riscatto, non dagli argomenti).
     runAction: (actionId, args, source) => auto.enqueue(actionId, args, source, undefined, redeemer(source)),
-    notify: (topic, id) => ctx.adminHub.broadcast({ type: 'community', topic, ...(id ? { id } : {}) }),
+    notify: (topic, id) => {
+      ctx.adminHub.broadcast({ type: 'community', topic, ...(id ? { id } : {}) });
+      deps.overlays.refreshState();
+    },
     audit: (action, target, details, actor) => ctx.audit.record({ actorType: actor && actor !== 'system' ? 'user' : 'system', actorId: null, action, target, details: { ...details, ...(actor ? { by: actor } : {}) } }),
     random: (max) => randomInt(Math.max(1, max)),
     now: () => Date.now(),
@@ -302,6 +307,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
   const inventorySweeper = new InventoryExpirySweeper(inventory, { report: (r) => ctx.log.warn({ state: r.state, reason: r.reason, orphans: r.orphans, blocks: r.blocks }, 'Pulizia delle scadenze dell\'inventario interrotta: nessuna riparazione automatica') });
   // Collegamenti dei Channel Points (Step 4.6.1 e 4.6.2d): configurazione e attivazione esplicita.
   const channelRewardsStore = new ChannelRewardsStore(ctx.db);
+  deps.automation.setManagedActions((id) => channelRewardsStore.isWrapper(id));
   const channelRewards = new ChannelRewardsService(channelRewardsStore, deps.automation.store, inventory, {
     now: ports.now,
     // Solo l'id dell'account, che non è un segreto: i token restano nel connettore.
@@ -480,7 +486,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
 
   return {
     name: 'community',
-    dependsOn: ['auth', 'automation'],
+    dependsOn: ['auth', 'automation', 'overlays'],
     store,
     service,
     inventory,
@@ -722,6 +728,8 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
           c.args.set('channelRewardItem', r.itemName);
           c.args.set('channelRewardQuantity', r.quantity);
         }
+        // Prima di Twitch: gli overlay mostrano solo l'esito locale.
+        ports.notify('redemption');
         await channelRewardRemote(c, prov, r, firstSend);
       });
       auto.register('community.use_item', (c, p, node) => {
@@ -874,7 +882,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       }, (id) => store.deleteItem(id), COMMUNITY_LIMITS.maxItems, 'premi');
 
       registerChannelRewardRoutes({ app, guards, service: channelRewards, audit });
-      registerRecoveryRoutes({ app, guards, recovery: channelRewardRecovery });
+      registerRecoveryRoutes({ app, guards, recovery: channelRewardRecovery, changed: () => ports.notify('redemption') });
 
       // --- Inventario (Step 4.5.6, D-66, D-69, D-73) -------------------------------------------------
       // Il permesso di ogni rotta lo decide core/permissions.ts (prefisso + metodo): lettura = community:read,
@@ -1175,6 +1183,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       app.post('/api/v1/community/polls/:id/close', { preHandler: guards.mutate, schema: { params: Id } }, async (req) => wrap(() => service.closePoll((req.params as { id: string }).id, who(req))));
     },
     start() {
+      deps.overlays.setCommunityHook((users) => communityOverlayState(ctx.db, { currency: service.settings().currencyName, users, profile: (user) => service.profile(user) }));
       // Dopo un riavvio: i sondaggi e giveaway a tempo ancora aperti riprendono il loro timer.
       for (const p of store.openPolls()) scheduleClose('poll', p.id, p.closesAt);
       for (const g of store.openGiveaways()) scheduleClose('giveaway', g.id, g.closesAt);
@@ -1184,6 +1193,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     async stop() {
       // Prima di ogni attesa: da qui nessun nuovo invio a Twitch. Una risposta in arrivo si registra finché il database è aperto.
       stopped = true;
+      deps.overlays.setCommunityHook(null);
       await inventorySweeper.stop();
       ctx.scheduler.cancelOwner(OWNER);
       if (ports.ledger.xp) ports.ledger.xp = null;

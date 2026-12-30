@@ -400,6 +400,7 @@ chiamata a Twitch.
 | `status` | `received`, `delivered`, `rejected`, `started` |
 | `limit` | da 1 a 200, predefinito 50 |
 | `before` | `nextBefore` della pagina precedente |
+| `details` | `true` aggiunge a ogni riga `remote` (ultimo stato di Twitch conosciuto, che può essere vecchio, e aggiornamento in attesa) e `held` (sospeso dopo un ripristino) |
 
 ```json
 {
@@ -418,7 +419,6 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 
 ### Limiti attuali
 
-- Manca l'interfaccia nella Dashboard: configurazione, [attivazione](#attivazione-collegamenti) e [recupero](#recupero-amministrativo) esistono solo come API.
 - Provato solo con un server Twitch simulato.
 - **Ripristino di un backup (D-93).** Il registro può essere più vecchio delle consegne già fatte: collegamenti spenti, riscatti aperti,
   esecuzioni e consegne pertinenti sospesi prima che le code ripartano; registro conservato; nessuna revoca di oggetti e nessuna chiamata a Twitch
@@ -693,6 +693,43 @@ né la consegna né un aggiornamento, e non viene ricostruita.
 - L'impedimento temporaneo è provato con `busy`. `database_busy` non è stato combinato con un `SIGKILL`.
 
 Non è una garanzia di una sola applicazione su Twitch: se la risposta si perde, StreamForge non sa se la richiesta è stata applicata finché non rilegge.
+
+<a id="dashboard-channel-points"></a>
+### Nella Dashboard: Community → Channel Points
+
+- **Collegamenti.** Si sceglie la ricompensa letta da Twitch e un oggetto dell'inventario (quantità, durata) oppure un'azione. **Salvare non attiva**: «Attiva» è un comando a parte, che ripete le verifiche.
+  Se altre automazioni o funzioni usano la stessa ricompensa, la finestra le elenca e chiede una conferma; se nel frattempo l'elenco cambia, la conferma va ridata.
+- **Aggiornamenti su Twitch.** Spenti all'inizio, si possono accendere solo se Twitch conferma che la ricompensa è gestibile da questa applicazione.
+- **Automazione generata.** Se è stata eliminata o modificata si vede qui e si usa «Ripara», che la ricrea spenta.
+- **Registro.** Esito locale e stato su Twitch sono due etichette distinte. «Consegnato» non dice nulla di Twitch; «Azione avviata» non dice che l'azione è riuscita.
+
+| Etichetta | Significato |
+|---|---|
+| Consegnato | l'oggetto è nell'inventario di StreamForge |
+| Già consegnato | nelle esecuzioni: la stessa notifica è arrivata di nuovo, nessuna seconda consegna |
+| Rifiutato | nessuna consegna, con il motivo |
+| Azione avviata | l'azione scelta è partita; l'esito è nella sua cronologia |
+| Errore temporaneo | consegna non conclusa, per esempio per il database occupato |
+| Configurazione non valida | collegamento o oggetto da correggere |
+| Sospeso dopo ripristino | fermo finché un amministratore non lo esamina |
+| Aggiornamento remoto pendente | Twitch non è stato ancora aggiornato |
+| Esito remoto incerto | la richiesta è partita e la risposta manca: si verifica con una lettura, oppure si rinuncia |
+
+I collegamenti e il registro non si aggiornano da soli a ogni evento, perché l'elenco interroga Twitch: si usa «Aggiorna».
+
+<a id="importazione-wrapper"></a>
+### Importare automazioni con un'automazione generata
+
+Un file importato in modalità «unisci» **non tocca** le automazioni generate dai collegamenti di questa installazione né i loro trigger: le salta e l'importazione le elenca. Vale anche se l'automazione era stata eliminata:
+si ricrea solo con «Ripara». Importata come copia diventa un'azione comune, senza autorità sui riscatti.
+
+*Difetto corretto nella 0.4.0 in sviluppo:* prima un file poteva sovrascrivere l'automazione generata o ricrearne una eliminata, aggirando «Ripara».
+
+<a id="widget-overlay"></a>
+### Negli overlay
+
+I widget «Ultimi riscatti», «Saldo punti» e «Oggetti ricevuti» mostrano solo nome visualizzato, titolo, oggetti, esito locale e ora. Restano fuori id, login, motivi, messaggi, stato su Twitch, sospensioni e riscatti di utenti bloccati.
+Vedi [OVERLAY_STUDIO.md](OVERLAY_STUDIO.md).
 
 <a id="attivazione-collegamenti"></a>
 ### Attivare, disattivare e riparare un collegamento (Step 4.6.2d)
@@ -1641,8 +1678,7 @@ l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai �
 - **Audit.** Una richiesta bloccata lascia una voce: `automation.restore_hold_blocked` (dettagli: solo l'operazione) o `events.restore_hold_blocked`; mai argomenti o
   contenuto dell'evento. Se non si scrive, la richiesta resta bloccata e l'errore è nel log. Gli arresti automatici non hanno audit: sono nella
   cronologia, nel motivo della riga e nel log. Il motivo scritto dalla finalizzazione si conserva; un altro errore resta in coda al nuovo.
-- **Dashboard, non modificata.** Eventi mostra il messaggio del server. Il pannello Riesegui non conosce ancora `restore_hold` e lo presenta come «Esito incerto»:
-  prudente ma impreciso, perché nulla è partito.
+- **Dashboard.** Eventi e il pannello Riesegui dicono «Sospeso dopo ripristino», che nulla è partito e dove esaminarlo; non è un esito incerto.
 
 <a id="cp9-sospensioni"></a>
 
@@ -1803,7 +1839,7 @@ Derivate (G12), codice definitivo, **una** misura per riga su un Mac, non su ARM
 
 <a id="recupero-amministrativo"></a>
 
-> Solo API: la Dashboard non ha ancora un'interfaccia. Un elemento alla volta: non esiste un comando che rilasci tutto.
+> Dashboard: **Sistema → Recupero dopo ripristino**, oppure API. Un elemento alla volta: non esiste un comando che rilasci tutto.
 
 **Rilasciare non è autorizzare a eseguire di nuovo.** Il rilascio toglie una sospensione e nient'altro: il collegamento resta spento, l'esecuzione interrotta, la consegna in errore,
 il riscatto com'era. Nulla parte e nessuna richiesta va a Twitch, né subito né dopo. Per il resto serve un'altra richiesta esplicita.
@@ -1963,5 +1999,8 @@ Cambiare il Client ID ora scollega Twitch: prima restavano token che la nuova ap
   finalizzazione di un ripristino, con SIGKILL: `restore-safety.test.ts`; sospensioni di collegamenti e riscatti: `channel-rewards-restore.test.ts`;
   sospensioni di esecuzioni e consegne: `channel-rewards-restore-runs.test.ts`; loro rispetto in Automation e nell'Event Bus: `restore-holds.test.ts`,
   `automation-restore-holds.test.ts`, `eventbus-restore-holds.test.ts`; in CP9: `twitch-redemption-restore-holds.test.ts`;
-  in consegna, E7 ed E8: `channel-rewards-restore-holds.test.ts`; rilascio, recupero dei riscatti, ruoli e arresti: `restore-recovery.test.ts`.
+  in consegna, E7 ed E8: `channel-rewards-restore-holds.test.ts`; rilascio, recupero dei riscatti, ruoli e arresti: `restore-recovery.test.ts`;
+  attivazione, database occupato e importazione: `p4-channel-rewards-activation.test.ts`; Dashboard con le rotte reali e stato degli overlay:
+  `p4-channel-rewards-dashboard.test.ts`; testi e permessi delle pagine (rendering statico): `channel-rewards.test.ts`; widget: `community-widgets.test.ts`.
+- **Preparati e non eseguiti:** le prove nel browser di clic, doppio clic e layout (`tests/browser/dashboard.spec.ts`, `render.spec.ts`), destinate alla CI.
 - **Non verificato con un account Twitch reale.**

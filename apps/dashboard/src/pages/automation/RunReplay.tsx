@@ -95,6 +95,7 @@ const REFUSED: Record<string, { status: number; ops: readonly ReplayOp[]; text: 
   too_many: { status: 409, ops: ['requeue', 'simulate'], text: 'Ci sono già troppe sessioni di debug o simulazioni aperte. Attendi che finiscano o fermane una dall’editor visuale.' },
   already_real: { status: 409, ops: ['run-real'], text: 'Per il server l’esecuzione aveva già effetti reali. Chiudi e riapri il dettaglio per usare Riesegui.' },
   run_not_finished: { status: 409, ops: ['run-real'], text: 'L’esecuzione non è ancora conclusa.' },
+  restore_hold: { status: 409, ops: ALL, text: 'L’esecuzione è sospesa dopo il ripristino di un backup: può aver già prodotto i suoi effetti. Va prima esaminata e rilasciata da «Recupero dopo ripristino».' },
   rate_limited: { status: 429, ops: ALL, text: 'Troppe richieste: attendi qualche secondo.' },
 };
 

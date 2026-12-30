@@ -166,7 +166,7 @@ export async function buildApp(config: Config, opts: { log?: Logger; logRing?: L
   } else automation.engine.markUnavailable('moderation.', 'Il modulo «Moderazione» è disattivato');
   if (registry.isEnabled('community')) {
     const { communityModule } = await import('./modules/community/module.ts');
-    host.add(communityModule(ctx, { automation }));
+    host.add(communityModule(ctx, { automation, overlays }));
   } else automation.engine.markUnavailable('community.', 'Il modulo «Community» è disattivato');
   if (registry.isEnabled('soundboard') && effects) {
     const { soundboardModule } = await import('./modules/soundboard/module.ts');

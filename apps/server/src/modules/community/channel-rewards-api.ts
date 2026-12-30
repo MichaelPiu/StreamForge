@@ -12,6 +12,7 @@ import { INVENTORY_LIMITS, type ChannelRewardArchiveResponse, type ChannelReward
 import type { FastifyRequest } from 'fastify';
 import { HttpError, type App, type Guards } from '../../api/http.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
+import { rewardHeld } from './channel-rewards-delivery.ts';
 import type { ChannelRewardsService } from './channel-rewards.ts';
 import type { RedemptionCursor, RewardRedemptionRow } from './channel-rewards-store.ts';
 import { CommunityError } from './service.ts';
@@ -75,7 +76,7 @@ function cursor(v: string): RedemptionCursor {
   return { createdAt, broadcasterId: m[2]!, redemptionId: m[3]! };
 }
 
-/** Solo i campi utili a chi consulta: restano interni i campi remoti, che oggi non dicono nulla,. */
+/** Solo i campi locali: il registro aggiunge a parte lo stato di Twitch conosciuto e la sospensione dopo un ripristino. */
 export const toRedemptionDto = (r: RewardRedemptionRow): ChannelRewardRedemption => ({
   platform: r.platform,
   broadcasterId: r.broadcasterId,
@@ -120,18 +121,23 @@ export function registerChannelRewardRoutes(o: {
     {
       linkId: Type.Optional(Type.String({ pattern: ID.source })),
       status: Type.Optional(Type.Union(CHANNEL_REWARD_REDEMPTION_STATUSES.map((s) => Type.Literal(s)))),
+      details: Type.Optional(Type.Literal('true')),
       before: Type.Optional(Type.String({ maxLength: 120 })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: CHANNEL_REWARD_LIMITS.maxRedemptionsPage })),
     },
     { additionalProperties: false },
   );
   app.get(`${base}/redemptions`, { preHandler: guards.auth, schema: { querystring: Query } }, async (req): Promise<ChannelRewardRedemptionsResponse> => {
-    const q = req.query as { linkId?: string; status?: ChannelRewardRedemptionStatus; before?: string; limit?: number };
+    const q = req.query as { linkId?: string; status?: ChannelRewardRedemptionStatus; before?: string; limit?: number; details?: 'true' };
     const limit = q.limit ?? CHANNEL_REWARD_LIMITS.redemptionsPage;
     const rows = service.store.redemptions({ limit: limit + 1, ...(q.linkId !== undefined ? { linkId: q.linkId } : {}), ...(q.status !== undefined ? { status: q.status } : {}), ...(q.before !== undefined ? { before: cursor(q.before) } : {}) });
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
-    return { redemptions: page.map(toRedemptionDto), nextBefore: rows.length > limit && last ? `${last.createdAt}.${last.broadcasterId}.${last.redemptionId}` : null };
+    return {
+      // Senza `details` la risposta resta quella dello Step 4.6.2b.
+      redemptions: q.details === undefined ? page.map(toRedemptionDto) : page.map((r) => ({ ...toRedemptionDto(r), remote: { status: r.remoteStatus, observedAt: r.remoteObservedAt, pending: r.remotePending }, held: rewardHeld(service.store.db, r, r.linkId) })),
+      nextBefore: rows.length > limit && last ? `${last.createdAt}.${last.broadcasterId}.${last.redemptionId}` : null,
+    };
   });
   app.post(base, { preHandler: guards.mutate, schema: { body: Type.Unknown() } }, async (req, reply) => {
     const b = cleanCreateBody(req.body);

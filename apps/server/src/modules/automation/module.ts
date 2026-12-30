@@ -50,6 +50,8 @@ export interface AutomationModule extends AppModule {
   sandbox: SandboxHost;
   /** Collegato dal modulo API esterna: invia un evento ai client WebSocket API. */
   setWsBroadcast(fn: (name: string, data: unknown) => void): void;
+  /** Azioni gestite da un altro modulo (wrapper dei Channel Points): un file importato non le sostituisce e non le ricrea. */
+  setManagedActions(fn: (actionId: string) => boolean): void;
 }
 
 export function automationModule(ctx: AppContext): AutomationModule {
@@ -71,6 +73,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
   });
   setKnownTypes({ sub: (t) => engine.isKnownSubAction(t), trigger: (t) => engine.isKnownTrigger(t) });
   const debug = new AutomationDebugger(engine, ctx.scheduler, (session) => ctx.adminHub.broadcast({ type: 'automation_debug', session }));
+  let managedAction: (actionId: string) => boolean = () => false;
   let wsBroadcast: (name: string, data: unknown) => void = () => {};
   let sessionStart = Date.now();
   const bootId = ulid();
@@ -207,7 +210,7 @@ export function automationModule(ctx: AppContext): AutomationModule {
       if (!remap.has(old)) remap.set(old, ulid());
       return remap.get(old)!;
     };
-    const result: { actions: number; triggers: number; queues: number; commands: number; timers: number; schedules: number; timersLeftOff?: number; pinnedToTwitch?: number; scriptsDisabled?: string[] } = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0, ...(pinTwitch ? { pinnedToTwitch: 0 } : {}) };
+    const result: { actions: number; triggers: number; queues: number; commands: number; timers: number; schedules: number; timersLeftOff?: number; pinnedToTwitch?: number; scriptsDisabled?: string[]; managedSkipped?: string[] } = { actions: 0, triggers: 0, queues: 0, commands: 0, timers: 0, schedules: 0, ...(pinTwitch ? { pinnedToTwitch: 0 } : {}) };
     const hasScript = (nodes: SubActionNode[] | undefined): boolean => (nodes ?? []).some((nd) => nd.type === 'core.script' || hasScript(nd.children) || hasScript(nd.elseChildren));
     const actionIds: string[] = [];
     ctx.db.transaction(() => {
@@ -221,6 +224,12 @@ export function automationModule(ctx: AppContext): AutomationModule {
       const qids = store.queues().map((q) => q.id);
       for (const a of b.actions ?? []) {
         const clean = cleanAction({ ...a, id: newId(String(a.id)) }, qids);
+        // Il wrapper di un collegamento si sostituisce solo con «Ripara». Vale anche se è stato eliminato: ricrearlo da un file
+        // ridarebbe a un collegamento acceso l'autorità sugli aggiornamenti remoti senza le verifiche dell'attivazione.
+        if (managedAction(clean.id)) {
+          (result.managedSkipped ??= []).push(clean.name);
+          continue;
+        }
         if (pinTwitch) {
           const pin = (nodes: SubActionNode[] | undefined) => {
             for (const nd of nodes ?? []) {
@@ -245,10 +254,15 @@ export function automationModule(ctx: AppContext): AutomationModule {
         actionIds.push(clean.id);
         result.actions++;
       }
+      const owners = new Map(store.triggers().map((t) => [t.id, t.actionId]));
       for (const t of b.triggers ?? []) {
         const actionId = mode === 'merge' ? String(t.actionId) : remap.get(String(t.actionId));
-        if (!actionId || !store.action(actionId)) continue;
-        store.saveTrigger(cleanTrigger({ ...t, id: mode === 'merge' ? t.id : ulid() }, actionId));
+        if (!actionId || managedAction(actionId) || !store.action(actionId)) continue;
+        const clean = cleanTrigger({ ...t, id: mode === 'merge' ? t.id : ulid() }, actionId);
+        // Con l'id di un trigger riservato, il salvataggio lo toglierebbe al suo wrapper.
+        const owner = owners.get(clean.id);
+        if (owner !== undefined && managedAction(owner)) continue;
+        store.saveTrigger(clean);
         result.triggers++;
       }
       for (const c of b.commands ?? []) {
@@ -383,6 +397,9 @@ export function automationModule(ctx: AppContext): AutomationModule {
     sandbox,
     setWsBroadcast(fn) {
       wsBroadcast = fn;
+    },
+    setManagedActions(fn) {
+      managedAction = fn;
     },
 
     init() {

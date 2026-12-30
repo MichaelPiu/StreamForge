@@ -64,6 +64,18 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: 
 
 export type RefLists = Partial<Record<'action' | 'macro' | 'queue' | 'overlay' | 'effect' | 'sound' | 'counter' | 'group' | 'timer' | 'command', { value: string; label: string }[]>>;
 
+const selectText = (v: unknown): string => (typeof v === 'string' ? v : v === undefined || v === null ? '' : JSON.stringify(v));
+
+/** Un valore fuori dall'elenco va mostrato com'è: il browser, da solo, mostrerebbe la prima scelta come se fosse quella salvata. */
+export function oddSelect(v: unknown, options: readonly { value: string }[]): { option: string; note: string } | null {
+  const text = selectText(v);
+  if (options.some((o) => o.value === text)) return null;
+  if (!text) return { option: 'Scegli…', note: 'Nessun valore scelto' };
+  const short = text.length > 60 ? `${text.slice(0, 60)}…` : text;
+  if (/%[^%\s]+%/.test(text)) return { option: `Da una variabile: ${short}`, note: 'Il valore si conosce solo durante l’esecuzione: se non è tra quelli dell’elenco, il passo può fallire' };
+  return { option: `Valore non valido: ${short}`, note: 'Il valore salvato non è tra quelli ammessi: scegline uno dall’elenco' };
+}
+
 /** Modulo generato dalla descrizione dei parametri (cataloghi condivisi con il server). */
 export function ParamForm({ params, value, onChange, refs = {} }: { params: ParamDef[]; value: Record<string, unknown>; onChange: (v: Record<string, unknown>) => void; refs?: RefLists }) {
   const set = (k: string, v: unknown) => onChange({ ...value, [k]: v });
@@ -74,10 +86,12 @@ export function ParamForm({ params, value, onChange, refs = {} }: { params: Para
         const v = value[p.key] ?? p.default;
         const wide = p.kind === 'textarea' || p.kind === 'json' || p.kind === 'code';
         const list = refs[p.kind as keyof RefLists];
+        const odd = p.kind === 'select' ? oddSelect(v, p.options ?? []) : null;
         let input: ReactNode;
         if (p.kind === 'bool') input = <Toggle checked={v === true} onChange={(x) => set(p.key, x)} label={p.label} hint={p.hint} />;
         else if (p.kind === 'select') input = (
-          <Select value={String(v ?? '')} onChange={(e) => set(p.key, e.target.value)}>
+          <Select value={selectText(v)} onChange={(e) => set(p.key, e.target.value)}>
+            {odd && <option value={selectText(v)}>{odd.option}</option>}
             {(p.options ?? []).map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -108,6 +122,7 @@ export function ParamForm({ params, value, onChange, refs = {} }: { params: Para
               {input}
             </Field>
             {list && v && !list.some((o) => o.value === v) && !String(v).includes('%') ? <p className="mt-1 text-[11px] text-warn">Valore non trovato tra quelli esistenti</p> : null}
+            {odd && <p className="mt-1 text-[11px] text-warn">{odd.note}</p>}
           </div>
         );
       })}

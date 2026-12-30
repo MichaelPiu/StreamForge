@@ -263,3 +263,34 @@ Questi punti vanno corretti in ogni caso, indipendentemente dalle nuove funzioni
 - **D-3:** plugin Stream Deck con l'SDK ufficiale Elgato (`@elgato/streamdeck`, `@elgato/cli`), in un workspace separato. Approvata la modifica del lockfile.
 - **D-4:** motore vocale locale tramite un comando esterno nel Desktop Bridge, installato dall'utente. Web Speech solo con consenso esplicito.
 - **D-5, D-6, D-7, D-8:** approvate come proposte.
+
+## 6. Confronto finale con questo inventario (2026-12-30)
+
+Stato del codice locale, non pubblicato. «Verificato» significa test automatici con servizi simulati, mai prove con account o dispositivi reali.
+
+| Requisito | Stato |
+|---|---|
+| Fase 1: script in sandbox, editor, limiti, import/export | completato e verificato |
+| Fase 2: Desktop Bridge, abbinamento, permessi, allowlist, revoca, audit | implementato; da provare su macOS, Windows e Linux reali |
+| Fase 3: plugin Stream Deck | implementato con simulatori; da provare nell'app Elgato e su un dispositivo |
+| Fase 4: punti, permanenza, moltiplicatori, storico, inventario | completato e verificato |
+| Fase 4: Channel Points → inventario e azioni, registro, recupero dopo un ripristino | completato e verificato con Twitch simulato; da provare con un account reale |
+| Fase 4: widget classifica, saldo, ultimo riscatto | implementato; resa nel browser da verificare in CI e in OBS |
+| Fase 5: MIDI (scelta dei dispositivi, mapping, profili, LED, ricollegamento) | **mancante**; esiste solo l'inoltro grezzo della 0.3.0 |
+| Fase 6: consenso esplicito per Web Speech | implementato |
+| Fase 6: comandi vocali, parola di attivazione, push-to-talk, lingua, motore locale | **mancante** |
+| Fase 7: StreamElements, Streamlabs, bot Discord | **mancante** (Discord ha solo il webhook in uscita) |
+| Fase 7: Kick in ingresso | bloccato: richiede un URL pubblico |
+| Fase 7: scope dell'API esterna per il Loyalty (L-6) | **mancante** |
+| Fase 8: pagine Stream Deck, MIDI e Voce; sezioni delle integrazioni mancanti; nome «Plugin e API» | **mancante**; dipende in gran parte dalle fasi 5–7 |
+| Profili Stream Deck, Marketplace, eventi Discord in entrata | rinviati dal proprietario (Step 3.4, D-3, D-6) |
+
+Per le voci «mancante» non esiste una decisione di rinvio alla 0.4.1: la scelta spetta al proprietario.
+
+### Validazione finale prevista
+
+1. CI privata: suite completa, prove nel browser, immagini Docker AMD64 e ARM64 con la suite sull'architettura reale.
+2. Aggiornamento da una copia **sintetica** di un'installazione 0.3.0 e rollback tramite `pre-migration` e `.sfbak` ([ROLLBACK.md](ROLLBACK.md)).
+3. UmbrelOS sul Mac Pro: installazione, aggiornamento, riavvio, backup e ripristino con rigenerazione di chiavi API e webhook.
+4. Prove manuali: account Twitch reale con una ricompensa di prova, OBS, Desktop Bridge, Stream Deck.
+5. Solo dopo, con autorizzazione: versione, note di rilascio, GHCR e Community App Store.
