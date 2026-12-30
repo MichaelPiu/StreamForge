@@ -932,20 +932,20 @@ Precisa la «ripubblicazione con l'origine salvata» di D-70.
 
 ## Decisioni della Fase 4.6 — Channel Points e Community (approvate il 2026-12-22)
 
-> Le decisioni D-80…D-88 sono approvate. **Approvato non vuol dire realizzato:** ogni voce indica cosa esiste dallo Step 4.6.1 (schema, configurazione e API interne) e cosa manca ancora. Dopo lo Step 4.6.1 nessun collegamento si può attivare, nessun riscatto dei Channel Points produce nuovi effetti e nessun aggiornamento parte verso Twitch.
+> Le decisioni D-80…D-88 sono approvate. **Approvato non vuol dire realizzato:** ogni voce indica cosa esiste dallo Step 4.6.1 (schema, configurazione e API interne) e cosa manca ancora. Dallo Step 4.6.2d i collegamenti si possono attivare, solo con una richiesta esplicita; il comportamento è provato con un server Twitch simulato.
 >
 > Termini: la **ricompensa** è quella dei Channel Points su Twitch; il **premio** e il suo riscatto sono dello Shop (D-67); l'**oggetto** è dell'inventario (D-64); il **collegamento** lega una ricompensa a un oggetto o a un'azione.
 
 ### D-80 — Channel Points verso inventario e automazioni, nessuna conversione
 - Un collegamento consegna un oggetto dell'inventario (`inventory`) oppure avvia un'azione scelta dall'utente (`action`).
 - **Nessuna nuova conversione** dei Channel Points in punti Loyalty o XP. Il bonus Loyalty già esistente per l'evento `channel_points` resta com'è.
-- **Realizzato (4.6.1):** la configurazione dei due tipi. **Non realizzato:** consegna e avvio.
+- **Realizzato (4.6.1, 4.6.2b, 4.6.2d):** configurazione, consegna e avvio.
 
 ### D-81 — Identità canonica del riscatto
 - Un riscatto è identificato da `(platform, broadcaster_id, redemption_id)`. Il `sourceId` degli eventi non cambia: la deduplicazione semantica è del registro, non dell'Event Bus.
 - `active_since` delimita i riscatti di competenza del collegamento.
 - La futura chiave dell'inventario dipende solo dall'identità canonica: mai da collegamento, esecuzione, oggetto, quantità o versione della configurazione. Trovare la chiave non basta: si verifica che l'operazione corrisponda alla consegna prevista.
-- **Realizzato (4.6.1):** la chiave primaria del registro. **Non realizzato:** la chiave dell'inventario e il significato definitivo di `active_since` (Step 4.6.2); oggi la colonna resta vuota.
+- **Realizzato (4.6.1, 4.6.2b, 4.6.2d):** chiave del registro e dell'inventario. `active_since` è l'istante dell'ultima attivazione esplicita: un riscatto precedente è rifiutato.
 
 ### D-82 — Due tabelle persistenti e registro non eliminabile
 - `community_reward_links` (collegamenti) e `community_reward_redemptions` (registro). Solo aggiunte, nella migrazione `community/0004_channel_rewards`; vale D-74, nessun downgrade sul posto.
@@ -953,34 +953,35 @@ Precisa la «ripubblicazione con l'origine salvata» di D-70.
 - Il registro tiene distinti lo stato locale (autorevole), l'ultimo stato visto su Twitch e l'intenzione remota non confermata.
 - La configurazione applicata si fissa all'acquisizione: le modifiche valgono per i riscatti successivi.
 - Non si salvano testo dello spettatore, token o risposte HTTP.
-- **Realizzato (4.6.1):** schema, vincoli e primitiva di acquisizione, senza chiamanti operativi. **Non realizzato:** passaggi di stato e collegamento con EventSub.
+- **Realizzato (4.6.1, 4.6.2b, 4.6.2d):** schema, vincoli, acquisizione dagli eventi e tutti gli stati, `started` compreso.
 
 ### D-83 — Registro e consegna nella stessa transazione
 - La riga del registro e l'operazione dell'inventario si confermano o si annullano insieme. L'atomicità va verificata su rollback, eccezioni e database occupato: transazioni annidate non bastano a dimostrarla.
 - **Provenienza autentica:** il controllo dell'attore non basta se `eventId` può essere riscritto verso un altro riscatto dello stesso spettatore. Se il contesto del motore non è sufficiente, serve una modifica minima separata e approvata.
-- **Non realizzato** (Step 4.6.2).
+- **Realizzato** (4.6.2a, 4.6.2b).
 
 ### D-84 — Un solo avvio automatico per le azioni
 - Per i collegamenti `action` StreamForge avvia l'azione al massimo una volta in automatico. Non garantisce che gli effetti dell'azione avvengano esattamente una volta.
-- **Non realizzato** (Step 4.6.2).
+- **Realizzato (4.6.2d):** registro (`started`, `run_id`) ed esecuzione in coda nella stessa transazione, solo dal wrapper operativo. Un duplicato non avvia nulla. Dopo un ripristino l'esecuzione non conclusa resta sospesa.
 
 ### D-85 — Aggiornamenti remoti disattivati e intenzione persistita
 - Il completamento e l'annullamento automatici su Twitch sono spenti per impostazione predefinita e vietati per i collegamenti `action`.
 - L'intenzione si salva prima della chiamata. L'annullamento automatico vale solo per rifiuti certi dell'inventario, mai dopo un esito incerto. Un 403 definitivo non è un esito incerto.
 - Un backup ripristinato non ripristina lo stato di Twitch: un'intenzione salvata non si presume ancora valida.
-- **Realizzato (4.6.1):** le due opzioni, spente, con i divieti nel database e nell'API. **Non realizzato:** qualunque chiamata.
+- **Realizzato (4.6.1, 4.6.2c, 4.6.2d):** opzioni spente di norma, intenzione, un solo invio, rilettura. Per non sprecare quell'unico invio, un'altra automazione lascia la consegna al wrapper operativo e questo aspetta che Twitch sia collegato, finché gli restano tentativi.
 
 ### D-86 — Un solo responsabile dell'aggiornamento remoto
 - Se un'altra automazione può aggiornare lo stesso riscatto, la convivenza richiede una conferma esplicita e Community non assume la gestione remota automatica.
 - L'analisi è statica e prudente: segue trigger per id, per titolo e senza filtro, rami condizionali, azioni e macro. Con riferimenti dinamici, script o richieste di rete l'esito è «incerto». «Nessun conflitto rilevato» non è una garanzia di esclusiva.
 - Un'azione già attiva sulla stessa ricompensa non si può scegliere. Le automazioni esistenti non si modificano e non si bloccano.
 - La gestibilità della ricompensa è confermata solo dal sì di Twitch; ogni altro caso è «sconosciuta».
-- **Realizzato (4.6.1):** rilevazione, conferma e divieti di configurazione. **Non realizzato:** il controllo immediatamente prima della chiamata e la correzione di CP9.
+- **Realizzato (4.6.1, 4.6.2a, 4.6.2c, 4.6.2d):** rilevazione, divieti, controllo immediatamente prima dell'invio e CP9. All'attivazione la conferma riguarda i conflitti di quel momento: se cambiano, si ripete.
 
 ### D-87 — Wrapper di proprietà del collegamento
 - Ogni collegamento possiede un'azione generata con il suo trigger. L'azione scelta dall'utente non gli appartiene: non si modifica, non si elimina e non si disattiva.
 - Archiviare spegne il wrapper senza eliminarlo. Un wrapper modificato o eliminato si segnala «da riparare»; nessuna riparazione automatica.
-- **Realizzato (4.6.1):** wrapper creato con il collegamento, spento, il cui unico nodo fallisce con un messaggio chiaro: anche acceso a mano non consegna e non avvia nulla. **Non realizzato:** la sotto-azione di consegna, che non è registrata.
+- **Realizzato (4.6.1):** wrapper creato con il collegamento, spento, il cui unico nodo fallisce con un messaggio chiaro: anche acceso a mano non consegna e non avvia nulla.
+- **Realizzato (4.6.2d):** l'attivazione esplicita sostituisce solo il provvisorio intatto con il wrapper operativo. Uno modificato o eliminato richiede una riparazione esplicita, che non attiva.
 
 ### D-88 — Recupero manuale e permessi
 - Un operatore potrà elaborare di nuovo un riscatto rifiutato e aggiornare Twitch a mano. Servirà `community:adjust`; la configurazione resta `community:write`, la lettura `community:read`.
@@ -989,7 +990,7 @@ Precisa la «ripubblicazione con l'origine salvata» di D-70.
 
 ## Provenienza dei riscatti: decisioni complementari (Step 4.6.2a)
 
-> Approvate il 2026-12-22. Come per D-80…D-88, ogni voce distingue ciò che esiste da ciò che manca: nessun collegamento è operativo.
+> Approvate il 2026-12-22. Come per D-80…D-88, ogni voce distingue ciò che esiste da ciò che manca.
 
 ### D-89 — Provenienza autentica dei riscatti
 - La consegna dell'inventario da Channel Points richiede un evento originale autentico e un'identità canonica completa (D-81), incluso il canale (`broadcaster_id`). Eventi derivati, non verificabili o senza canale non autorizzano la consegna.

@@ -1,7 +1,8 @@
 /**
  * Rotte interne dei collegamenti dei Channel Points: configurazione (Step 4.6.1) e consultazione del registro dei
  * riscatti (Step 4.6.2b). Il permesso di ogni rotta lo decide core/permissions.ts (prefisso + metodo): lettura =
- * community:read, scrittura = community:write. Recupero manuale: `channel-rewards-recovery-api.ts`. Nessuna rotta aggiorna Twitch.
+ * community:read, scrittura = community:write. Recupero manuale: `channel-rewards-recovery-api.ts`. Nessuna rotta aggiorna Twitch. Attivare, disattivare e
+ * riparare sono richieste a parte: salvare una configurazione non accende mai un collegamento.
  *
  * I corpi si leggono a mano, come per l'inventario: Fastify converte i tipi (`"5"` → 5), qui un tipo
  * sbagliato o una proprietà non prevista è un errore.
@@ -74,7 +75,7 @@ function cursor(v: string): RedemptionCursor {
   return { createdAt, broadcasterId: m[2]!, redemptionId: m[3]! };
 }
 
-/** Solo i campi utili a chi consulta: restano interni i campi remoti, che oggi non dicono nulla, e l'id di esecuzione. */
+/** Solo i campi utili a chi consulta: restano interni i campi remoti, che oggi non dicono nulla,. */
 export const toRedemptionDto = (r: RewardRedemptionRow): ChannelRewardRedemption => ({
   platform: r.platform,
   broadcasterId: r.broadcasterId,
@@ -86,6 +87,7 @@ export const toRedemptionDto = (r: RewardRedemptionRow): ChannelRewardRedemption
   applied: { kind: r.applied.kind, itemId: r.applied.itemId, quantity: r.applied.quantity, expiresInSec: r.applied.expiresInSec, targetActionId: r.applied.targetActionId },
   status: r.localStatus,
   operationId: r.opId,
+  ...(r.runId !== null ? { runId: r.runId } : {}),
   errorCode: r.errorCode,
   createdAt: r.createdAt,
   updatedAt: r.updatedAt,
@@ -144,6 +146,35 @@ export function registerChannelRewardRoutes(o: {
     audit(req, 'community.channel_reward_updated', id, { fields: Object.keys(b), coexistenceConfirmed: b.confirmCoexistence === true });
     return s;
   });
+  const state = (action: string, done: string, clean: (body: unknown) => Record<string, unknown>, run: (id: string, b: Record<string, unknown>) => Promise<{ state: ChannelRewardState; changed: boolean; details?: Record<string, unknown> }>) =>
+    app.post(`${base}/:id/${action}`, { preHandler: guards.mutate, schema: { params: Id, body: Type.Unknown() } }, async (req): Promise<ChannelRewardState> => {
+      const { id } = req.params as { id: string };
+      const b = clean(req.body);
+      const r = await domain(() => run(id, b));
+      if (r.changed) audit(req, `community.channel_reward_${done}`, id, r.details ?? {});
+      return r.state;
+    });
+  state(
+    'activate',
+    'activated',
+    (body) => {
+      const b = fields(body ?? {}, ['confirmConflicts']);
+      if (b.confirmConflicts !== undefined && (typeof b.confirmConflicts !== 'string' || !/^[0-9a-f]{16}$/.test(b.confirmConflicts))) throw invalid('confirmConflicts: usa il valore di conflictsKey');
+      return b;
+    },
+    (id, b) => service.activate(id, b),
+  );
+  state('deactivate', 'deactivated', (body) => fields(body ?? {}, []), (id) => service.deactivate(id));
+  state(
+    'repair',
+    'repaired',
+    (body) => {
+      const b = fields(body ?? {}, ['replaceModified']);
+      if (b.replaceModified !== undefined && typeof b.replaceModified !== 'boolean') throw invalid('replaceModified: deve essere vero o falso');
+      return b;
+    },
+    (id, b) => service.repair(id, b),
+  );
   // Archivia, non elimina.
   app.delete(`${base}/:id`, { preHandler: guards.mutate, schema: { params: Id } }, async (req): Promise<ChannelRewardArchiveResponse> => {
     const { id } = req.params as { id: string };

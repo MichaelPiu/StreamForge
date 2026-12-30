@@ -1,10 +1,10 @@
 /**
  * Persistenza dei collegamenti dei Channel Points e del registro dei riscatti (Step 4.6.1, D-81, D-82).
  *
- * Nessun metodo elimina righe: un collegamento si archivia, un riscatto registrato resta. In questa
- * versione nessun metodo attiva un collegamento (`enabled` resta 0). Il registro lo scrive solo
+ * Nessun metodo elimina righe: un collegamento si archivia, un riscatto registrato resta. Un collegamento
+ * si accende solo con `activateLink`, chiamato dall'attivazione esplicita. Il registro lo scrive solo
  * `ChannelRewardDelivery` (Step 4.6.2b), il recupero manuale (`ChannelRewardRecovery`, Step 4.6.3) e, per i soli campi remoti, `ChannelRewardRemote` (Step 4.6.2c.2c), per i collegamenti
- * attivi: in pratica mai, finché nessuno si può attivare.
+ * attivi.
  */
 import type { ChannelRewardKind, ChannelRewardLink } from '@streamforge/shared';
 import type { Database } from '../../core/db/database.ts';
@@ -260,6 +260,15 @@ export class ChannelRewardsStore {
     );
   }
 
+  /** `active_since` è sempre l'istante di questa attivazione: i riscatti precedenti restano esclusi. */
+  activateLink(id: string, at: number): boolean {
+    return this.db.run('UPDATE community_reward_links SET enabled = 1, active_since = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL', [at, at, id]).changes > 0;
+  }
+
+  deactivateLink(id: string, at: number): boolean {
+    return this.db.run('UPDATE community_reward_links SET enabled = 0, active_since = NULL, updated_at = ? WHERE id = ? AND (enabled = 1 OR active_since IS NOT NULL)', [at, id]).changes > 0;
+  }
+
   archiveLink(id: string, at: number): boolean {
     return this.db.run('UPDATE community_reward_links SET archived_at = ?, enabled = 0, updated_at = ? WHERE id = ? AND archived_at IS NULL', [at, at, id]).changes > 0;
   }
@@ -310,6 +319,16 @@ export class ChannelRewardsStore {
       `UPDATE community_reward_redemptions SET local_status = ?, op_id = ?, error_code = ?, updated_at = MAX(updated_at, ?)${remoteIntent ? `, remote_pending = '${INTENT[to.status]}'` : ''}
        WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND local_status = 'received'${remoteIntent ? " AND remote_pending IS NULL AND remote_status NOT IN ('fulfilled', 'canceled')" : ''}`,
       [to.status, to.status === 'delivered' ? to.opId : null, to.status === 'rejected' ? to.errorCode : null, at, k.platform, k.broadcasterId, k.redemptionId],
+    );
+    if (changes !== 1) throw new Error('Riscatto Channel Points non più in attesa');
+  }
+
+  /** Avvio di un'azione (D-84): si registra nella stessa transazione che accoda l'esecuzione, e una volta sola. */
+  start(k: RewardRedemptionKey, runId: string, at: number): void {
+    const { changes } = this.db.run(
+      `UPDATE community_reward_redemptions SET local_status = 'started', run_id = ?, error_code = NULL, updated_at = MAX(updated_at, ?)
+       WHERE platform = ? AND broadcaster_id = ? AND redemption_id = ? AND local_status = 'received' AND run_id IS NULL AND json_extract(applied, '$.kind') = 'action'`,
+      [runId, at, k.platform, k.broadcasterId, k.redemptionId],
     );
     if (changes !== 1) throw new Error('Riscatto Channel Points non più in attesa');
   }

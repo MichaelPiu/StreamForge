@@ -371,22 +371,23 @@ Gli argomenti descrivono sempre e solo l'esito locale.
 | `%channelRewardStatus%` | Significato | `%channelRewardError%` |
 |---|---|---|
 | `delivered` | consegna eseguita ora | vuoto |
+| `started` | azione collegata accodata ora | vuoto |
+| `already_started` | avvio già registrato: nessun altro avvio, e non dice com'è finita | vuoto |
 | `already_delivered` | consegna già registrata, nessun movimento | vuoto |
-| `not_applicable` | nessun collegamento attivo per questo riscatto, o esito non mostrabile | `no_link`, `action_link`, `link_disabled`, `link_archived`, `before_activation`, `blocked`, `remote_canceled`, `restore_hold` |
+| `not_applicable` | nessun collegamento attivo per questo riscatto, o esito non mostrabile | `no_link`, `action_link`, `link_disabled`, `link_archived`, `before_activation`, `blocked`, `remote_canceled`, `restore_hold`, `wrapper_reserved` |
 | `rejected` | rifiuto definitivo | motivo del rifiuto |
-| `temporary` | da ripetere | `busy` (riscatto registrato), `database_busy` (nessuna scrittura) |
+| `temporary` | da ripetere | `busy`, `twitch_unavailable` (riscatto registrato), `database_busy` (nessuna scrittura) |
 | `configuration_error` | richiesta non valida: riscatto in attesa, da riconciliare | `invalid` |
 | `conflict` | dati incoerenti, da riconciliare | `redemption_mismatch`, `snapshot_invalid`, `operation_mismatch`, `operation_missing`, `operation_unexpected`, `unexpected_state` |
 | `unverified` | provenienza insufficiente | `no_event`, `derived`, `unverified`, `not_redemption`, `test_event`, `missing_broadcaster`, `missing_timestamp`, `invalid_identity` |
 
-`%channelRewardItem%` e `%channelRewardQuantity%` hanno un valore solo con i primi due esiti. `not_applicable`
+`%channelRewardItem%` e `%channelRewardQuantity%` hanno un valore solo con `delivered` e `already_delivered`. `not_applicable`
 con `blocked` è uno spettatore bloccato **dopo** la consegna: l'esito salvato non si mostra (D-73).
 Con `restore_hold` il riscatto o il suo collegamento è [sospeso dopo un ripristino](#consegna-sospensioni): non dice se fosse già stato consegnato.
 
-**Nuovi tentativi: non ancora realizzati.** Oggi con `temporary` l'esecuzione termina senza consegna e nessuno
-la ripete. Indirizzo approvato per i wrapper (Step 4.6.2d): solo con `temporary` il wrapper fallirà di proposito
-e userà i tentativi già esistenti delle automazioni, 5 in tutto, con attese di 5, 10, 20 e 40 secondi. Mai per
-`configuration_error`, `conflict`, `rejected` o `unverified`. Esauriti i tentativi, nessun aggiornamento su Twitch.
+**Nuovi tentativi (Step 4.6.2d).** Solo con `temporary` il wrapper generato fallisce di proposito e usa i tentativi già esistenti delle
+automazioni: 5 in tutto, con attese di 5, 10, 20 e 40 secondi. Mai per gli altri esiti. Se li esaurisce, il riscatto resta `received` e
+nulla lo riprende da solo: serve Riesegui. In un'azione dell'utente i tentativi li decide l'utente.
 
 ### Consultare il registro
 
@@ -417,9 +418,8 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 
 ### Limiti attuali
 
-- Non esistono: attivazione, wrapper operativi, avvio delle azioni collegate, interfaccia nella
-  dashboard. Il recupero manuale esiste [solo come API](#recupero-amministrativo). Il servizio che aggiorna Twitch è collegato alla sotto-azione, ma agisce solo per un wrapper operativo
-  legittimo: nessun percorso di produzione ne crea o ne accende uno.
+- Manca l'interfaccia nella Dashboard: configurazione, [attivazione](#attivazione-collegamenti) e [recupero](#recupero-amministrativo) esistono solo come API.
+- Provato solo con un server Twitch simulato.
 - **Ripristino di un backup (D-93).** Il registro può essere più vecchio delle consegne già fatte: collegamenti spenti, riscatti aperti,
   esecuzioni e consegne pertinenti sospesi prima che le code ripartano; registro conservato; nessuna revoca di oggetti e nessuna chiamata a Twitch
   automatiche. L'assenza di una riga non prova nulla. Vedi [finalizzazione](#ripristino-di-un-backup-finalizzazione-durevole-in-sviluppo-per-la-040),
@@ -431,8 +431,8 @@ millisecondi UTC. Senza `linkId` la lettura scorre l'intero registro.
 
 ## Intenzione remota e riconciliazione (in sviluppo per la 0.4.0)
 
-> **Collegato ma inerte.** Lo usa solo la sotto-azione `community.channel_reward` eseguita dal wrapper legittimo di un
-> collegamento attivo; nessun collegamento si può attivare. Nessuna rotta, ascoltatore o timer. Provato solo con un server Twitch simulato.
+> Lo usa solo la sotto-azione `community.channel_reward` eseguita dal wrapper legittimo di un collegamento
+> [attivato esplicitamente](#attivazione-collegamenti), con le opzioni automatiche accese (di norma spente). Nessuna rotta, ascoltatore o timer. Provato solo con un server Twitch simulato.
 
 ### Ciclo dell'intenzione
 
@@ -533,8 +533,8 @@ In nessun caso si ripete la consegna, si ricrea l'intenzione o parte un nuovo ag
 
 ## Percorso operativo: consegna, primo invio e rilettura (in sviluppo per la 0.4.0)
 
-> Step 4.6.2c.2d.3, decisioni E7 ed E8. Il codice è collegato, ma **nessun collegamento si può attivare** e il wrapper generato resta
-> provvisorio. Provato con motore, inventario, connettore e SQLite reali, un server Twitch simulato e collegamenti accesi solo nel database di prova.
+> Step 4.6.2c.2d.3 e 4.6.2d, decisioni E7 ed E8. Provato con motore, inventario, connettore e SQLite reali e un server Twitch simulato, mai con
+> Twitch vero. Come si accende un collegamento: [attivazione](#attivazione-collegamenti).
 
 ### Che cosa fa la sotto-azione
 
@@ -551,27 +551,32 @@ argomenti e non tocca l'inventario: si trova nel registro (`remote_status`, `err
 Tutte le condizioni devono valere insieme:
 
 - l'azione che il motore **sta eseguendo** è quella indicata da `link.actionId`, come azione principale dell'esecuzione;
-- la sua definizione in memoria **e** quella salvata adesso hanno la forma prevista: azione normale, un tentativo, si ferma al primo errore,
-  nessuna scelta casuale, nessun ramo parallelo, non parte con la coda in pausa, un solo nodo `community.channel_reward` acceso, senza
-  parametri né figli;
+- la sua definizione in memoria **e** quella salvata adesso hanno la stessa forma, una di queste due: quella **operativa**, generata dall'attivazione
+  (5 tentativi; consegna, poi un errore voluto solo con `temporary`), o la sola consegna con un tentativo. In entrambe: azione normale, si ferma al primo
+  errore, nessuna scelta casuale, nessun ramo parallelo, non parte con la coda in pausa, nodo di consegna acceso e senza parametri né figli;
 - l'azione salvata è accesa e ha un solo trigger, acceso, sui punti canale di Twitch e su quella ricompensa, senza altri filtri;
 - il collegamento è all'inventario, acceso, non archiviato e riguarda lo stesso canale e la stessa ricompensa del riscatto autentico;
 - i moduli Community e Twitch sono attivi, e l'esecuzione non è stata annullata o fermata.
 
-Nome, gruppo, coda, priorità, cooldown, disposizione e durata massima si possono cambiare. Il wrapper accodato da un'altra azione vale come
+Nome, gruppo, coda, priorità, cooldown, disposizione, durata massima e attesa tra i tentativi si possono cambiare. Il wrapper accodato da un'altra azione vale come
 gli altri: conta l'azione eseguita. Se invece un'altra azione lo chiama **in linea** («Esegui azione» con attesa), l'esecuzione appartiene a quella
 e non può aggiornare Twitch.
 
-Il contenuto generato oggi (un nodo che fallisce) non ha questa forma. Lo Step 4.6.2d, che creerà il wrapper operativo e il suo
-fallimento voluto con `temporary`, dovrà aggiornare insieme la forma generata e quella riconosciuta.
+Il contenuto provvisorio (un nodo che fallisce), presente finché il collegamento non viene attivato, non ha questa forma. La forma generata e quella
+riconosciuta nascono dalla stessa funzione (`buildOperationalWrapper`): non possono divergere.
 
 ### Consegna da un'altra automazione
 
-Un'azione dell'utente con la stessa sotto-azione, avviata da un riscatto autentico, **consegna come prima** (D-81): stesso servizio, stessa
-chiave, una sola consegna. Non può però aggiornare Twitch. Se arriva prima del wrapper crea lei l'intenzione e la sua autorizzazione va persa:
+Un'azione dell'utente con la stessa sotto-azione non può aggiornare Twitch. Che cosa fa dipende da chi altro può farlo.
+
+- **Il wrapper operativo può occuparsene** (opzione automatica accesa, wrapper salvato intatto e acceso, senza cooldown, riscatto non concluso): non consegna e
+  non scrive nulla, esito `not_applicable` / `wrapper_reserved`. La consegna spetta al wrapper, che conserva così l'unica autorizzazione. Se il wrapper non
+  arriva a eseguirla (coda in pausa, coda piena), il riscatto aspetta: Riesegui sul wrapper.
+- **Negli altri casi consegna come prima** (D-81): stesso servizio, stessa chiave, una sola consegna.
+
+In questo secondo caso, con un'opzione automatica accesa, se arriva prima del wrapper crea lei l'intenzione e la sua autorizzazione va persa:
 non passa al wrapper, non si ricrea, e il wrapper può soltanto rileggere. Il riscatto resta quindi in sospeso su Twitch, con l'intenzione aperta,
-finché qualcuno non lo conclude. L'ordine tra due azioni avviate dallo stesso riscatto non è garantito: **chi vuole l'aggiornamento
-automatico non deve usare `community.channel_reward` in altre azioni sulla stessa ricompensa.**
+finché qualcuno non lo conclude. Succede solo con un wrapper alterato, spento, con cooldown o senza nuovi tentativi.
 
 ### Vita dell'autorizzazione
 
@@ -607,8 +612,9 @@ possono convivere: una aggiorna, l'altra al più legge.
 - Arresto del server: da quel momento nessun nuovo invio. Una risposta arrivata entro i 5 secondi concessi alle automazioni si registra; oltre,
   l'intenzione resta aperta e l'esecuzione risulta interrotta.
 - Al riavvio nulla si rilegge e nulla si invia da solo.
-- **Limite.** Le automazioni ripartono prima del connettore Twitch. Un riscatto ancora in coda, o elaborato subito dopo il riavvio, si consegna ma può
-  trovare Twitch non pronto: l'autorizzazione si consuma e l'intenzione resta aperta. È un esito prudente, da decidere prima dell'attivazione.
+- **Twitch non ancora collegato.** Le automazioni ripartono prima del connettore. Se è previsto un aggiornamento automatico, il wrapper operativo non consegna
+  subito: registra il riscatto, risponde `temporary` / `twitch_unavailable` e riprova. All'ultimo tentativo (circa 75 secondi in tutto) consegna comunque,
+  perché l'oggetto spetta allo spettatore: l'aggiornamento può allora non partire e l'intenzione resta aperta. Con un accesso mancante (`needs_auth`) o il modulo spento non si aspetta.
 
 ### Fine improvvisa e recupero: che cosa è verificato
 
@@ -657,7 +663,8 @@ riconosciuta. Quest'ultimo stato è costruito a mano: la transazione unica imped
 **Riscatti contemporanei.** Più riscatti interrotti in momenti diversi conservano ognuno il proprio stato, e rielaborarne uno non tocca gli altri. La stessa
 notifica ripetuta, prima o dopo l'arresto, non consegna e non aggiorna di nuovo.
 
-**I due limiti provvisori, osservati.**
+**I due limiti osservati con il wrapper a un solo tentativo.** Queste prove usano quello, scritto nel database: con il wrapper operativo sono
+risolti come descritto in «Consegna da un'altra automazione» e «Tempo scaduto, annullamento e arresto».
 
 - *Un'altra automazione consegna prima del wrapper.* L'oggetto arriva una volta, ma l'aggiornamento automatico non parte più: il wrapper può solo leggere,
   anche dopo un riavvio. Il riscatto resta in sospeso su Twitch finché qualcuno non interviene.
@@ -687,14 +694,65 @@ né la consegna né un aggiornamento, e non viene ricostruita.
 
 Non è una garanzia di una sola applicazione su Twitch: se la risposta si perde, StreamForge non sa se la richiesta è stata applicata finché non rilegge.
 
-### Prima di attivare i collegamenti
+<a id="attivazione-collegamenti"></a>
+### Attivare, disattivare e riparare un collegamento (Step 4.6.2d)
 
-Servono ancora: decisione definitiva sui due limiti provvisori, wrapper operativi coerenti con E7 e attivazione (Step 4.6.2d), collegamenti di tipo `action`
-(D-84, D-87), Dashboard e validazione finale Channel Points.
+Un collegamento nasce spento. Salvarlo, importare automazioni o ripristinare un backup non lo accende **mai**: `enabled: true` in creazione o modifica resta
+rifiutato (`activation_unavailable`). Servono richieste a parte, con permesso `community:write`; ognuna lascia una voce di audit.
+
+| Richiesta su `/api/v1/community/channel-rewards/:id` | Effetto |
+|---|---|
+| `POST …/activate` `{ confirmConflicts? }` | rifà le verifiche, mette il wrapper operativo al posto del provvisorio **intatto**, accende tutto; `activeSince` = adesso |
+| `POST …/deactivate` `{}` | spegne collegamento, wrapper e trigger. Funziona anche senza Twitch. Riscatti e intenzioni già registrati restano com'erano |
+| `POST …/repair` `{ replaceModified? }` | rigenera, **spento**, un wrapper eliminato o modificato. Se è modificato serve `replaceModified: true`; il contenuto precedente resta tra le versioni dell'azione |
+
+Verifiche dell'attivazione, in una sola transazione dopo aver letto Twitch. Se una fallisce non cambia nulla.
+
+| Controllo | Errore |
+|---|---|
+| nessuna sospensione da ripristino (D-93) | `restore_hold` |
+| account collegato, ed è quello del collegamento | `account_missing`, `account_mismatch` |
+| ricompensa letta adesso nel canale | `reward_unverifiable`, `reward_unavailable` |
+| oggetto e quantità, o azione scelta, ancora validi | come alla creazione |
+| wrapper riconosciuto | `wrapper_missing`, `wrapper_modified` |
+| azione scelta non già attiva sulla stessa ricompensa | come alla creazione |
+| conflitti con altre automazioni | `coexistence_confirmation_required` |
+| con un'opzione automatica accesa: ricompensa gestibile e nessun conflitto, nemmeno confermato (D-86) | come alla creazione |
+
+- **La conferma dei conflitti vale per ciò che si è visto.** Si rimanda il `conflictsKey` letto nello stato del collegamento: se nel frattempo compare un altro
+  conflitto non vale più.
+- **I riscatti precedenti restano esclusi**, anche se Twitch li notifica di nuovo: `before_activation`. Vale a ogni nuova attivazione.
+- **Un wrapper modificato non si sovrascrive mai da solo.** Il collegamento risulta `wrapper_modified`; consegna secondo ciò che contiene, senza autorità su Twitch.
+- Attivare un collegamento già attivo e intatto non cambia nulla. Se è acceso ma il suo wrapper è stato spento a mano, è una nuova attivazione.
+- Un collegamento attivo si può modificare: vale dai riscatti successivi e `activeSince` non cambia.
+
+### Collegamenti a un'azione (D-84)
+
+Il wrapper è lo stesso. Registra il riscatto come `started`, con `runId`, **nella stessa transazione** che mette in coda l'azione scelta: insieme o niente.
+
+- **Al massimo un avvio automatico per riscatto.** Duplicati, Riesegui del wrapper e riavvii trovano `already_started`. Un'altra automazione non può avviarla (`action_link`).
+- **Nessuna promessa sugli effetti.** `started` dice che l'avvio è registrato, non che l'azione sia riuscita. I tentativi configurati **nell'azione** restano suoi e
+  possono ripeterne gli effetti. Un esito incerto si guarda nella cronologia e lo decide un amministratore.
+- Azione spenta o eliminata al momento del riscatto: `rejected` / `action_unavailable`, definitivo.
+- L'azione scelta non viene mai modificata. Su Twitch non si completa e non si annulla nulla.
+- **Dopo un ripristino** l'esecuzione avviata, se nel backup non era conclusa, resta sospesa come quelle dei riscatti, qualunque cosa faccia l'azione, con i suoi nuovi
+  tentativi: può essere già avvenuta dopo il backup.
+
+### Riscatti sospesi e wrapper operativi (G5)
+
+Decisione definitiva: un riscatto sospeso riceve sempre `restore_hold`, anche se risulta già consegnato. Il wrapper finisce lì: dopo la consegna non contiene altri
+effetti, quindi né `restore_hold` né `already_delivered` ne autorizzano. `already_delivered` non è un permesso a proseguire: chi lo usa in un'azione propria per
+far partire altri effetti li ripete a ogni duplicato. Nessun esito precedente ricrea un'autorizzazione verso Twitch.
+
+### Verificato (Step 4.6.2d)
+
+`p4-channel-rewards-activation.test.ts`: solo API ed Event Bus, con motore, inventario, connettore, backup e SQLite reali e Twitch simulato. Copre creazione,
+modifica, attivazione, disattivazione, riparazione, conflitti, consegna, rifiuto, attesa di Twitch, duplicati, riscatti contemporanei, esito remoto incerto, cambio di sessione
+e di account, avvio di azioni, ripristino di un backup vero e nuova attivazione. Con `SIGKILL`: durante l'attivazione e l'avvio di un'azione, prima e dopo il COMMIT.
 
 ## Conflitti prima dell'invio: controllo D-86 (in sviluppo per la 0.4.0)
 
-> Collegato al percorso operativo (Step 4.6.2c.2d.3), inerte finché nessun collegamento si può attivare.
+> Collegato al percorso operativo (Step 4.6.2c.2d.3): vale per i collegamenti attivi con un'opzione automatica accesa.
 
 Subito prima di un aggiornamento chiede: tra ciò che si può analizzare adesso, qualcun altro può aggiornare questo riscatto?
 
@@ -1147,7 +1205,7 @@ Il controllo dello stato non cambia le regole CP9 né la gestione del collegamen
 > **D-93 è realizzata**, con i [limiti dichiarati](#limiti-d93). Dopo un ripristino, prima che parta qualunque modulo, avvengono
 > sempre: revoca di sessioni, dispositivi Bridge, chiavi API esterne e webhook in entrata, spegnimento dei collegamenti, [sospensioni](#sospensioni-dopo-un-ripristino-in-sviluppo-per-la-040)
 > di riscatti, esecuzioni, derivate e consegne, contrassegno di ciò che riparte con limiti, audit. Automation, l'Event Bus, CP9, la consegna, E7 ed E8
-> [le rispettano](#sospensioni-rispettate). Il resto è un [atto amministrativo](#recupero-amministrativo). I collegamenti restano non attivabili (4.6.2d).
+> [le rispettano](#sospensioni-rispettate). Il resto è un [atto amministrativo](#recupero-amministrativo). Un collegamento sospeso non si attiva finché non viene rilasciato.
 
 ### Il difetto corretto
 
@@ -1571,7 +1629,8 @@ l'indice `restore_holds_active`. Un errore di lettura si propaga: non vale mai �
 - **Il legame si perde con la cronologia.** La pulizia all'avvio conserva l'esecuzione sospesa, ma elimina dopo 7 giorni le sue derivate concluse. Le derivate dirette restano sempre
   riconoscibili; una di secondo grado o oltre, già presente nel backup, no: rifiutata oggi, può tornare rieseguibile **con effetti reali** quando l'anello
   intermedio viene eliminato. Non riguarda solo le vecchie versioni: basta rieseguire un'esecuzione ancora in coda, rieseguire la copia e ripristinare un backup preso allora.
-  Dopo il ripristino, invece, da una sospesa riconosciuta non nascono altre derivate. Da risolvere prima dell'attivazione, con il contrassegno di .3.4e o con la conservazione.
+  Dopo il ripristino, invece, da una sospesa riconosciuta non nascono altre derivate. I collegamenti Channel Points non ne dipendono:
+  un riscatto precedente alla nuova attivazione è comunque rifiutato (`before_activation`). Il limite resta per le altre azioni.
 - **Lo schema non può mancare in silenzio.** Una migrazione che fallisce ferma l'avvio. Se la tabella manca benché la migrazione risulti applicata, l'avvio si ferma prima che parta il
   bus. Il bus controlla una volta per avvio solo se la tabella esiste; se poi diventa illeggibile è un errore, mai «nessuna sospensione».
 - **Dopo un guasto di lettura.** Gli effetti restano fermi, a scapito della disponibilità. Tornata leggibile la tabella, il bus riprende da solo; una coda riprende
@@ -1621,7 +1680,7 @@ della ricompensa. Le identità sono quelle scritte dalla finalizzazione. Proveni
   non si consegna, non si annota e non genera intenzioni, qualunque sia il suo stato. L'esito è `not_applicable` con `restore_hold`: **non è un rifiuto**, quindi non può
   portare a un annullamento su Twitch. Stato locale, stato remoto, intenzione ed `error_code` restano com'erano, anche se incoerenti.
 - **Già consegnato (G5).** Anche un riscatto sospeso e dimostrabilmente già consegnato riceve `restore_hold`, non `already_delivered`. La sola lettura sarebbe possibile, ma
-  `already_delivered` riempie anche oggetto e quantità, e un'azione dell'utente può farne dipendere altri effetti. Scelta conservativa: G5 si riesamina con i wrapper operativi (4.6.2d).
+  `already_delivered` riempie anche oggetto e quantità, e un'azione dell'utente può farne dipendere altri effetti. Scelta confermata con i wrapper operativi (Step 4.6.2d).
 - **Collegamento sospeso (G4).** Ferma ciò che usa la sua autorità, compreso il riconoscimento di una consegna precedente. Non ferma un aggiornamento CP9
   indipendente su un riscatto libero della stessa ricompensa. Riaccendere il collegamento **non** è un rilascio. Un collegamento nuovo per la stessa ricompensa non eredita la
   sospensione: vale solo per i riscatti nuovi, mentre quelli già registrati restano legati al vecchio.

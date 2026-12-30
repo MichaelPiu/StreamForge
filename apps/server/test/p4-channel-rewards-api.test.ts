@@ -130,10 +130,12 @@ describe('F — API e permessi', () => {
     ['DELETE', `${CR}/${id}`, () => undefined, 'community:write'],
   ];
 
-  it('esistono solo le quattro rotte di configurazione e la lettura del registro, con i permessi previsti', async () => {
+  it('esistono solo le quattro rotte di configurazione, le tre di stato e la lettura del registro, con i permessi previsti', async () => {
     const reg = registeredRoutes(srv.sf.app).filter((r) => r.url.includes('channel-rewards') && r.method !== 'HEAD');
     expect(reg.map((r) => `${r.method} ${r.url} ${capabilityFor(r.method, r.url)}`).sort()).toEqual([
       `DELETE ${CR}/:id community:write`, `GET ${CR} community:read`, `GET ${CR}/redemptions community:read`, `PATCH ${CR}/:id community:write`, `POST ${CR} community:write`,
+      // Step 4.6.2d: attivare, disattivare e riparare sono richieste a parte.
+      `POST ${CR}/:id/activate community:write`, `POST ${CR}/:id/deactivate community:write`, `POST ${CR}/:id/repair community:write`,
     ]);
     const { link } = await create();
     for (const [m, p] of [['POST', '/redemptions'], ['GET', `/${link.id}/pending`], ['POST', `/${link.id}/redemptions/r/process`], ['POST', `/${link.id}/redemptions/r/status`]] as const) {

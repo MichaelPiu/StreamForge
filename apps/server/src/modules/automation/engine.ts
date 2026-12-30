@@ -1695,8 +1695,8 @@ export class AutomationEngine {
     for (const o of m.outputs ?? []) if (args.has(o)) parent.args.set(`${prefix}${o}`, args.get(o));
   }
 
-  /** Accoda un'altra azione (Esegui azione senza attesa), con protezione dalle catene infinite. */
-  enqueueChained(parent: RunCtx, actionId: string): void {
+  /** Accoda un'altra azione (Esegui azione senza attesa), con protezione dalle catene infinite. Restituisce l'id dell'esecuzione. */
+  enqueueChained(parent: RunCtx, actionId: string): string | null {
     const chain = parent.idem.chain + 1;
     if (chain > MAX_CHAIN) throw new Error(`Catena di azioni troppo lunga (${MAX_CHAIN}): possibile ricorsione`);
     const a = this.store.action(actionId) ?? this.store.actionByName(actionId);
@@ -1717,8 +1717,9 @@ export class AutomationEngine {
     delete args[EVENT_REF_ARG];
     if (parent.idem.eventRef) args[EVENT_REF_ARG] = parent.idem.eventRef;
     if (parent.idem.restored) args[RESTORED_ARG] = parent.idem.restored.stored;
-    this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
+    const id = this.store.createRun({ actionId: a.id, actionName: a.name, queueId: a.queueId, source: `action:${parent.runId}`, args, priority: a.priority });
     setImmediate(() => this.pump());
+    return id;
   }
 
   private makeCtx(runId: string, action: ActionDef, args: Args, depth: number, signal: AbortSignal, parent?: RunCtx): RunCtx {

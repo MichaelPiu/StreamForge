@@ -14,6 +14,8 @@ import { readActor } from './channel-rewards-exclusivity.ts';
  *
  * - Un'esecuzione è pertinente se nasce da un riscatto Twitch autentico e completo, o da un avvio diretto amministrativo, **e** la sua
  *   azione può raggiungere `EFFECTS`, o non si può escludere. Il resto riparte come prima: CP9 e la consegna rifiutano le altre origini.
+ * - È sempre pertinente anche l'azione avviata da un collegamento (D-84), con i suoi nuovi tentativi, qualunque cosa faccia: era l'unico avvio
+ *   automatico del riscatto e può essere già avvenuto dopo il backup.
  * - Una consegna è pertinente se porta un riscatto autentico e completo ad Automation, qualunque azione avvierebbe (A4).
  * - Sincrono, senza rete né timer. Argomenti, traccia, tentativi e date di avvio non cambiano: restano anche la prova di un annullamento,
  *   il riferimento all'evento e la modalità. Una sola sospensione attiva per elemento (N3).
@@ -174,6 +176,14 @@ export function holdAutomation(
     db.run(HOLD_RUN, [restoreId, reason, mode, at, id]);
     db.run(STOP_RUN, [ms, STOPPED, id]);
   };
+  /** Esecuzioni avviate da un collegamento a un'azione, lette solo se può servire. */
+  let started: Set<string> | null = null;
+  const isStart = (r: LiveRun) => {
+    if (!/^(action|retry):/.test(r.source)) return false;
+    started ??= new Set(db.all<{ id: string }>("SELECT run_id AS id FROM community_reward_redemptions WHERE local_status = 'started' AND run_id IS NOT NULL").map((x) => x.id));
+    const runKey = r.args[RUN_KEY_ARG];
+    return started.has(r.source.startsWith('retry:') && typeof runKey === 'string' ? runKey : r.id);
+  };
   const survivors: { run: LiveRun; from: ReturnType<typeof origin> }[] = [];
   for (const r of view.runs) {
     const already = holdsOf('run', r.id);
@@ -181,6 +191,11 @@ export function holdAutomation(
     // Già sospesa ma di nuovo viva: si ferma ancora, qualunque cosa faccia oggi la sua azione (N3).
     if (already) {
       db.run(STOP_RUN, [ms, STOPPED, r.id]);
+      continue;
+    }
+    if (isStart(r)) {
+      hold(r.id, 'run_redemption', r.mode);
+      out.runsHeld++;
       continue;
     }
     const from = origin(r);

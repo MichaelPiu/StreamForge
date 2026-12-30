@@ -51,7 +51,9 @@ export type ChannelRewardIssue =
   | 'action_already_active'
   | 'wrapper_modified'
   | 'wrapper_missing'
-  | 'remote_management_conflict';
+  | 'remote_management_conflict'
+  /** Sospeso dopo un ripristino: va prima rilasciato (D-93). */
+  | 'restore_hold';
 
 export type ChannelRewardFindingCode =
   /** Un'altra automazione attiva risponde alla stessa ricompensa, senza aggiornare il riscatto. */
@@ -95,7 +97,9 @@ export interface ChannelRewardState {
   manageability: 'manageable' | 'unknown';
   wrapper: 'ok' | 'modified' | 'missing';
   conflicts: ChannelRewardConflicts;
-  /** L'attivazione non esiste ancora in questa versione. */
+  /** Impronta di ciò che `conflicts` segnala adesso, da rimandare per confermare la convivenza all'attivazione. `null`: nulla da confermare. */
+  conflictsKey: string | null;
+  /** Attivazione **salvando** la configurazione: mai disponibile. Si attiva solo con `/activate`; lo stato attuale è `link.enabled`. */
   activation: 'not_available';
 }
 
@@ -113,7 +117,7 @@ export interface ChannelRewardCreateBody {
   targetActionId?: string;
   autoFulfill?: boolean;
   autoCancel?: boolean;
-  /** Solo `false`: l'attivazione non è disponibile. */
+  /** Solo `false`: si attiva con la richiesta apposita, mai salvando. */
   enabled?: boolean;
   /** Accetta la convivenza con un'altra automazione che può aggiornare lo stesso riscatto. */
   confirmCoexistence?: boolean;
@@ -121,13 +125,23 @@ export interface ChannelRewardCreateBody {
 
 export type ChannelRewardPatchBody = Partial<Omit<ChannelRewardCreateBody, 'rewardId' | 'kind'>>;
 
+export interface ChannelRewardActivateBody {
+  /** `conflictsKey` letto poco prima: se nel frattempo i conflitti sono cambiati la conferma non vale. */
+  confirmConflicts?: string;
+}
+
+export interface ChannelRewardRepairBody {
+  /** Obbligatorio se il wrapper esiste ed è stato modificato: le modifiche si perdono (restano tra le versioni dell'azione). */
+  replaceModified?: boolean;
+}
+
 export interface ChannelRewardArchiveResponse {
   id: string;
   archivedAt: number;
   alreadyArchived: boolean;
 }
 
-/** Stato locale di un riscatto. `started` è riservato ai collegamenti a un'azione, non ancora gestiti. */
+/** Stato locale di un riscatto. `started` è solo dei collegamenti a un'azione: avvio registrato, non «azione riuscita». */
 export const CHANNEL_REWARD_REDEMPTION_STATUSES = ['received', 'delivered', 'rejected', 'started'] as const;
 export type ChannelRewardRedemptionStatus = (typeof CHANNEL_REWARD_REDEMPTION_STATUSES)[number];
 
@@ -150,7 +164,9 @@ export interface ChannelRewardRedemption {
   status: ChannelRewardRedemptionStatus;
   /** Operazione dell'inventario; presente solo con `delivered`. */
   operationId: string | null;
-  /** Motivo del rifiuto, dell'attesa (`busy`), dell'errore di configurazione (`configuration_error`) o dell'incoerenza da riconciliare. */
+  /** Esecuzione avviata; presente solo con `started`. */
+  runId?: string;
+  /** Motivo del rifiuto, dell'attesa (`busy`, `twitch_unavailable`), dell'errore di configurazione (`configuration_error`) o dell'incoerenza da riconciliare. */
   errorCode: string | null;
   createdAt: number;
   updatedAt: number;

@@ -23,10 +23,8 @@ import {
   type QuestDef,
   type ShopGrant,
   type ShopItem,
-  type ActionDef,
   type ChannelRewardLink,
   type SubActionNode,
-  type TriggerDef,
 } from '@streamforge/shared';
 import type { FastifyRequest } from 'fastify';
 import type { AppModule } from '../../core/modules.ts';
@@ -34,6 +32,7 @@ import type { AppContext } from '../../app-context.ts';
 import { HttpError } from '../../api/http.ts';
 import { MAX_TIME_MS } from '../automation/ledger.ts';
 import { ulid } from '../../core/ids.ts';
+import { isHeld } from '../../core/restore-holds.ts';
 import type { TwitchConnector } from '../../integrations/twitch/connector.ts';
 import type { TwitchRedemptions } from '../../integrations/twitch/redemptions.ts';
 import type { AutomationModule } from '../automation/module.ts';
@@ -42,13 +41,13 @@ import type { EventProvenance } from '../automation/provenance.ts';
 import { CommunityError, CommunityService, type CommunityPorts, dayStart, weekStart } from './service.ts';
 import { CommunityStore } from './store.ts';
 import { registerChannelRewardRoutes } from './channel-rewards-api.ts';
-import { ChannelRewardDelivery, redemptionRef, type DeliveryOutcome, type FirstSend } from './channel-rewards-delivery.ts';
+import { ChannelRewardDelivery, redemptionRef, type DeliveryAuthority, type DeliveryOutcome, type FirstSend } from './channel-rewards-delivery.ts';
 import { ChannelRewardRecovery } from './channel-rewards-recovery.ts';
 import { registerRecoveryRoutes } from './channel-rewards-recovery-api.ts';
 import { ChannelRewardExclusivity } from './channel-rewards-exclusivity.ts';
 import { ChannelRewardRemote } from './channel-rewards-remote.ts';
 import { ChannelRewardsStore, type RewardRedemptionKey } from './channel-rewards-store.ts';
-import { ChannelRewardsService, buildWrapper, type TwitchReward } from './channel-rewards.ts';
+import { ChannelRewardsService, wrapperKind, type TwitchReward } from './channel-rewards.ts';
 import { InventoryExpirySweeper } from './inventory-expiry.ts';
 import { InventoryService, adminContext, automationContext, viewerContext, normalizeUser, type GrantResult, type HeldItem, type RevokeResult, type UseProvenance, type UseResult } from './inventory-service.ts';
 import { InventoryStore, InventoryStoreError } from './inventory-store.ts';
@@ -74,23 +73,6 @@ export interface CommunityModule extends AppModule {
 }
 
 export const COMMUNITY_SUBSCRIBER = 'community';
-
-/** Ciò che determina il comportamento di un wrapper. Nome, gruppo, coda, priorità, disposizione e durata massima si possono cambiare. */
-const wrapperBehaviour = (a: ActionDef) =>
-  JSON.stringify([a.id, a.enabled, a.kind === 'macro', a.random, a.concurrent, a.alwaysRun, a.maxAttempts, a.onError, a.subActions.map((n) => [n.type, n.enabled, Object.keys(n.params).length, n.children?.length ?? 0, n.elseChildren?.length ?? 0])]);
-const triggerBehaviour = (t: Omit<TriggerDef, 'id'>) => JSON.stringify([t.actionId, t.type, t.enabled, Object.entries(t.criteria).sort(([x], [y]) => (x < y ? -1 : 1))]);
-
-/**
- * Il wrapper legittimo e operativo di un collegamento (E7): la struttura generata da `buildWrapper`, accesa, con la sola consegna come
- * contenuto e un solo trigger, sulla sua ricompensa. Conta che cosa fa, non come si chiama. Nessun percorso di produzione lo crea ancora:
- * quello generato oggi è spento e contiene solo un errore, quindi qui non è mai coerente. Va aggiornato insieme allo Step 4.6.2d.
- */
-function isLinkWrapper(link: ChannelRewardLink, a: ActionDef, triggers?: TriggerDef[]): boolean {
-  const w = buildWrapper(link);
-  const node: SubActionNode = { id: 'channel-reward', type: 'community.channel_reward', enabled: true, params: {} };
-  if (wrapperBehaviour(a) !== wrapperBehaviour({ ...w.action, enabled: true, subActions: [node] })) return false;
-  return !triggers || (triggers.length === 1 && triggerBehaviour(triggers[0]!) === triggerBehaviour({ ...w.trigger, enabled: true }));
-}
 
 /** Prefisso degli argomenti di `community.get_inventory`: nessuna cifra finale (`inventory1` + `1` non si confonde con `inventory11`). */
 const INVENTORY_PREFIX = /^[A-Za-z](?:[A-Za-z0-9_]{0,30}[A-Za-z_])?$/;
@@ -318,7 +300,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
   ports.inventory = inventory;
   const service = new CommunityService(store, ports);
   const inventorySweeper = new InventoryExpirySweeper(inventory, { report: (r) => ctx.log.warn({ state: r.state, reason: r.reason, orphans: r.orphans, blocks: r.blocks }, 'Pulizia delle scadenze dell\'inventario interrotta: nessuna riparazione automatica') });
-  // Collegamenti dei Channel Points (Step 4.6.1): solo configurazione, nessuna attivazione.
+  // Collegamenti dei Channel Points (Step 4.6.1 e 4.6.2d): configurazione e attivazione esplicita.
   const channelRewardsStore = new ChannelRewardsStore(ctx.db);
   const channelRewards = new ChannelRewardsService(channelRewardsStore, deps.automation.store, inventory, {
     now: ports.now,
@@ -326,6 +308,7 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
     broadcasterId: () => (ctx.integrations.get('twitch') as TwitchConnector | null)?.config().userId || null,
     rewards: async () => (await ctx.integrations.invoke('twitch', 'twitch.rewards', {})) as TwitchReward[],
     warn: (e) => ctx.log.warn({ err: e }, 'Channel Points: ricompense di Twitch non leggibili'),
+    held: (id) => isHeld(ctx.db, 'link', id),
   });
   // Consegna dei riscatti autentici (Step 4.6.2b). Unico chiamante operativo: la sotto-azione `community.channel_reward`.
   const channelRewardDelivery = new ChannelRewardDelivery(channelRewardsStore, inventory, {
@@ -339,6 +322,43 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
   let stopped = false;
 
   /**
+   * Il wrapper legittimo che **questa** esecuzione sta eseguendo, se lo è (E7). `c.action` è la definizione in uso: contano sia lei sia ciò che è
+   * salvato adesso. L'accensione si guarda solo su quella salvata: un'azione già in coda parte anche da spenta.
+   */
+  const wrapperOf = (c: RunCtx, link: ChannelRewardLink): 'operational' | 'single' | 'foreign' | 'altered' => {
+    // Un wrapper chiamato in linea da un'altra azione appartiene all'esecuzione di quella.
+    if (c.simulate || c.depth !== 0 || c.action.id !== link.actionId) return 'foreign';
+    const running = wrapperKind(link, { ...c.action, enabled: true });
+    return running !== null && running === savedWrapper(link) ? running : 'altered';
+  };
+  const savedWrapper = (link: ChannelRewardLink) => {
+    const saved = deps.automation.store.action(link.actionId);
+    return saved && wrapperKind(link, saved, deps.automation.store.triggers(link.actionId));
+  };
+
+  /** Che cosa può fare questa esecuzione con un riscatto, oltre a consegnarlo. Si interroga dentro la transazione della consegna. */
+  const channelRewardAuthority = (c: RunCtx): DeliveryAuthority => ({
+    start(link) {
+      if (c.signal.aborted || stopped || wrapperOf(c, link) !== 'operational') return null;
+      return (actionId) => {
+        const a = deps.automation.store.action(actionId);
+        return a?.enabled && a.kind !== 'macro' && !channelRewardsStore.isWrapper(a.id) ? deps.automation.engine.enqueueChained(c, a.id) : null;
+      };
+    },
+    postpone(link) {
+      const saved = deps.automation.store.action(link.actionId);
+      // Solo un wrapper che può ripetere e che nulla fa saltare: altrimenti il riscatto resterebbe senza consegna.
+      if (savedWrapper(link) !== 'operational' || (saved?.cooldownSec ?? 0) > 0 || (saved?.userCooldownSec ?? 0) > 0) return null;
+      if (wrapperOf(c, link) !== 'operational') return 'wrapper_reserved';
+      // Le automazioni ripartono prima di Twitch. Si aspetta solo ciò che può risolversi da sé, non un accesso mancante; `degraded` è collegato.
+      // All'ultimo tentativo si consegna comunque: allo spettatore spetta l'oggetto.
+      const status = ctx.modules.isEnabled('twitch') ? ctx.integrations.status('twitch') : null;
+      if (status !== 'disconnected' && status !== 'connecting' && status !== 'error') return null;
+      return (deps.automation.store.run(c.runId, false)?.attempt ?? Infinity) < c.action.maxAttempts ? 'twitch_unavailable' : null;
+    },
+  });
+
+  /**
    * Perché questa esecuzione non può (più) agire su Twitch per il riscatto; `null` se può. Sincrono e senza memoria: rilegge tutto, e si
    * ripete prima di ogni invio, perché durante un'attesa possono cambiare wrapper, collegamento, modulo ed esecuzione.
    */
@@ -349,13 +369,11 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
       const row = channelRewardsStore.redemption(key);
       const link = row && channelRewardsStore.link(row.linkId);
       if (!row || !link) return 'link_missing';
-      // `c.action` è la definizione che il motore sta eseguendo. Un wrapper chiamato in linea da un'altra azione appartiene all'esecuzione di quella.
-      if (c.simulate || c.depth !== 0 || c.action.id !== link.actionId) return 'foreign_action';
+      const wrapper = wrapperOf(c, link);
+      if (wrapper === 'foreign') return 'foreign_action';
       if (link.archivedAt !== null || !link.enabled || link.activeSince === null) return 'link_unavailable';
       if (link.kind !== 'inventory' || link.platform !== key.platform || link.broadcasterId !== key.broadcasterId || link.rewardId !== rewardId || row.rewardId !== rewardId) return 'link_mismatch';
-      const saved = deps.automation.store.action(link.actionId);
-      // Accensione a parte, contano sia ciò che è in esecuzione sia ciò che è salvato adesso: un'azione già in coda parte anche da spenta.
-      return saved && isLinkWrapper(link, { ...c.action, enabled: true }) && isLinkWrapper(link, saved, deps.automation.store.triggers(link.actionId)) ? null : 'wrapper_altered';
+      return wrapper === 'altered' ? 'wrapper_altered' : null;
     } catch {
       return 'check_failed';
     }
@@ -697,10 +715,10 @@ export function communityModule(ctx: AppContext, deps: { automation: AutomationM
         c.args.set('channelRewardItem', '');
         c.args.set('channelRewardQuantity', 0);
         const prov = auto.provenance(c);
-        const { outcome: r, firstSend } = channelRewardDelivery.deliver(prov);
+        const { outcome: r, firstSend } = channelRewardDelivery.deliver(prov, channelRewardAuthority(c));
         c.args.set('channelRewardStatus', r.status);
         if ('error' in r) c.args.set('channelRewardError', r.error);
-        else {
+        else if ('opId' in r) {
           c.args.set('channelRewardItem', r.itemName);
           c.args.set('channelRewardQuantity', r.quantity);
         }
