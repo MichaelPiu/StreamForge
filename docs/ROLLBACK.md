@@ -1,6 +1,6 @@
 # Procedura di rollback
 
-> Stato: **parzialmente verificato.** Versioni pubblicate: `0.3.0` (indice `sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff`, dal 2026-12-04), `0.2.0` (indice `sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, dal 2026-11-29) e `0.1.0` (indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`, dal 2026-11-28).
+> Stato: **parzialmente verificato.** Versioni pubblicate: `0.4.0` (indice `sha256:00c688838bcd368836623a64f1c2b08bea36f44f23e7631a90783c999158b454`, dal 2027-01-01), `0.3.0` (indice `sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff`, dal 2026-12-04), `0.2.0` (indice `sha256:9822d74069e4e4401bc421a6aa6ee3e94e1a3099461d49ce145dd1530ab55006`, dal 2026-11-29) e `0.1.0` (indice `sha256:65ebdae993cef8f5b63287822f1622d057efccd4228a0da3918923859f596170`, dal 2026-11-28).
 >
 > **Rollback 0.2.0 → 0.1.0 verificato in umbrelOS 2.0.2 containerizzato** (amd64 e arm64, workflow `umbrel-update.yml`): installazione della 0.1.0 dallo store, aggiornamento con `umbreld`, ritorno al pacchetto 0.1.0 con `apps.update.mutate` (umbreld lo accetta anche se la versione è più bassa), la 0.1.0 si ferma sul database migrato come previsto, ripristino della copia pre-migration (punto B, strada manuale), dati di prima dell'aggiornamento presenti. Comandi pronti per il Mac Pro: [INSTALL_MACPRO.md](INSTALL_MACPRO.md), sezione 7. Il comportamento di StreamForge è verificato da test automatici: il blocco su un database più recente, i ripristini, le copie automatiche. **Non** sono verificati su un Umbrel reale i passi che passano per l'interfaccia di Umbrel e i percorsi delle cartelle su umbrelOS.
 
@@ -179,7 +179,7 @@ I passi di «Prima di ogni aggiornamento», tutti e quattro: backup `.sfbak`, re
 
 ## F. Rollback dalla 0.4.0 alla 0.3.0
 
-> La 0.4.0 **non è pubblicata**: la sezione prepara la pubblicazione (D-74). «0.3.0 vera» indica il codice del tag `v0.3.0` eseguito in locale su un database temporaneo. «umbrelOS in container» indica l'immagine 0.3.0 pubblicata, dentro umbrelOS 2.0.2 in CI (amd64 e arm64), **non** un Umbrel reale.
+> La 0.4.0 è pubblicata dal 2027-01-01. Comandi pronti per Umbrel: [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md), sezione E4. «0.3.0 vera» indica il codice del tag `v0.3.0` eseguito in locale su un database temporaneo. «umbrelOS in container» indica l'immagine 0.3.0 pubblicata, dentro umbrelOS 2.0.2 in CI (amd64 e arm64), **non** un Umbrel reale.
 
 **Regola:** servono l'immagine 0.3.0 **e** i dati di prima dell'aggiornamento. Cambiare solo l'immagine non basta: la 0.4.0 aggiunge sette migrazioni e la 0.3.0 si rifiuta di avviarsi, anche con Community spento.
 

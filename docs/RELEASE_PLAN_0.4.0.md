@@ -66,6 +66,18 @@ I due difetti di `tests/browser/dashboard.spec.ts`, corretti dopo il commit 92; 
 - il pulsante di esportazione dice «solo 0.3.0+» da quando mostra la versione richiesta dal file; il test cercava ancora «solo 0.3.0»;
 - «Consegnato» compare sia nel filtro «Esito» sia nella riga del riscatto; il test ora controlla il badge della riga.
 
+### Esiti sul commit 93 (`ba0fc05`, 2027-01-01)
+
+| # | Esito |
+|---|---|
+| B4 | superato nel repository privato: 3046 test su 3046 su Node 26.13.1 e 26.0.0; Playwright 20 su 20 su amd64 e arm64 in modalità confronto; Docker e soak di 10 minuti su entrambe le architetture |
+| D1 | superato: push su `main` e `ci.yml` pubblico ([53049509230](https://github.com/MichaelPiu/StreamForge/actions/runs/53049509230)), con i numeri del soak letti nei log |
+| D2 | immagine pubblicata ([53052758850](https://github.com/MichaelPiu/StreamForge/actions/runs/53052758850)): indice `sha256:00c688838bcd368836623a64f1c2b08bea36f44f23e7631a90783c999158b454`, amd64 `sha256:cb83d9b2d72c62618dfbeb0b1fd8c77e05611ed8f6610609320e65a7d9b0c127`, arm64 `sha256:7e5d1ae0a823213af122da1caeb894fdb137bbabaf4931299e0d574b9ef22e4d` |
+
+Nella CI privata il soak arm64 non era partito al primo tentativo e il job risultava verde lo stesso: `| tee` nascondeva l'errore. È stato rieseguito e superato. Il commit di rilascio corregge `ci.yml`; durata e controlli non cambiano.
+
+Ordine seguito: la prova D6 con l'immagine pubblicata precede tag e GitHub Release (D5), così un difetto emerge prima dell'annuncio.
+
 ## C. Candidata sul Mac Pro (facoltativo)
 
 Non è un requisito per pubblicare. Se lo si fa, solo dopo B5 verde: è lo stesso percorso, su dati sintetici. Non serve pubblicare nulla.
@@ -166,7 +178,7 @@ sudo docker rm -f sf-candidate-registry
 
 Solo con B verde, compreso B4, e `node scripts/check-secrets.mjs --history` pulito. Il collaudo reale viene dopo, nel passo E: fino ad allora le note di rilascio devono dichiararlo non eseguito.
 
-Fino a D4 il pacchetto in `deploy/umbrel/` ha versione 0.4.0 ma immagine 0.3.0: **non va copiato nello store**. Il digest si prende solo dall'esito di D2; il tag `latest` non si usa e non si sposta.
+Il pacchetto in `deploy/umbrel/` si copia nello store solo dopo D4, quando contiene il digest della 0.4.0. Il digest si prende solo dall'esito di D2; il tag `latest` non si usa e non si sposta.
 
 | # | Passo | Note |
 |---|---|---|
@@ -183,7 +195,7 @@ Fino a D4 il pacchetto in `deploy/umbrel/` ha versione 0.4.0 ma immagine 0.3.0: 
 
 ## E. Installazione dal Community App Store
 
-La esegue il proprietario sul proprio Umbrel, dopo D8 verde e senza dirette in corso. Recovery key, password e token non si condividono con nessuno e non si incollano in chat o nei report.
+La esegue il proprietario sul proprio Umbrel, senza dirette in corso. Recovery key, password e token non si condividono con nessuno e non si incollano in chat o nei report. I comandi si danno sul server (`ssh umbrel@umbrel.local`); quelli con `sudo` chiedono la password di Umbrel.
 
 ### E1. Mettere al sicuro i dati
 
@@ -192,26 +204,45 @@ La esegue il proprietario sul proprio Umbrel, dopo D8 verde e senza dirette in c
 | 1 | Dashboard → **Sicurezza dati** → **Scarica backup**; il `.sfbak` va conservato **fuori** da Umbrel | è la via di ritorno più completa |
 | 2 | Recovery key salvata, stato «confermata» | senza, un `.sfbak` non si apre su un'altra installazione o dopo una rotazione della master key |
 | 3 | Copia dei dati ad app ferma, comandi sotto | comprende database, file e `keys/` nello stesso istante |
-| 4 | `sudo docker images --digests \| grep streamforge` mostra il digest `sha256:4cf2d7aa…` | l'immagine 0.3.0 è sul server; resta comunque su GHCR |
-| 5 | Lettura di [ROLLBACK.md](ROLLBACK.md), sezione F | si torna indietro con l'immagine 0.3.0 **e** i dati di prima, mai con la sola immagine |
+| 4 | Immagine e pacchetto della 0.3.0 disponibili, comandi sotto | servono solo per tornare indietro |
+
+Ferma l'app:
 
 ```bash
 sudo umbreld client apps.stop.mutate --appId michaelpiu-streamforge
 ```
 
+Se questo comando elenca `pending.json` o `finalize.json`, riavvia l'app, lascia concludere il ripristino e ricomincia; se non elenca nulla o dice che la cartella non esiste, prosegui:
+
 ```bash
-sudo install -d -m 700 ~/sf-prima-di-0.4.0 && sudo cp -a ~/umbrel/app-data/michaelpiu-streamforge/data ~/sf-prima-di-0.4.0/ && sudo ls -la ~/sf-prima-di-0.4.0/data
+sudo ls ~/umbrel/app-data/michaelpiu-streamforge/data/restore
+```
+
+Copia i dati. La copia contiene la master key: è leggibile solo da root e non va spostata altrove senza cifrarla.
+
+```bash
+sudo install -d -m 700 ~/sf-prima-di-0.4.0 && sudo cp -a ~/umbrel/app-data/michaelpiu-streamforge/data ~/sf-prima-di-0.4.0/ && sudo ls -la ~/sf-prima-di-0.4.0/data ~/sf-prima-di-0.4.0/data/keys
+```
+
+Tieni sul server l'immagine 0.3.0 e il suo pacchetto, preso dalla cronologia dello store:
+
+```bash
+sudo docker pull ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
 ```
 
 ```bash
-sudo umbreld client apps.start.mutate --appId michaelpiu-streamforge
+git clone https://github.com/MichaelPiu/umbrel-store-michaelpiu.git ~/sf-store-0.3.0 && git -C ~/sf-store-0.3.0 checkout -q 01134dc7d26a693063cc177278e58bb5d02769e6 && grep image: ~/sf-store-0.3.0/michaelpiu-streamforge/docker-compose.yml
 ```
 
-La copia contiene la master key: è leggibile solo da root e non va spostata altrove senza cifrarla. Se `data/restore/` contiene `pending.json` o `finalize.json`, prima di aggiornare riavvia l'app e lascia concludere il ripristino.
+L'ultima riga deve riportare `streamforge:0.3.0@sha256:4cf2d7aa…`.
 
 ### E2. Aggiornare
 
-App Store di Umbrel → il Community App Store già aggiunto (`umbrel-store-michaelpiu`) → StreamForge → **Aggiorna**. Se l'aggiornamento non compare, lo stesso passaggio da terminale:
+App Store di Umbrel → il Community App Store già aggiunto (`umbrel-store-michaelpiu`) → StreamForge → **Aggiorna**. Se l'aggiornamento non compare, lo stesso passaggio da terminale, dopo aver controllato che lo store locale contenga la 0.4.0:
+
+```bash
+grep -h '^version' ~/umbrel/app-stores/*/michaelpiu-streamforge/umbrel-app.yml
+```
 
 ```bash
 sudo umbreld client apps.update.mutate --appId michaelpiu-streamforge
@@ -225,6 +256,29 @@ Non disinstallare per reinstallare: la disinstallazione **cancella i dati**.
 sudo umbreld client apps.state.query --appId michaelpiu-streamforge; sudo docker ps --filter name=michaelpiu-streamforge_web --format '{{.Image}} {{.Status}}'; sudo ls ~/umbrel/app-data/michaelpiu-streamforge/data/backups
 ```
 
-Attesi: stato `ready`, immagine `ghcr.io/michaelpiu/streamforge:0.4.0@<indice di D2>` `healthy`, un file `pre-migration-*.db`, versione 0.4.0 nella dashboard. Poi le voci **Min** di [REAL_TESTS_PLAN_0.4.0.md](REAL_TESTS_PLAN_0.4.0.md).
+Attesi: stato `ready`, immagine `ghcr.io/michaelpiu/streamforge:0.4.0@sha256:00c688838bcd368836623a64f1c2b08bea36f44f23e7631a90783c999158b454` `healthy`, un file `pre-migration-*.db`, versione 0.4.0 nella dashboard. Poi le voci **Min** di [REAL_TESTS_PLAN_0.4.0.md](REAL_TESTS_PLAN_0.4.0.md).
 
-Se una voce Min fallisce: [ROLLBACK.md](ROLLBACK.md), sezione F, con i dati di E1.
+### E4. Tornare alla 0.3.0, solo se necessario
+
+È la sequenza provata in umbrelOS in container (`umbrel-update.yml`); su un Umbrel reale non è ancora stata provata. Si perde ciò che è stato fatto dopo l'aggiornamento. Prima leggi [ROLLBACK.md](ROLLBACK.md), sezione F: se `data/restore/` contiene `pending.json` o `finalize.json` non proseguire.
+
+1. Rimetti il pacchetto 0.3.0 e la sua immagine. Il primo comando deve stampare **un solo** percorso; se sono di più, fermati:
+   ```bash
+   ls -d ~/umbrel/app-stores/*/michaelpiu-streamforge
+   ```
+   ```bash
+   sudo umbreld client apps.stop.mutate --appId michaelpiu-streamforge && PKG=$(ls -d ~/umbrel/app-stores/*/michaelpiu-streamforge) && sudo cp ~/sf-store-0.3.0/michaelpiu-streamforge/umbrel-app.yml ~/sf-store-0.3.0/michaelpiu-streamforge/docker-compose.yml "$PKG/" && sudo umbreld client apps.update.mutate --appId michaelpiu-streamforge
+   ```
+2. La 0.3.0 non parte sul database della 0.4.0: è previsto. Ferma l'app e rimetti il database di prima, con le chiavi al loro posto:
+   ```bash
+   sudo umbreld client apps.stop.mutate --appId michaelpiu-streamforge
+   ```
+   ```bash
+   sudo sh -c 'cd /home/umbrel/umbrel/app-data/michaelpiu-streamforge/data && PRE=$(ls backups/pre-migration-*.db | sort | tail -1) && [ -n "$PRE" ] && ASIDE=backups/rollback-$(date +%s) && mkdir -p "$ASIDE" && mv streamforge.db* "$ASIDE"/ && cp "$PRE" streamforge.db && chown 1000:1000 streamforge.db && chmod 600 streamforge.db && echo "rimesso $PRE"'
+   ```
+   ```bash
+   sudo umbreld client apps.start.mutate --appId michaelpiu-streamforge
+   ```
+3. Controlla come in E3: immagine `0.3.0@sha256:4cf2d7aa…`, `healthy`, dati di prima. Non accettare l'aggiornamento alla 0.4.0 che Umbrel tornerà a proporre.
+
+Se la copia `pre-migration` manca o la master key è stata ruotata dopo l'aggiornamento: ROLLBACK.md, sezioni E2 (strada b) ed E3, con il `.sfbak` e la recovery key di E1.

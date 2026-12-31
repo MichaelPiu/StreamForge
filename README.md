@@ -2,7 +2,7 @@
 
 Piattaforma self-hosted per streamer (automazioni, alert, overlay e integrazioni), installabile su Umbrel OS.
 
-**Ultima versione pubblicata: 0.3.0.** La 0.4.0 è una candidata non pubblicata: [note di rilascio](docs/RELEASE_NOTES_0.4.0.md), [piano](docs/RELEASE_PLAN_0.4.0.md).
+**Ultima versione pubblicata: 0.4.0** ([note di rilascio](docs/RELEASE_NOTES_0.4.0.md)). Prima di aggiornare dalla 0.3.0 scarica un backup: [procedura](docs/RELEASE_PLAN_0.4.0.md#e-installazione-dal-community-app-store).
 - **Automazioni:** azioni con sub-action, trigger, code, variabili, comandi di chat, timer e pianificazioni.
 - **Overlay Studio:** editor visuale con 37 template originali, import ed export `.sf-overlay` (anche widget StreamElements, con revisione di sicurezza).
 - **Interactive GIF & Sound:** GIPHY e Tenor, suoni, Channel Points, richieste dalla chat.
@@ -16,7 +16,7 @@ Piattaforma self-hosted per streamer (automazioni, alert, overlay e integrazioni
 Immagine Docker pubblica, multi-arch (`linux/amd64` e `linux/arm64`): nessun login e nessuna compilazione.
 
 ```
-ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
+ghcr.io/michaelpiu/streamforge:0.4.0@sha256:00c688838bcd368836623a64f1c2b08bea36f44f23e7631a90783c999158b454
 ```
 
 | Dove | Come |
@@ -29,7 +29,7 @@ mkdir -p streamforge-data && sudo chown 1000:1000 streamforge-data
 SETUP_TOKEN=$(openssl rand -hex 16); echo "Codice di configurazione: $SETUP_TOKEN"
 docker run -d --name streamforge --restart unless-stopped --init -p 3990:3990 \
   -v "$PWD/streamforge-data:/data" -e SETUP_TOKEN="$SETUP_TOKEN" \
-  ghcr.io/michaelpiu/streamforge:0.3.0@sha256:4cf2d7aa7d80c9680932b264eb94061c51cb2cf5fdb73e53d872e14254a535ff
+  ghcr.io/michaelpiu/streamforge:0.4.0@sha256:00c688838bcd368836623a64f1c2b08bea36f44f23e7631a90783c999158b454
 ```
 
 Poi:
@@ -98,12 +98,12 @@ docs/            architettura, decisioni, sicurezza, roadmap, report degli sprin
 | Documento | Contenuto |
 |---|---|
 | [docs/RELEASE_MILESTONE_REPORT.md](docs/RELEASE_MILESTONE_REPORT.md) | **Rilascio 0.2.0**: cosa c'è, cosa manca, test, digest, stato di GitHub, GHCR e store |
-| [docs/RELEASE_NOTES_0.4.0.md](docs/RELEASE_NOTES_0.4.0.md) · [docs/RELEASE_PLAN_0.4.0.md](docs/RELEASE_PLAN_0.4.0.md) · [docs/REAL_TESTS_PLAN_0.4.0.md](docs/REAL_TESTS_PLAN_0.4.0.md) | **Candidata 0.4.0**: note, piano di CI e pubblicazione, installazione di prova e collaudo reale |
+| [docs/RELEASE_NOTES_0.4.0.md](docs/RELEASE_NOTES_0.4.0.md) · [docs/RELEASE_PLAN_0.4.0.md](docs/RELEASE_PLAN_0.4.0.md) · [docs/REAL_TESTS_PLAN_0.4.0.md](docs/REAL_TESTS_PLAN_0.4.0.md) | **Rilascio 0.4.0**: note, piano di pubblicazione, aggiornamento e collaudo reale |
 | [docs/STREAMERBOT_FEATURE_PARITY.md](docs/STREAMERBOT_FEATURE_PARITY.md) | Parità con Streamer.bot, riga per riga |
 | [docs/OVERLAY_STUDIO.md](docs/OVERLAY_STUDIO.md) · [docs/OVERLAY_LIBRARY.md](docs/OVERLAY_LIBRARY.md) | Overlay Studio, template, libreria |
 | [docs/OVERLAY_IMPORT_EXPORT.md](docs/OVERLAY_IMPORT_EXPORT.md) · [docs/OVERLAY_FORMAT_SPEC.md](docs/OVERLAY_FORMAT_SPEC.md) · [docs/OVERLAY_SECURITY.md](docs/OVERLAY_SECURITY.md) | Import/export, formato `.sf-overlay`, sicurezza |
 | [docs/INTERACTIVE_EFFECTS.md](docs/INTERACTIVE_EFFECTS.md) · [docs/GIF_PROVIDER_INTEGRATION.md](docs/GIF_PROVIDER_INTEGRATION.md) · [docs/SOUND_ENGINE.md](docs/SOUND_ENGINE.md) · [docs/CHANNEL_POINTS_INTEGRATION.md](docs/CHANNEL_POINTS_INTEGRATION.md) · [docs/GIF_QUEUE_MANAGER.md](docs/GIF_QUEUE_MANAGER.md) | Interactive GIF & Sound |
-| [docs/INVENTORY_GUIDE.md](docs/INVENTORY_GUIDE.md) · [docs/INVENTORY_FINAL_CAMPAIGN.md](docs/INVENTORY_FINAL_CAMPAIGN.md) | Inventario degli oggetti virtuali (0.4.0, non ancora pubblicata): guida e checklist delle prove finali |
+| [docs/INVENTORY_GUIDE.md](docs/INVENTORY_GUIDE.md) · [docs/INVENTORY_FINAL_CAMPAIGN.md](docs/INVENTORY_FINAL_CAMPAIGN.md) | Inventario degli oggetti virtuali (dalla 0.4.0): guida e checklist delle prove finali |
 | [docs/RELEASE_PUBLIC_0.1.0_REPORT.md](docs/RELEASE_PUBLIC_0.1.0_REPORT.md) | Rilascio pubblico 0.1.0 |
 | [docs/UMBREL_INSTALL.md](docs/UMBREL_INSTALL.md) · [docs/ROLLBACK.md](docs/ROLLBACK.md) | Installazione su Umbrel, aggiornamento, disinstallazione, rollback |
 | [docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md](docs/sprints/SPRINT_1B_FINALIZATION_REPORT.md) · [docs/sprints/SPRINT_1B_REPORT.md](docs/sprints/SPRINT_1B_REPORT.md) | Report dello Sprint 1b |

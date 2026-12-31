@@ -176,6 +176,13 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    # «bash» aggiunge pipefail: senza, «| tee» nasconde il fallimento dello script.
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Fuori dalle porte che Linux assegna alle connessioni in uscita (32768–60999): lì può essere occupata.
+      SF_MEASURE_PORT: '29978'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7

@@ -4,7 +4,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/it/1.1.0/). Versioni: [Se
 
 ## [Non rilasciato]
 
-## [0.4.0] — Platform Completion (non ancora pubblicata)
+## [0.4.0] — Platform Completion (2027-01-01)
 
 Funzioni bloccate dal 2026-12-30 (D-95). Le verifiche automatiche usano servizi simulati: ciò che resta da provare con account e dispositivi reali è in [REAL_TESTS_PLAN_0.4.0.md](docs/REAL_TESTS_PLAN_0.4.0.md).
 
@@ -43,7 +43,8 @@ Funzioni bloccate dal 2026-12-30 (D-95). Le verifiche automatiche usano servizi 
 ### Distribuzione
 - Sette migrazioni, con copia automatica del database prima di applicarle. Lockfile invariato rispetto all'ultimo commit di sviluppo.
 - Prova di aggiornamento e rollback con partenza dalla 0.3.0 (`scripts/upgrade-check-0.3.0.mjs`), usata in locale e da `umbrel-update.yml`.
-- `deploy/docker-compose.yml` indicava ancora la 0.2.0: ora la 0.3.0, ultima pubblicata.
+- `deploy/docker-compose.yml` indicava ancora la 0.2.0: ora la 0.4.0.
+- CI: un errore degli script di misura non è più nascosto da `tee`; porta di misura fuori dall'intervallo delle connessioni in uscita.
 - Il contesto di build Docker esclude anche `.private`, `.claude` e `logs`.
 
 ### Rinviato alla 0.4.1 (D-95)
