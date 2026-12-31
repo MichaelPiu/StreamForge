@@ -53,6 +53,19 @@ Il commit 91 cambia solo documenti e due file di test, che non entrano nell'imma
 
 Le immagini dei tre widget della Community non potevano nascere da B1: il confronto riguardava solo i template, e nessun template li usa. Una prova dedicata in `tests/browser/render.spec.ts` le aggiunge.
 
+### Esiti sul commit 92 (`1373f3c`, 2026-12-31)
+
+| # | Esito |
+|---|---|
+| B1 | 3046 test su 3046 su Node 26.13.1 e su 26.0.0; controlli statici, build, Docker, prestazioni e soak di 10 minuti verdi su amd64 e arm64. Playwright **non superato**: 18 prove su 20 su ogni architettura, per due selettori superati nei test della dashboard |
+| B2 | tre immagini nuove per architettura, guardate una per una; le 41 già esistenti per architettura sono identiche byte per byte |
+| B3, B4 | da fare: il confronto visivo delle immagini nuove non è ancora stato eseguito |
+
+I due difetti di `tests/browser/dashboard.spec.ts`, corretti dopo il commit 92; il prodotto non cambia:
+
+- il pulsante di esportazione dice «solo 0.3.0+» da quando mostra la versione richiesta dal file; il test cercava ancora «solo 0.3.0»;
+- «Consegnato» compare sia nel filtro «Esito» sia nella riga del riscatto; il test ora controlla il badge della riga.
+
 ## C. Candidata sul Mac Pro (facoltativo)
 
 Non è un requisito per pubblicare. Se lo si fa, solo dopo B5 verde: è lo stesso percorso, su dati sintetici. Non serve pubblicare nulla.

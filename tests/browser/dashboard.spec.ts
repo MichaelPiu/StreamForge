@@ -132,7 +132,7 @@ test('automazioni: elenco delle incompatibilità, Annulla non scarica; per la 0.
 
   await start();
   dl = page.waitForEvent('download');
-  await dialog.getByRole('button', { name: /Esporta completo \(solo 0\.3\.0\)/ }).click();
+  await dialog.getByRole('button', { name: /Esporta completo \(solo 0\.3\.0\+\)/ }).click();
   file = await dl;
   const full = JSON.parse((await import('node:fs')).readFileSync((await file.path())!, 'utf8')) as { version: number; requires: string; actions: { name: string }[] };
   expect(full.version).toBe(2);
@@ -221,7 +221,8 @@ test('Channel Points: sola lettura senza comandi; su schermo stretto nulla esce 
   await community(page, { links: () => [rewardState({ wrapper: 'modified', configuration: 'invalid', issues: ['wrapper_modified'] })], redemptions: [redemption], caps: ['community:read', 'automation:read'] });
   await page.setViewportSize({ width: 375, height: 812 });
   await openRewards(page);
-  await expect(page.getByText('Consegnato', { exact: true })).toBeVisible();
+  // «Consegnato» è anche una voce del filtro «Esito»: conta il badge nella riga del riscatto.
+  await expect(page.getByRole('listitem').filter({ hasText: 'un_nome_molto_lungo_senza_spazi' }).getByText('Consegnato', { exact: true })).toBeVisible();
   await expect(page.getByText('Esito remoto incerto', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /^(Attiva|Ripara|Modifica|Archivia) / })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
