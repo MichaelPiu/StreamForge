@@ -30,11 +30,8 @@ const open: Database[] = [];
 const dirs: string[] = [];
 afterEach(() => {
   for (const db of open.splice(0)) {
-    try {
-      priv(db).db.setAuthorizer(null);
-    } catch {
-      /* già chiuso */
-    }
+    // Mai su una connessione chiusa: prima di Node 26.7.0 (nodejs/node#64811) setAuthorizer() termina il processo invece di lanciare.
+    if (priv(db).db.isOpen) priv(db).db.setAuthorizer(null);
     db.close();
   }
   for (const dir of dirs.splice(0)) cleanup(dir);

@@ -1,4 +1,4 @@
-# Piano operativo della 0.4.0: CI, installazione di prova, pubblicazione
+# Piano operativo della 0.4.0: CI, pubblicazione, installazione dallo store
 
 Ogni passo segnato **[autorizzazione]** richiede un sì esplicito del proprietario; un sì vale solo per quel passo. Se un passo fallisce ci si ferma: si corregge solo ciò che blocca il rilascio (D-95) e si riparte dal passo A.
 
@@ -6,8 +6,11 @@ Ogni passo segnato **[autorizzazione]** richiede un sì esplicito del proprietar
 |---|---|---|
 | A | Commit della candidata | no |
 | B | CI nel repository privato | no |
-| C | Installazione della candidata sul Mac Pro e collaudo | no |
+| C | Installazione manuale della candidata sul Mac Pro: **facoltativa** | no |
 | D | Pubblicazione | **sì** |
+| E | Installazione dal Community App Store e collaudo reale | no |
+
+Percorso scelto dal proprietario il 2026-12-30: **A → B → D → E**. Il passo C resta come riserva: serve solo se occorre provare sul Mac Pro qualcosa che non si può pubblicare prima.
 
 ## A. Commit della candidata [autorizzazione]
 
@@ -28,9 +31,23 @@ Il codice non pubblicato va solo in `MichaelPiu/sf-private-ci`, con l'URL esplic
 
 B5 costruisce la candidata e la serve da un registry interno al runner. È anche la prima prova della sandbox degli script dentro il container vero.
 
-## C. Candidata sul Mac Pro
+### Esiti sul commit 90 (`63043c4`, 2026-12-31)
 
-Conviene farlo dopo B5 verde: è lo stesso percorso, su dati sintetici. Non serve pubblicare nulla.
+| # | Esito |
+|---|---|
+| B1 | **non superato**: due difetti dei test, nessuno del prodotto. Playwright, job Docker e soak di `ci.yml` non sono partiti, perché dipendono dal job principale |
+| B2–B4 | da fare |
+| B5 | superato su amd64 e arm64 |
+| B6 | superato su amd64 e arm64, nessun push |
+
+I due difetti, corretti dopo il commit 90:
+
+- `core-db-transaction.test.ts` terminava il processo su Node 26.0.0: la pulizia chiamava `setAuthorizer()` su un database già chiuso, un crash di Node corretto dalla 26.7.0 (nodejs/node#64811). Il prodotto non usa `setAuthorizer()`.
+- `restore-safety.test.ts`, «percorso completo»: oltre i 20 secondi sui runner x64 perché partiva insieme ad altri server. Ora gira da solo; limite e controlli non cambiano.
+
+## C. Candidata sul Mac Pro (facoltativo)
+
+Non è un requisito per pubblicare. Se lo si fa, solo dopo B5 verde: è lo stesso percorso, su dati sintetici. Non serve pubblicare nulla.
 
 **Le istruzioni valgono se StreamForge è già installato da Umbrel.** I comandi con `sudo` chiedono la password di Umbrel. Nessun comando tocca altri container.
 
@@ -126,17 +143,67 @@ sudo docker rm -f sf-candidate-registry
 
 ## D. Pubblicazione
 
-Solo con B verde, il collaudo minimo di C superato ([REAL_TESTS_PLAN_0.4.0.md](REAL_TESTS_PLAN_0.4.0.md)) e `node scripts/check-secrets.mjs --history` pulito.
+Solo con B verde, compreso B4, e `node scripts/check-secrets.mjs --history` pulito. Il collaudo reale viene dopo, nel passo E: fino ad allora le note di rilascio devono dichiararlo non eseguito.
+
+Fino a D4 il pacchetto in `deploy/umbrel/` ha versione 0.4.0 ma immagine 0.3.0: **non va copiato nello store**. Il digest si prende solo dall'esito di D2; il tag `latest` non si usa e non si sposta.
 
 | # | Passo | Note |
 |---|---|---|
-| D1 | Push su `main` del repository pubblico **[autorizzazione]** | `release-image.yml` pubblica solo da `main`; attendere `ci.yml` verde |
-| D2 | `release-image.yml`: `version=0.4.0`, `publish=true`, `visibility=public`, `confirm=PUBBLICA PUBBLICA` **[autorizzazione]** | annotare il digest dell'indice. Il tag 0.4.0 non si può sovrascrivere |
+| D1 | Push su `main` del repository pubblico **[autorizzazione]** | `release-image.yml` pubblica solo da `main`. Prima `git fetch origin`: `origin/main` deve essere un antenato del commit da pubblicare, quindi niente push forzato. Attendere `ci.yml` verde |
+| D2 | `release-image.yml`: `version=0.4.0`, `publish=true`, `visibility=public`, `confirm=PUBBLICA PUBBLICA` **[autorizzazione]** | annotare tre digest: indice multi-arch, amd64, arm64. Il tag 0.4.0 non si può sovrascrivere |
 | D3 | `verify-public.yml`: `version=0.4.0`, `digest=<indice>`, `check_latest=false` | `latest` resta alla 0.1.0; i valori predefiniti sono vecchi, vanno indicati tutti |
 | D4 | Commit di rilascio con il digest **[autorizzazione]** | compose Umbrel, `deploy/docker-compose.yml`, README, GHCR.md, UMBREL_INSTALL.md, INSTALL_MACPRO.md, ROLLBACK.md, note di rilascio, data nel CHANGELOG |
 | D5 | Tag `v0.4.0` e GitHub Release **[autorizzazione]** | il tag va sul commit da cui D2 ha costruito l'immagine, come per la 0.3.0 |
 | D6 | `umbrel-update.yml`: `from_version=0.3.0`, `candidate_image=ghcr.io/michaelpiu/streamforge:0.4.0@<indice>` | prima dello store: prova l'immagine pubblicata |
 | D7 | Copia del pacchetto in `umbrel-store-michaelpiu` **[autorizzazione]** | da un clone nuovo; `diff -r` con `deploy/umbrel/michaelpiu-streamforge/` senza differenze; Twitch First Chat non si tocca |
-| D8 | `umbrel-e2e.yml`: `version=0.4.0`, `index_digest=<indice>` | installazione pulita dallo store |
+| D8 | `umbrel-e2e.yml`: `version=0.4.0`, `index_digest=<indice>` | installazione pulita dallo store. Verde: si può passare a E |
 
 **Se qualcosa va storto dopo D7:** `git revert` del commit nello store, che torna a proporre la 0.3.0. Chi ha già aggiornato segue ROLLBACK.md, sezione F. L'immagine su GHCR non si elimina.
+
+## E. Installazione dal Community App Store
+
+La esegue il proprietario sul proprio Umbrel, dopo D8 verde e senza dirette in corso. Recovery key, password e token non si condividono con nessuno e non si incollano in chat o nei report.
+
+### E1. Mettere al sicuro i dati
+
+| # | Cosa | Perché |
+|---|---|---|
+| 1 | Dashboard → **Sicurezza dati** → **Scarica backup**; il `.sfbak` va conservato **fuori** da Umbrel | è la via di ritorno più completa |
+| 2 | Recovery key salvata, stato «confermata» | senza, un `.sfbak` non si apre su un'altra installazione o dopo una rotazione della master key |
+| 3 | Copia dei dati ad app ferma, comandi sotto | comprende database, file e `keys/` nello stesso istante |
+| 4 | `sudo docker images --digests \| grep streamforge` mostra il digest `sha256:4cf2d7aa…` | l'immagine 0.3.0 è sul server; resta comunque su GHCR |
+| 5 | Lettura di [ROLLBACK.md](ROLLBACK.md), sezione F | si torna indietro con l'immagine 0.3.0 **e** i dati di prima, mai con la sola immagine |
+
+```bash
+sudo umbreld client apps.stop.mutate --appId michaelpiu-streamforge
+```
+
+```bash
+sudo install -d -m 700 ~/sf-prima-di-0.4.0 && sudo cp -a ~/umbrel/app-data/michaelpiu-streamforge/data ~/sf-prima-di-0.4.0/ && sudo ls -la ~/sf-prima-di-0.4.0/data
+```
+
+```bash
+sudo umbreld client apps.start.mutate --appId michaelpiu-streamforge
+```
+
+La copia contiene la master key: è leggibile solo da root e non va spostata altrove senza cifrarla. Se `data/restore/` contiene `pending.json` o `finalize.json`, prima di aggiornare riavvia l'app e lascia concludere il ripristino.
+
+### E2. Aggiornare
+
+App Store di Umbrel → il Community App Store già aggiunto (`umbrel-store-michaelpiu`) → StreamForge → **Aggiorna**. Se l'aggiornamento non compare, lo stesso passaggio da terminale:
+
+```bash
+sudo umbreld client apps.update.mutate --appId michaelpiu-streamforge
+```
+
+Non disinstallare per reinstallare: la disinstallazione **cancella i dati**.
+
+### E3. Controllare e collaudare
+
+```bash
+sudo umbreld client apps.state.query --appId michaelpiu-streamforge; sudo docker ps --filter name=michaelpiu-streamforge_web --format '{{.Image}} {{.Status}}'; sudo ls ~/umbrel/app-data/michaelpiu-streamforge/data/backups
+```
+
+Attesi: stato `ready`, immagine `ghcr.io/michaelpiu/streamforge:0.4.0@<indice di D2>` `healthy`, un file `pre-migration-*.db`, versione 0.4.0 nella dashboard. Poi le voci **Min** di [REAL_TESTS_PLAN_0.4.0.md](REAL_TESTS_PLAN_0.4.0.md).
+
+Se una voce Min fallisce: [ROLLBACK.md](ROLLBACK.md), sezione F, con i dati di E1.

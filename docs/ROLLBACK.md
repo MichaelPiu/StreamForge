@@ -179,7 +179,7 @@ I passi di «Prima di ogni aggiornamento», tutti e quattro: backup `.sfbak`, re
 
 ## F. Rollback dalla 0.4.0 alla 0.3.0
 
-> La 0.4.0 **non è pubblicata**: la sezione prepara la pubblicazione (D-74). «0.3.0 vera» indica il codice del tag `v0.3.0` eseguito in locale su un database temporaneo, **non** l'immagine Docker né un'installazione su Umbrel: su quelle il rollback non è stato provato.
+> La 0.4.0 **non è pubblicata**: la sezione prepara la pubblicazione (D-74). «0.3.0 vera» indica il codice del tag `v0.3.0` eseguito in locale su un database temporaneo. «umbrelOS in container» indica l'immagine 0.3.0 pubblicata, dentro umbrelOS 2.0.2 in CI (amd64 e arm64), **non** un Umbrel reale.
 
 **Regola:** servono l'immagine 0.3.0 **e** i dati di prima dell'aggiornamento. Cambiare solo l'immagine non basta: la 0.4.0 aggiunge sette migrazioni e la 0.3.0 si rifiuta di avviarsi, anche con Community spento.
 
@@ -202,7 +202,8 @@ Come in E1: scarica un `.sfbak`, verifica di avere la recovery key e copia `keys
 | Un `.sfbak` della 0.4.0 e un'automazione con script sono rifiutati dalla 0.3.0, senza scrivere nulla | 0.3.0 vera |
 | `.sfbak` della 0.3.0 ripristinato sulla 0.4.0: dati identici, chiavi API e webhook revocati | 0.3.0 vera |
 | Aggiornamento diretto 0.2.0 → 0.4.0 e ritorno alla 0.2.0 (sezione E) | 0.2.0 vera |
-| Immagini Docker, UmbrelOS, Mac Pro | **no** |
+| Aggiornamento, riavvio, ritorno alla 0.3.0 con la copia pre-migration e con il `.sfbak`, anche su un database nuovo con la stessa `keys/` | umbrelOS in container |
+| Rollback dall'interfaccia di Umbrel; Mac Pro e hardware reale | **no** |
 
 Prove ripetibili: `SF_OLD_VERSION=0.3.0 SF_BASE_SERVER_DIR=<build del tag v0.3.0>/apps/server node scripts/upgrade-local.mjs`, anche con `SF_ROTATE=1`.
 

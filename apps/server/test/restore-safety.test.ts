@@ -804,7 +804,8 @@ describe.concurrent('sospensioni di esecuzioni e consegne', () => {
     }
   });
 
-  it('percorso completo: backup e ripristino dalle API di un server vero, SIGKILL, un altro processo conclude', async () => {
+  // Da solo: con quattro avvii completi è il più lungo, e accanto ad altri server in avvio supera il limite sui runner lenti.
+  it('percorso completo: backup e ripristino dalle API di un server vero, SIGKILL, un altro processo conclude', { concurrent: false }, async () => {
     const dir = fresh();
     cancelRestore(dir);
     const future = Date.now() + 3_600_000;

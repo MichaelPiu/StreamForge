@@ -2,22 +2,22 @@
 
 Prove su hardware, account e servizi reali, eseguite dal proprietario. Una voce senza esito **non è verificata**: i test automatici usano servizi simulati e non la sostituiscono.
 
-- Installazione della candidata: [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md), passo C.
+- Installazione dal Community App Store dopo la pubblicazione, con i dati messi al sicuro prima: [RELEASE_PLAN_0.4.0.md](RELEASE_PLAN_0.4.0.md), passo E.
 - Nell'esito: data, ambiente, risultato osservato. Mai password, token, chiavi o recovery key.
-- **Min** = collaudo minimo prima di pubblicare. Le altre voci possono seguire, ma restano dichiarate non verificate.
+- **Min** = collaudo minimo subito dopo l'installazione: se una voce fallisce si valuta il rollback. Le altre voci possono seguire, ma restano dichiarate non verificate.
 
 ## R4 — umbrelOS sul Mac Pro 6,1
 
 | # | Min | Prova | Esito atteso | Esito |
 |---|---|---|---|---|
-| R4-1 | ● | Aggiornamento dalla versione installata alla candidata | stato `ready`, versione 0.4.0, copia `pre-migration` presente | |
+| R4-1 | ● | Aggiornamento dallo store, dalla versione installata alla 0.4.0 | stato `ready`, versione 0.4.0, copia `pre-migration` presente | |
 | R4-2 | ● | Controllo dei dati: automazioni, overlay, comandi, punti, account collegati | come prima; chiavi API e webhook ancora validi | |
 | R4-3 | ● | Riavvio dell'app, poi del Mac Pro | l'app riparte da sola, dati presenti | |
 | R4-4 | ● | Automazione con «Esegui script» che restituisce un testo; poi **Diagnostica → Sandbox degli script** | risultato corretto, sandbox attiva | |
 | R4-5 | ● | Backup `.sfbak` con la 0.4.0 e ripristino dello stesso file | dati presenti; chiavi API e webhook revocati; ripristino elencato in **Recupero** | |
-| R4-6 | | Ritorno alla versione precedente (passo C6) e nuovo aggiornamento | dati di prima dell'aggiornamento | |
+| R4-6 | | Ritorno alla versione precedente (ROLLBACK.md, sezione F) e nuovo aggiornamento | dati di prima dell'aggiornamento | |
 | R4-7 | | CPU e memoria a riposo e con uno script in esecuzione | annotare i valori: non esistono misure su questo hardware | |
-| R4-8 | | Aggiornamento dallo store, dopo la pubblicazione | proposto e riuscito | |
+| R4-8 | | L'interfaccia di Umbrel propone da sola l'aggiornamento | proposto, senza usare il terminale | |
 
 R4-5 revoca le chiavi API e i webhook in uso: eseguilo quando puoi ricrearli.
 

@@ -47,9 +47,10 @@ L'aggiornamento applica sette migrazioni (quindici partendo dalla 0.2.0) e salva
 |---|---|
 | Test automatici del server, della dashboard e del plugin, con servizi simulati | eseguiti in locale (macOS ARM64) |
 | Aggiornamento 0.3.0 → 0.4.0 e 0.2.0 → 0.4.0, rollback, `.sfbak` | eseguiti in locale con il codice vero dei due tag, su dati sintetici e senza Docker |
-| Immagini Docker linux/amd64 e linux/arm64 | **non costruite** |
+| Immagini Docker linux/amd64 e linux/arm64 | costruite e provate in CI: avvio, persistenza, riavvio, arresto |
+| umbrelOS 2.0.2 **in container**, amd64 e arm64: aggiornamento dalla 0.3.0, riavvio, rollback, `.sfbak` | superato in CI su dati sintetici |
 | Test nel browser (Playwright) e immagini di riferimento dei tre widget nuovi | **non eseguiti** |
-| umbrelOS, in container e sul Mac Pro | **non eseguito** |
+| umbrelOS su hardware reale (Mac Pro) | **non eseguito** |
 | Twitch, YouTube, OBS, Desktop Bridge e Stream Deck reali | **non eseguiti** ([REAL_TESTS_PLAN_0.4.0.md](REAL_TESTS_PLAN_0.4.0.md)) |
 
 ## Limiti noti e rinvii
