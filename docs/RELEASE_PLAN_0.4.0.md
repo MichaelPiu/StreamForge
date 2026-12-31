@@ -23,7 +23,7 @@ Il codice non pubblicato va solo in `MichaelPiu/sf-private-ci`, con l'URL esplic
 | # | Workflow | Input | Superato quando |
 |---|---|---|---|
 | B1 | `ci.yml` | `update_snapshots=true` | tutto verde su amd64 e arm64; si scaricano le immagini di riferimento |
-| B2 | — | — | si guardano **una per una** le immagini nuove (`redemptions`, `points-balance`, `inventory-drops`). Un'immagine già esistente che risulta cambiata è una regressione da spiegare, non da accettare |
+| B2 | — | — | si guardano **una per una** le immagini nuove (`widget-redemptions`, `widget-points-balance`, `widget-inventory-drops`): devono essere tre per architettura. Un'immagine già esistente che risulta cambiata è una regressione da spiegare, non da accettare |
 | B3 | commit delle immagini **[autorizzazione]** | `tests/browser/__screenshots__/linux-x64` e `linux-arm64` | — |
 | B4 | `ci.yml` | `update_snapshots=false` | verde in modalità confronto |
 | B5 | `umbrel-update.yml` | `from_version=0.3.0`, `candidate_image` vuoto | aggiornamento, riavvio, rollback e `.sfbak` verdi in umbrelOS 2.0.2 su amd64 e arm64 |
@@ -43,7 +43,15 @@ B5 costruisce la candidata e la serve da un registry interno al runner. È anche
 I due difetti, corretti dopo il commit 90:
 
 - `core-db-transaction.test.ts` terminava il processo su Node 26.0.0: la pulizia chiamava `setAuthorizer()` su un database già chiuso, un crash di Node corretto dalla 26.7.0 (nodejs/node#64811). Il prodotto non usa `setAuthorizer()`.
-- `restore-safety.test.ts`, «percorso completo»: oltre i 20 secondi sui runner x64 perché partiva insieme ad altri server. Ora gira da solo; limite e controlli non cambiano.
+- `restore-safety.test.ts`, «percorso completo»: oltre i 20 secondi sui runner x64 perché partiva insieme ad altri server. La prima correzione non bastava (vedi sotto).
+
+### Esiti sul commit 91 (`d6b47e5`, 2026-12-31)
+
+B1 **non superato**: 3045 test su 3046, sia su Node 26.13.1 sia su 26.0.0. Il crash su Node 26.0.0 è risolto. Resta il limite di 20 secondi del «percorso completo»: `concurrent: false` lo separava dai test dello stesso gruppo, ma i gruppi concorrenti vicini partivano comunque insieme. Ora tutto il gruppo è non concorrente e quel test gira davvero da solo; limite e controlli non cambiano.
+
+Il commit 91 cambia solo documenti e due file di test, che non entrano nell'immagine né nel server compilato: gli esiti di B5, B6 e del confronto delle prestazioni sul commit 90 restano validi.
+
+Le immagini dei tre widget della Community non potevano nascere da B1: il confronto riguardava solo i template, e nessun template li usa. Una prova dedicata in `tests/browser/render.spec.ts` le aggiunge.
 
 ## C. Candidata sul Mac Pro (facoltativo)
 

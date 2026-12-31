@@ -730,7 +730,8 @@ describe.concurrent('sospensioni Channel Points', () => {
   });
 });
 
-describe.concurrent('sospensioni di esecuzioni e consegne', () => {
+// Il gruppo non è concorrente, così il percorso completo gira da solo: dentro un gruppo concorrente avrebbe accanto anche i gruppi vicini.
+describe('sospensioni di esecuzioni e consegne', () => {
   /** Due esecuzioni e due consegne di riscatti autentici, più una consegna ordinaria, un collegamento acceso e un riscatto aperto. `r1` (azione innocua) resta al motore. */
   const seed = (db: DatabaseSync) => {
     db.exec("INSERT INTO community_reward_links (id, platform, action_id, broadcaster_id, reward_id, reward_title, kind, item_id, quantity, enabled, active_since, created_at, updated_at) VALUES ('l1', 'twitch', 'w', '1', 'rw', 'x', 'inventory', 'i', 1, 1, 1000, 1, 1)");
@@ -776,7 +777,7 @@ describe.concurrent('sospensioni di esecuzioni e consegne', () => {
     ['dopo l’audit, prima del commit', { on: 'run', match: 'backup\\.restored', when: 'after' }],
   ];
   for (const [name, rule] of stops) {
-    it(`SIGKILL reale — ${name}: tutto annullato, il riavvio completa una volta sola e non riprende nulla`, async () => {
+    it.concurrent(`SIGKILL reale — ${name}: tutto annullato, il riavvio completa una volta sola e non riprende nulla`, async () => {
       const dir = loaded();
       await killed(dir, rule);
       expect(state(dir)).toMatchObject({ ...UNTOUCHED, holds: 0, links: 1 });
@@ -790,7 +791,7 @@ describe.concurrent('sospensioni di esecuzioni e consegne', () => {
     });
   }
 
-  it('SIGKILL reale dopo il commit: tutto persistente, due riavvii non ripetono e non riprendono nulla', async () => {
+  it.concurrent('SIGKILL reale dopo il commit: tutto persistente, due riavvii non ripetono e non riprendono nulla', async () => {
     const dir = loaded();
     await killed(dir, { on: 'commit', match: '' });
     const was = expectHeld(dir);
@@ -805,7 +806,7 @@ describe.concurrent('sospensioni di esecuzioni e consegne', () => {
   });
 
   // Da solo: con quattro avvii completi è il più lungo, e accanto ad altri server in avvio supera il limite sui runner lenti.
-  it('percorso completo: backup e ripristino dalle API di un server vero, SIGKILL, un altro processo conclude', { concurrent: false }, async () => {
+  it('percorso completo: backup e ripristino dalle API di un server vero, SIGKILL, un altro processo conclude', async () => {
     const dir = fresh();
     cancelRestore(dir);
     const future = Date.now() + 3_600_000;
@@ -844,7 +845,7 @@ describe.concurrent('sospensioni di esecuzioni e consegne', () => {
     expect(sql(live(dir), (db) => ({ ...db.prepare("SELECT (SELECT status FROM automation_runs WHERE id = 'ordinaria') AS ordinary, (SELECT COUNT(*) FROM automation_runs WHERE status IN ('queued', 'running')) AS open, (SELECT COUNT(*) FROM audit_log WHERE action = 'backup.restored') AS audits").get() }))).toEqual({ ordinary: 'done', open: 0, audits: 1 });
   });
 
-  it('righe con protocollo 2 e nessun marker: avvio normale, niente di retroattivo', async () => {
+  it.concurrent('righe con protocollo 2 e nessun marker: avvio normale, niente di retroattivo', async () => {
     const dir = fresh();
     cancelRestore(dir);
     sql(live(dir), (db) => db.exec("INSERT INTO restore_finalizations VALUES ('vecchio', 2, 'b', '2026-01-01', '2026-01-02', 3, 4)"));

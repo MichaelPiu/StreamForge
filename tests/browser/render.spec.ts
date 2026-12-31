@@ -100,6 +100,36 @@ test('ogni tipo di widget si disegna con lo stato d’esempio; i widget Creator 
   expect(errors).toEqual([]);
 });
 
+// Nessun template usa i widget della Community: senza questa prova il loro aspetto non avrebbe un riferimento.
+test('widget della Community: testi interi dentro il riquadro, saldo del solo utente configurato, immagine uguale al riferimento', async ({ page }) => {
+  const errors = await open(page);
+  await page.setViewportSize({ width: 760, height: 400 });
+  const style = { fontFamily: 'Inter Variable, system-ui, sans-serif', fill: '#16161d', color: '#ffffff', fontSize: 22, radius: 16, padding: 24 };
+  for (const [type, label, extra] of [['redemptions', 'Ultimi riscatti', { max: 5 }], ['points-balance', 'Saldo', { user: 'twitch:novaray' }], ['inventory-drops', 'Oggetti ricevuti', { max: 5 }]] as const) {
+    const r = await page.evaluate(async (dd) => {
+      const sf = (window as unknown as { sf: { render(d: unknown, o: unknown): number; sampleState(): Json } }).sf;
+      const s = sf.sampleState() as Json & { community: Json };
+      s.community.balances = [{ user: 'twitch:zoe', displayName: 'Zoe', points: 7 }, { user: 'twitch:novaray', displayName: 'NovaRay', points: 4820 }];
+      sf.render(dd, { static: true, state: s });
+      const stage = document.getElementById('stage')!;
+      // Il carattere incluso si carica al primo uso: si misura dopo.
+      stage.getBoundingClientRect();
+      await document.fonts.ready;
+      const box = stage.querySelector('[data-widget]')!.getBoundingClientRect();
+      const cut = [...stage.querySelectorAll<HTMLElement>('[data-widget] small, [data-widget] span, [data-widget] .sf-w-title')].filter((e) => {
+        const b = e.getBoundingClientRect();
+        return (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline') || b.bottom > box.bottom || b.right > box.right || b.left < box.left || b.top < box.top;
+      });
+      return { text: stage.textContent, cut: cut.map((e) => e.textContent) };
+    }, doc([layer({ kind: 'widget', x: 30, y: 30, w: 700, h: 340, style, widget: { type, label, ...extra } })], { width: 760, height: 400 }));
+    expect(r.cut, type).toEqual([]);
+    expect(r.text, type).toContain('NovaRay');
+    if (type === 'points-balance') expect(r.text).not.toContain('Zoe');
+    await expect(page.locator('#stage'), type).toHaveScreenshot(`widget-${type}.png`);
+  }
+  expect(errors).toEqual([]);
+});
+
 test('testi del profilo e del Now Playing: sempre testo, mai HTML', async ({ page }) => {
   await open(page);
   const r = await page.evaluate((dd) => {
